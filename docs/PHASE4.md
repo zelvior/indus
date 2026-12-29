@@ -1,6 +1,6 @@
 # Phase 4 — the compiler you deploy
 
-**Status: done.** The toolchain is one file. `bootstrap/indus.exe` is an 11 776-byte
+**Status: done.** The toolchain is one file. `bootstrap/indus.exe` is an 12 288-byte
 i386 PE32 executable — the exact image the bootstrap ladder produces from
 `stage2/compiler.indus` — and it rebuilds itself from its own source:
 
@@ -16,11 +16,11 @@ regenerates itself
 
 | Item | Value |
 |---|---|
-| `bootstrap/indus.exe` | 11 776 B, i386 PE32, `sha256 66dc02c9…b1f8` |
+| `bootstrap/indus.exe` | 12 288 B, i386 PE32, `sha256 45626f78…f903` |
 | sections | `.text` RX at `0x10000`, `.idata` RW at `0x2000`, `.data` RW at `0x3000` |
 | imports | `GetStdHandle`, `WriteFile`, `ExitProcess`, `ReadFile` — one DLL, `KERNEL32.dll` |
 | needs | nothing else: no CRT, no runtime, no DLL beyond `kernel32`, no installer |
-| suite | `sh tests/phase4.sh` → **65 passed, 0 failed** |
+| suite | `sh tests/phase4.sh` → **66 passed, 0 failed** |
 
 ---
 
@@ -49,7 +49,7 @@ the *source* of that binary in the repository rather than only its bytes.
 | it needs no assembler and no linker | the suite rebuilds `hello.exe` with a `PATH` stripped of `as` and `ld`, and compares it to the full-toolchain result |
 | it depends on nothing but `KERNEL32.dll` | import table parsed: exactly four entries, one DLL, no CRT imports |
 | it emits valid containers | the same 15 loader rules Phase 0 applies to `seed.exe` pass on its own image and on everything it emits |
-| it compiles real programs | `hello` prints, `sum` exits 55, `upper` uppercases stdin, `decimal` formats 1234, `bits` builds 144 with shifts and masks — all five images byte-identical to stage 1's |
+| it compiles real programs | `hello` prints, `sum` exits 55, `upper` uppercases stdin, `decimal` formats 1234, `bits` builds 144 with shifts and masks, `array` sums an indexed array to 212 — all six images byte-identical to stage 1's |
 | the rung below it is still reproducible | `compiler/indus` rebuilds bit-identically from `compiler/indus.s` with `as`/`ld` |
 
 ## 3. What is still not self-contained — precisely
@@ -115,22 +115,22 @@ directions and tested that way — and leaves the choice between routes 1 and 2 
 ## 5. How it is verified
 
 ```
-sh tests/phase4.sh        # 65 checks: shipped binary, self-regeneration, examples
+sh tests/phase4.sh        # 66 checks: shipped binary, self-regeneration, examples
 sha256sum -c SHA256SUMS   # includes bootstrap/indus.exe
 ```
 
 The suite's four sections:
 
 1. **the shipped compiler is what the ladder produces** — size, header fields
-   (`.text` at `0x10000`, entry `0x10000`, `SizeOfImage 0x12000`, no DOS stub),
+   (`.text` at `0x10000`, entry `0x10000`, `SizeOfImage 0x13000`, no DOS stub),
    byte-identity with stage 1's build, `SHA256SUMS` coverage, exactly four kernel32
    imports and one DLL, and all 15 loader rules.
 2. **the shipped compiler regenerates itself** — run on its own source it emits
    itself; and the same rebuild is repeated with `as` and `ld` removed from `PATH`,
    producing an identical `hello.exe`.
-3. **it compiles real programs** — all five examples come out byte-identical to
-   stage 1's output, and they run: banner, exit 55, uppercased stdin, `1234`, and
-   `144` built out of shifts and masks.
+3. **it compiles real programs** — all six examples come out byte-identical to
+   stage 1's output, and they run: banner, exit 55, uppercased stdin, `1234`, `144`
+   built out of shifts and masks, and `212` summed through `[eax+ecx]`.
 4. **the rung below is reproducible** — `compiler/indus` rebuilds bit-identically
    from `compiler/indus.s` when binutils is present (skipped, and said so, when it
    is not — which is exactly the case the shipped binary exists for). The comparison

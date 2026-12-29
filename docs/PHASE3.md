@@ -8,23 +8,23 @@ compiling its own source with itself reproduces its own image exactly:
 ```
 $ ./compiler/indus < stage2/compiler.indus > cc1.exe          # stage 1 builds stage 2
 $ tests/pe_loader cc1.exe < stage2/compiler.indus > cc2.exe   # stage 2 builds stage 3
-$ cmp cc1.exe cc2.exe && echo fixpoint                        # 11 776 bytes, identical
+$ cmp cc1.exe cc2.exe && echo fixpoint                        # 12 288 bytes, identical
 fixpoint
 $ sha256sum cc1.exe cc2.exe
-66dc02c9330cd1333db16a621ee4c4f3186a3f3071badfb24f8bac2b915bb1f8  cc1.exe
-66dc02c9330cd1333db16a621ee4c4f3186a3f3071badfb24f8bac2b915bb1f8  cc2.exe
+45626f783cdf7ec40263e2c70cba09328a7045416db5be6ef2640ba86287f903  cc1.exe
+45626f783cdf7ec40263e2c70cba09328a7045416db5be6ef2640ba86287f903  cc2.exe
 ```
 
 | Item | Value |
 |---|---|
-| source | `stage2/compiler.indus` — 2025 lines, 35 552 B of Indus |
-| built by | `compiler/indus` (stage 1) → 11 776-byte PE32 image |
+| source | `stage2/compiler.indus` — 2102 lines, 37 159 B of Indus |
+| built by | `compiler/indus` (stage 1) → 12 288-byte PE32 image |
 | runs on | `tests/pe_loader` (the Phase 0 harness) — no Windows, no emulator |
 | sections | `.text` RX at `0x10000` (0x1D2B), `.idata` RW at `0x2000` (0xA0), `.data` RW at `0x3000` (0x8D5) |
 | entry | `0x10000` — the 12-byte prologue; user code follows at `0x1000C` |
-| SizeOfImage | `0x12000` |
+| SizeOfImage | `0x13000` |
 | memory | one 244 992-byte stack frame, no allocation, no libc, no CRT |
-| suite | `sh tests/phase3.sh` → **127 passed, 0 failed** |
+| suite | `sh tests/phase3.sh` → **152 passed, 0 failed** |
 
 ---
 
@@ -67,7 +67,7 @@ The passes mirror stage 1 exactly, which is what makes byte-identity achievable:
 
 | Claim | Evidence |
 |---|---|
-| the toolchain exists in its own language | 2025 lines of Indus assemble and run as a compiler under the Phase 0 loader |
+| the toolchain exists in its own language | 2102 lines of Indus assemble and run as a compiler under the Phase 0 loader |
 | stage 2 == stage 1, byte for byte | every example, every instruction form, and the compiler's own source: identical stdout |
 | diagnostics are identical too | same exit code, same one-line JSON on stderr, same `code`/`line`/`expected`/`actual`/`fix` — `tests/phase3.sh` §3 diffs stderr, it does not pattern-match it |
 | the bootstrap has converged | `stage1(src) == stage2(src)`, and `stage2(stage2(src)) == stage2(src)`, so every later stage is the same binary |
@@ -75,7 +75,7 @@ The passes mirror stage 1 exactly, which is what makes byte-identity achievable:
 | the container is unchanged | every image either stage emits passes the same 15 loader rules Phase 0 applies to `seed.exe` |
 | no host language, no emulator | tree scan for `.py/.rs/.c/.cpp/.go/.js`; no `wine`, no `qemu`; `as`/`ld` appear only in stage 1's own build |
 
-`sh tests/phase3.sh` runs all of it: 127 checks over 5 examples, 50 instruction
+`sh tests/phase3.sh` runs all of it: 152 checks over 6 examples, 69 instruction
 forms, 14 diagnostic classes, the fixpoint, and an end-to-end self-hosted build.
 
 ## 3. The ladder, after this phase
@@ -87,10 +87,10 @@ seed.exe        1 536 B   hand-authored bytes (Phase 0)
 stage 1         19 292 B  compiler/indus — i386 ELF, assembled by binutils as/ld
    │  ./compiler/indus
    ▼
-stage 2         11 776 B  PE32, compiled from stage2/compiler.indus by stage 1
+stage 2         12 288 B  PE32, compiled from stage2/compiler.indus by stage 1
    │  tests/pe_loader cc1.exe
    ▼
-stage 3         11 776 B  PE32, compiled from stage2/compiler.indus by stage 2
+stage 3         12 288 B  PE32, compiled from stage2/compiler.indus by stage 2
    │                     — identical to stage 2, so the ladder stops here
    ▼
 hello.exe        2 048 B  PE32, compiled by any of the three, all identical
@@ -182,12 +182,12 @@ sh tests/phase3.sh
 
 `tests/phase3.sh` sections:
 
-1. **stage 1 assembles the Indus compiler** — exit 0, no diagnostics, 11 776 bytes,
-   header fields (`.text` at `0x10000`, entry `0x10000`, `SizeOfImage 0x12000`,
+1. **stage 1 assembles the Indus compiler** — exit 0, no diagnostics, 12 288 bytes,
+   header fields (`.text` at `0x10000`, entry `0x10000`, `SizeOfImage 0x13000`,
    `.idata`/IAT RVAs), `objdump` parses it, all 15 loader rules pass, and its
    diagnostics on empty input are `E_NO_ENTRY` rather than a crash.
-2. **stage 2 reproduces stage 1 byte for byte** — the five examples, one program per
-   instruction/operand form (50 forms), and a program with local labels, a forward
+2. **stage 2 reproduces stage 1 byte for byte** — the six examples, one program per
+   instruction/operand form (69 forms), and a program with local labels, a forward
    `call`, and all three data directives. Compared: exit code, stdout, stderr.
 3. **diagnostics agree exactly** — 14 classes from `E_DUP_LABEL` to
    `E_TABLE_FULL`/`E_TEXT_FULL`/`E_NAME_LONG`, each requiring exit 2, empty stdout,

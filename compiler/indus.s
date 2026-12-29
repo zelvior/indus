@@ -1048,39 +1048,6 @@ rd_reg8:
 2:  mov     eax, ebx
     ret
 
-/* expect_lbracket: parse "[<r32>]" -> r_src */
-expect_lbracket:
-    call    skip_blanks
-    mov     esi, [cursor]
-    cmp     byte ptr [esi], 91
-    jne     err_operand
-    inc     esi
-    mov     [cursor], esi
-    mov     dword ptr [mem_disp], 0
-    call    rd_reg
-    cmp     eax, -1
-    je      err_operand
-    mov     [r_src], eax
-    call    close_bracket
-    ret
-    call    skip_blanks
-    mov     esi, [cursor]
-    cmp     byte ptr [esi], 91
-    jne     err_operand
-    inc     esi
-    mov     [cursor], esi
-    call    rd_reg
-    cmp     eax, -1
-    je      err_operand
-    mov     [r_src], eax
-    call    skip_blanks
-    mov     esi, [cursor]
-    cmp     byte ptr [esi], 93
-    jne     err_operand
-    inc     esi
-    mov     [cursor], esi
-    ret
-
 ins_mov:
     /* store form: mov [reg], reg | mov [reg], reg8 */
     call    skip_blanks
@@ -1163,9 +1130,11 @@ mov_store:
     call    modrm00
     jmp     stmt_done
 
-/* mem_operand: parse "[<reg>]" or "[ebx+<label>]".
- *   register base -> modrm00 path, r_src = base, mem_disp = 0
- *   ebx+label     -> mod 10 disp32, mem_disp = 1, label kept in dispname */
+/* mem_operand: parse a memory operand into the slots; modrm00 encodes it.
+ *   [<reg>]         kind 0, r_src = base
+ *   [ebx+<label>]   kind 1, disp32 fixup, label kept in dispname
+ *   [<reg>+<imm>]   kind 2, r_src = base, mem_value = disp32
+ *   [<reg>+<reg>]   kind 3, r_src = base, mem_index = index */
 mem_operand:
     call    skip_blanks
     mov     esi, [cursor]
@@ -1174,19 +1143,46 @@ mem_operand:
     inc     esi
     mov     [cursor], esi
     mov     dword ptr [mem_disp], 0
-    mov     eax, [cursor]
-    mov     [savcur], eax
-    call    rd_ident
-    mov     esi, OFFSET n_ebx
-    call    streq
-    test    eax, eax
-    jz      mem_reg
+    mov     dword ptr [mem_index], 0
+    mov     dword ptr [mem_value], 0
+    call    rd_reg
+    cmp     eax, -1
+    je      err_operand
+    mov     [r_src], eax
     call    skip_blanks
     mov     esi, [cursor]
-    cmp     byte ptr [esi], 43
-    jne     mem_reg
+    mov     al, [esi]
+    cmp     al, 43              /* '+' introduces the second term */
+    je      mop_plus
+    cmp     al, 45              /* '-' belongs to the number: [ebp-4] */
+    je      mop_num
+    call    close_bracket
+    ret
+mop_plus:
     inc     esi
     mov     [cursor], esi
+    call    skip_blanks
+    mov     esi, [cursor]
+    mov     al, [esi]
+    cmp     al, 45
+    je      mop_num
+    cmp     al, 48
+    jb      mop_second
+    cmp     al, 57
+    ja      mop_second
+mop_num:
+    call    rd_num
+    mov     [mem_value], eax
+    mov     dword ptr [mem_disp], 2
+    call    close_bracket
+    ret
+mop_second:
+    call    rd_reg
+    cmp     eax, -1
+    jne     mop_index
+    /* neither a number nor a register: only ebx+<label> can be encoded */
+    cmp     dword ptr [r_src], 3
+    jne     err_label
     call    rd_ident
     cmp     eax, 0
     je      err_label
@@ -1196,13 +1192,11 @@ mem_operand:
     call    copy16
     mov     dword ptr [mem_disp], 1
     ret
-mem_reg:
-    mov     eax, [savcur]
-    mov     [cursor], eax
-    call    rd_reg
-    cmp     eax, -1
+mop_index:
+    cmp     eax, 4              /* esp cannot be an index register */
     je      err_operand
-    mov     [r_src], eax
+    mov     [mem_index], eax
+    mov     dword ptr [mem_disp], 3
     call    close_bracket
     ret
 
@@ -1215,11 +1209,16 @@ close_bracket:
     mov     [cursor], esi
     ret
 
-/* modrm for the operand mem_operand just parsed: reg = [r_dst],
- * rm = [r_src] (mod 00) or ebx with a disp32 fixup (mod 10) */
+/* modrm00: encode the operand mem_operand just parsed; reg field = [r_dst] */
 modrm00:
-    cmp     dword ptr [mem_disp], 0
-    jne     modrm_disp
+    mov     eax, [mem_disp]
+    cmp     eax, 1
+    je      modrm_label
+    cmp     eax, 2
+    je      modrm_disp
+    cmp     eax, 3
+    je      modrm_index
+    /* [reg], mod 00: esp and ebp have no encoding without a displacement */
     mov     eax, [r_src]
     cmp     eax, 4
     je      err_operand
@@ -1230,7 +1229,40 @@ modrm00:
     or      eax, [r_src]
     call    eb
     ret
+/* [<reg>+<imm>], mod 10 disp32; esp needs a SIB byte whose base is esp */
 modrm_disp:
+    mov     eax, [r_dst]
+    shl     eax, 3
+    or      eax, 0x80
+    mov     ecx, [r_src]
+    cmp     ecx, 4
+    je      1f
+    or      eax, ecx
+    call    eb
+    jmp     2f
+1:  or      eax, 4
+    call    eb
+    mov     al, 0x24
+    call    eb
+2:  mov     eax, [mem_value]
+    call    ed
+    ret
+/* [<reg>+<reg>], mod 00 with rm = 100 and SIB = index<<3 | base; ebp as a base
+ * (and esp as an index) would need bytes this form does not have */
+modrm_index:
+    cmp     dword ptr [r_src], 5
+    je      err_operand
+    mov     eax, [r_dst]
+    shl     eax, 3
+    or      eax, 4
+    call    eb
+    mov     eax, [mem_index]
+    shl     eax, 3
+    or      eax, [r_src]
+    call    eb
+    ret
+/* [ebx+<label>], mod 10 disp32 with a fixup */
+modrm_label:
     mov     eax, [r_dst]
     shl     eax, 3
     or      eax, 0x83
@@ -1400,10 +1432,19 @@ ins_cmp:
     call    rd_reg8
     cmp     eax, -1
     je      ins_alu
-    /* byte compare: cmp al, imm8  ->  80 /7 ib */
+    /* byte compare: cmp al, [mem] -> 3A /r, or cmp al, imm8 -> 80 /7 ib */
     mov     [r_dst], eax
     call    skip_sep
-    call    rd_num
+    call    skip_blanks
+    mov     esi, [cursor]
+    cmp     byte ptr [esi], 91
+    jne     2f
+    mov     al, 0x3a
+    call    eb
+    call    mem_operand
+    call    modrm00
+    jmp     stmt_done
+2:  call    rd_num
     mov     [r_imm], eax
     mov     al, 0x80
     call    eb
@@ -1436,7 +1477,18 @@ ins_alu:
     or      eax, 0xc0
     call    eb
     jmp     stmt_done
-1:  /* reg, imm32 form: 81 /digit id */
+1:  /* reg, [mem] form: 03/0B/23/2B/33/3B /r, i.e. r_op2 + 2 */
+    call    skip_blanks
+    mov     esi, [cursor]
+    cmp     byte ptr [esi], 91
+    jne     3f
+    call    mem_operand
+    mov     eax, [r_op2]
+    add     eax, 2
+    call    eb
+    call    modrm00
+    jmp     stmt_done
+3:  /* reg, imm32 form: 81 /digit id */
     call    rd_num
     mov     [r_imm], eax
     mov     al, 0x81
@@ -1588,7 +1640,7 @@ ins_movzx:
     call    eb
     mov     al, 0xb6
     call    eb
-    call    expect_lbracket
+    call    mem_operand
     call    modrm00
     jmp     stmt_done
 
@@ -1971,6 +2023,8 @@ mem_op:     .space 4
 localcnt:   .space 40
 numscratch: .space 16
 mem_disp:   .space 4
+mem_index:  .space 4
+mem_value:  .space 4
 dispname:   .space 16
 r_imm:      .space 4
 r_op:       .space 4

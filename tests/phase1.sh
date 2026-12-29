@@ -259,6 +259,37 @@ eq "shl/shr use C1 /4 ib and C1 /5 ib" \
    "$(od -An -tx1 -j 546 -N 6 "$TMP/wide.exe" | tr -d ' \n')" \
    "c1e003c1eb02"
 
+# ------------------------------------- 6d. addressing modes and memory sources
+section "6d. [reg], [reg+disp], [reg+reg], and ALU with a memory source"
+
+"$CC" < examples/array.indus > "$TMP/arr.exe" 2>/dev/null
+eq "array.indus compiles" "$?" "0"
+tests/pe_loader "$TMP/arr.exe" > "$TMP/arr.txt" 2>/dev/null
+eq "array.exe fills and sums 8 dwords through [eax+ecx] and prints 212" \
+   "$(od -An -c "$TMP/arr.txt" | tr -s ' ')" " 2 1 2 \\r \\n"
+SEED="$TMP/arr.exe"
+run_all_rules
+
+printf 'unit m\nentry start\ntext\nstart:\n  mov eax,[ecx]\n  mov eax,[ecx+4]\n  mov eax,[ecx-8]\n  mov [ecx+eax],edx\n  mov eax,[esp+4]\n  mov [ebp-4],ecx\n  nop\nend\nend\n' > "$TMP/addr.indus"
+"$CC" < "$TMP/addr.indus" > "$TMP/addr.exe" 2>/dev/null
+eq "every memory form compiles" "$?" "0"
+eq "mod 00 / mod 10 disp32 / SIB for esp and for base+index" \
+   "$(od -An -tx1 -j 524 -N 30 "$TMP/addr.exe" | tr -d ' \n')" \
+   "8b018b81040000008b81f8ffffff8914018b842404000000898dfcffffff"
+
+printf 'unit m\nentry start\ntext\nstart:\n  add eax,[ecx]\n  sub eax,[ecx+8]\n  and eax,[ecx+eax]\n  xor eax,[ebp-4]\n  cmp al,[esi]\n  nop\nend\nend\n' > "$TMP/amem.indus"
+"$CC" < "$TMP/amem.indus" > "$TMP/amem.exe" 2>/dev/null
+eq "ALU with memory source compiles" "$?" "0"
+eq "ALU memory forms use 03/2B/23/33 and 3A for the byte compare" \
+   "$(od -An -tx1 -j 524 -N 19 "$TMP/amem.exe" | tr -d ' \n')" \
+   "03012b81080000002304013385fcffffff3a06"
+
+printf 'unit m\nentry start\ntext\nstart:\n  add eax,ecx\n  sub eax,ecx\n  and eax,ecx\n  or eax,ecx\n  xor eax,ecx\n  nop\nend\nend\n' > "$TMP/rr.indus"
+"$CC" < "$TMP/rr.indus" > "$TMP/rr.exe" 2>/dev/null
+eq "reg,reg ALU opcodes did not change (01/29/21/09/31 still)" \
+   "$(od -An -tx1 -j 524 -N 10 "$TMP/rr.exe" | tr -d ' \n')" \
+   "01c829c821c809c831c8"
+
 # ------------------------------------------------------------ 7. determinism
 section "7. determinism"
 

@@ -3,8 +3,8 @@
 This is the reference for the instruction subset the toolchain encodes: what is in
 it, why it grew, how an instruction is added without breaking self-hosting, and
 what is still missing. `docs/PHASE1.md` is the language reference for programmers
-(statements, data, errors); this document is about the **encoder contract** that
-all three implementations must share.
+(statements, memory operands, errors); this document is about the **encoder
+contract** that all three implementations must share.
 
 Three programs encode the same set, and they must agree byte for byte:
 
@@ -23,8 +23,7 @@ accepts.
 
 Operands: `<reg>` is one of `eax ecx edx ebx esp ebp esi edi`; `<reg8>` is
 `al cl dl bl`; `<imm>` is decimal or `0x` hex, optionally negative; `<label>` is a
-1–15 character name; `[<reg>]` is one base register; `[ebx+<label>]` is the only
-displacement form (`ebx` holds `ImageBase`).
+1–15 character name; `<mem>` is one of the four memory shapes in §1.1.
 
 | family | mnemonics | encodings |
 |---|---|---|
@@ -38,8 +37,36 @@ displacement form (`ebx` holds `ImageBase`).
 | shifts | `shl`, `shr` | `C1 /4 ib`, `C1 /5 ib` |
 | nothing | `nop` | `90` |
 
+`mov`, `movzx` and the six ALU mnemonics (`add sub and or xor cmp`) also accept a
+memory operand as the *source*, and `mov` accepts one as the *destination*:
+
+| form | opcodes |
+|---|---|
+| `mov <reg>, [<mem>]` / `mov [<mem>], <reg>` | `8B /r` / `89 /r` |
+| `mov <reg8>, [<mem>]` / `mov [<mem>], <reg8>` | `8A /r` / `88 /r` |
+| `movzx <reg>, [<mem>]` | `0F B6 /r` |
+| `add`/`or`/`and`/`sub`/`xor`/`cmp` `<reg>, [<mem>]` | `03`/`0B`/`23`/`2B`/`33`/`3B /r` |
+| `cmp <reg8>, [<mem>]` | `3A /r` |
+
 Imports are called as `call import0` … `call import3` and expand to
 `FF 93 <disp32>` through the IAT slots `0x203C`/`0x2040`/`0x2044`/`0x2048`.
+
+### 1.1 Memory operands — four shapes
+
+`mem_operand` parses the bracketed operand into four scratch slots
+(`mem_disp` = *kind*, `r_src` = base, `mem_value` = displacement,
+`mem_index` = index) and `modrm00` turns that into bytes:
+
+| kind | shape | modrm | extra bytes |
+|---|---|---|---|
+| 0 | `[<reg>]` | mod 00, rm = base | none; `esp`/`ebp` refused (`E_OPERAND`) |
+| 1 | `[ebx+<label>]` | mod 10, `0x80 \| reg<<3 \| 3` | `disp32` fixup resolved from the label table |
+| 2 | `[<reg>+<imm>]` / `[<reg>-<imm>]` | mod 10, `0x80 \| reg<<3 \| base` | `disp32` literal; base `esp` adds SIB `0x24` |
+| 3 | `[<reg>+<reg>]` | mod 00, rm 100 | SIB `index<<3 \| base`; index `esp` and base `ebp` refused |
+
+A label displacement is only encodable against `ebx` (kind 1); `[eax+msg]` is
+`E_OPERAND`, because the fixup machinery records an absolute RVA and only the
+`ebx`-relative form has a slot in it.
 
 ## 2. Encoder invariants
 
@@ -49,40 +76,59 @@ on them.
 * **One shape per statement.** The encoding is a function of the *mnemonic and
   operand kinds*, never of the operand values. `and eax, 255` is `81 /4 id` with a
   full four-byte immediate even though `83 /4 ib` would be shorter, and
-  `add eax, 1` is `81 /0 id`, not `05 id` and not `40`. A value-dependent encoder
-  would still be correct, but it would make the two implementations agree only by
-  coincidence — every value would need a test.
+  `add eax, 1` is `81 /0 id`, not `05 id` and not `40`. `[ecx+4]` is always
+  `mod 10` with a `disp32`, never the `mod 01` `disp8` form a real assembler would
+  pick. A value-dependent encoder would still be correct, but it would make the two
+  implementations agree only by coincidence — every value would need a test.
 * **All branches are `rel32`.** No short (`rel8`) form, no branch relaxation.
   `jne qq` at distance 4 still emits six bytes. This keeps the fixup table one
   record shape (`docs/PHASE1.md` §4) and keeps pass 2 value-free.
 * **`mod=11` for register-only forms.** `not`/`neg`/`div` emit `F7` with a
   `modrm` byte of `0xF0 | digit<<3 | rm`, so no memory operand can be spelled.
+* **SIB only where it is required.** A SIB byte appears for kind 3 and for kind 2
+  with base `esp`; every other memory form uses the base register directly as `rm`.
 * **No operand is computed in a register across a helper call.** Handlers park
   operands in the scratch slots (`r_dst`, `r_src`, `r_imm`, `r_op`, `r_op2`,
-  `mem_*`); the helpers clobber registers freely. This is the bug class that cost
-  the most time in Phase 3 (`docs/PHASE3.md` §6), so it is a rule, not a habit.
+  `mem_disp`, `mem_base`, `mem_index`, `mem_value`); the helpers clobber registers
+  freely. This is the bug class that cost the most time in Phase 3
+  (`docs/PHASE3.md` §6), so it is a rule, not a habit.
 
-## 3. What this increment added, and why
+## 3. What has been added, and why
 
-Ten mnemonics. Two needs drove them:
+### 3.1 Signed control flow and bit manipulation (25 → 35 mnemonics)
 
-* **Signed control flow.** The compiler could only branch on unsigned conditions
-  (`jb`/`ja`/`jle`-free). Any code that reasons about negative numbers — a
-  fixpoint registry, a signed comparison, a `while i > 0` that walks through zero —
-  had to be written around the gap. `jl`, `jge`, `jle`, `jg` close it with the
-  `0F 8x` family already used by the unsigned branches: `8C`, `8D`, `8E`, `8F`.
+* **Signed control flow.** The compiler could only branch on unsigned conditions.
+  Any code that reasons about negative numbers — a fixpoint registry, a signed
+  comparison, a `while i > 0` that walks through zero — had to be written around the
+  gap. `jl`, `jge`, `jle`, `jg` close it with the `0F 8x` family already used by the
+  unsigned branches: `8C`, `8D`, `8E`, `8F`.
 * **Bit manipulation.** Shifts and bitwise operators were missing entirely, so
-  masking, flag synthesis, multiplication/division by powers of two and
-  field packing were impossible to express. `and`, `or` (register and immediate
-  forms), `not`, `neg`, `shl`, `shr` (immediate count) close it. `xor` already
-  existed for registers only; it now takes an immediate too, through the same
-  `ins_alu` path, because leaving one of the four bitwise operators out would be
-  an accident waiting to be rediscovered.
+  masking, flag synthesis, multiplication by powers of two and field packing were
+  impossible to express. `and`, `or` (register and immediate forms), `not`, `neg`,
+  `shl`, `shr` (immediate count) close it. `xor` already existed for registers only;
+  it now takes an immediate too, through the same `ins_alu` path.
 
-Evidence for each: the byte-level assertions in `tests/phase1.sh` §6c (fixed-width
-immediates, `F7 /2`/`/3`, `C1 /4`/`/5`), the 13 new forms in `tests/phase3.sh`
-(both stages emit identical images), and `examples/bits.indus`, a program whose
-output depends on every one of them (`144`), plus a signed-branch probe whose exit
+### 3.2 General memory operands and memory-source ALU forms
+
+The subset could address exactly two things: a bare register, and `[ebx+<label>]`.
+That is enough for named globals and nothing else — no arrays, no pointers, no stack
+frames, and every ALU operation needed its operand in a register first. Two changes:
+
+* **`mem_operand` gained kinds 2 and 3** (`[<reg>+<imm>]`, `[<reg>+<reg>]`), and
+  `modrm00` grew the SIB and disp32 paths. `esp`/`ebp` stopped being special in the
+  displacement form (they still are in `[<reg>]`, where mod 00 has no encoding for
+  them), which is what makes `[ebp-4]` — the shape every real compiler emits for a
+  local — work at all.
+* **The six ALU mnemonics accept a memory source**, at `r_op2 + 2` (the x86
+  `reg ← r/m` direction bit), and `cmp <reg8>, [mem]` is `3A /r`. The
+  register-register and register-immediate bytes are unchanged, so every existing
+  program emits the same image it did before.
+
+Evidence for each: the byte-level assertions in `tests/phase1.sh` §6c and §6d, the
+19 new forms in `tests/phase3.sh`, and two examples whose output depends on them —
+`examples/bits.indus` (`144`, shifts and masks, signed loop) and
+`examples/array.indus` (`212`, eight dwords stored and summed through `[eax+ecx]`,
+plus `[eax+4]` and a `[ecx]` pointer) — along with a signed-branch probe whose exit
 code diverges if any of the four jumps were encoded with an unsigned condition.
 
 ## 4. Adding an instruction
@@ -92,9 +138,9 @@ that is right in one stage and wrong in the other — the fixpoint check catches
 but only after the ladder is rebuilt.
 
 1. **`compiler/indus.s`** — a dispatch entry before `jmp err_unknown`, the
-   `ins_*` handler (operands via `rd_reg`/`rd_reg8`/`rd_num`/`rd_ident`,
-   `skip_sep` between them, results in the scratch slots), and its `i_*` string in
-   `.rodata`. Handlers end with `jmp stmt_done`, never `ret`.
+   `ins_*` handler (operands via `rd_reg`/`rd_reg8`/`rd_num`/`rd_ident`/
+   `mem_operand`, `skip_sep` between them, results in the scratch slots), and its
+   `i_*` string in `.rodata`. Handlers end with `jmp stmt_done`, never `ret`.
 2. **`stage2/compiler.indus`** — a numbered chain block (`d24:` … `jmp err_unknown`
    at the end), the same handler in Indus, and its `k_*` string in `data`. The
    condition for `jcc` handlers arrives in `eax`; `ins_alu`, `ins_unary` and
@@ -102,7 +148,8 @@ but only after the ladder is rebuilt.
 3. **`stage2/frontend.indus`** — one `mn_*` entry in `mntab` (8-byte padded name,
    then `bytes "<arity>\0\0\0"`, 12 bytes per entry) **and** the entry count in
    `mnem_find` (`cmp edx, 35`). The table is scanned linearly; forgetting the count
-   bound makes the last entry invisible.
+   bound makes the last entry invisible. A new *operand shape* for an existing
+   mnemonic needs no change here — arity is per mnemonic, not per shape.
 4. **`docs/PHASE1.md`** — the instruction table, so the language reference stays
    the single source of truth for what a programmer may write.
 
@@ -119,7 +166,6 @@ Rebuild the ladder:
 tests/pe_loader /tmp/cc1.exe < stage2/compiler.indus > /tmp/cc2.exe
 cmp /tmp/cc1.exe /tmp/cc2.exe && echo fixpoint                     # must print
 cp /tmp/cc1.exe bootstrap/indus.exe                                # ship it
-sha256sum bootstrap/indus.exe >> /dev/null                         # then fix SHA256SUMS
 ```
 
 ## 5. What is still missing — plainly
@@ -129,14 +175,15 @@ need:
 
 | gap | needed for | note |
 |---|---|---|
-| `[<reg>+disp32]`, `[<reg>+<reg>*scale]` | arrays, structs, pointer arithmetic | `mem_operand` currently accepts `[<reg>]` and `[ebx+<label>]` only |
+| `[<reg>+<reg>*scale]` | arrays of dwords without a manual `shl` | SIB takes a scale; `mem_operand` does not parse it |
+| `mov [<mem>], <imm>` | initialising a slot without a spare register | stores are register-source only |
 | `movsx`, and byte forms beyond `al cl dl bl` | signed bytes, real `char` handling | `movzx` exists; there is no sign-extending load |
 | signed `idiv`, `imul reg,reg` | printing negative numbers, signed arithmetic | only unsigned `div` and three-operand `imul` |
 | `setcc`, `cmovcc` | branchless expressions, the usual route from a `cmp` to a boolean | every comparison is a branch today |
 | `mul`, `adc`/`sbb`, `xchg` | multi-precision arithmetic | not needed yet; listed so the absence is deliberate |
 | `shl`/`shr` by `cl` | variable shift counts | only an immediate count |
-| `leave`, `enter` | nothing — argument passing is by `push`/`ret` | the subset has no calling convention to describe |
-| `rep movs`-style block moves | fast copies | `.data` initialisers are emitted byte by byte |
+| a repetition or padding directive (`dword 0 x 8`) | reserving space for an array | `bytes` with `\0` escapes is the workaround (`examples/array.indus`) |
+| `[<reg>+<label>]` | position-independent tables | label displacements are `ebx`-relative only |
 
 Two language-level gaps that are *not* instruction gaps and belong to Phase 6
 (`README.md` roadmap): `#` comments are the only comment form, and trailing text
@@ -146,14 +193,15 @@ few inputs where the two disagree. Do not rely on it in programs.
 
 ## 6. Deliberate non-choices
 
-* No short branches, no `83` sign-extended immediates, no accumulator `25`/`2D`
-  shortcuts, no `xor eax, eax` → `31 C0` special case beyond what the general
-  `rmrr` path emits. Real assemblers pick the shortest form; this one picks the
-  fixed one, which is why `and eax, 255` is six bytes and not three. The cost is
-  code size (`.text` is capped at 16 KiB, and the compiler itself needs 0x1f16 of
-  it); the benefit is that stage 1 and stage 2 cannot drift.
-* `esp`/`ebp` are refused as a base register (`E_OPERAND`): both need extra
-  encoding bytes this rung does not emit.
+* No short branches, no `83` sign-extended immediates, no `disp8` displacements, no
+  accumulator `25`/`2D` shortcuts, no `xor eax, eax` → `31 C0` special case beyond
+  what the general `rmrr` path emits. Real assemblers pick the shortest form; this
+  one picks the fixed one, which is why `and eax, 255` is six bytes and not three,
+  and `[ecx+4]` is `mod 10` instead of `mod 01`. The cost is code size (`.text` is
+  capped at 16 KiB, and the compiler itself needs 0x205f of it); the benefit is that
+  stage 1 and stage 2 cannot drift.
+* `esp`/`ebp` are refused as a base register in `[<reg>]` (`E_OPERAND`): mod 00 has
+  no encoding for either. Both work with a displacement.
 * No auto-increment or implicit-operand instructions (`mul`, `stos`): every
   instruction that writes a register names it.
 
@@ -161,9 +209,9 @@ few inputs where the two disagree. Do not rely on it in programs.
 
 | claim | how it is checked |
 |---|---|
-| 35 mnemonics, one encoding each | `docs/PHASE1.md` table; `tests/phase1.sh` §6c byte assertions |
-| every form encodes identically in stage 1 and stage 2 | `tests/phase3.sh` §2, 50 instruction/operand forms |
-| the shipped binary knows them too | `tests/phase4.sh` §3, five examples byte-identical to stage 1's |
+| 35 mnemonics, one encoding each | `docs/PHASE1.md` table; `tests/phase1.sh` §6c/§6d byte assertions |
+| every form encodes identically in stage 1 and stage 2 | `tests/phase3.sh` §2, 69 instruction/operand forms |
+| the shipped binary knows them too | `tests/phase4.sh` §3, six examples byte-identical to stage 1's |
 | the verifier agrees on the set and its arity | `tests/phase2.sh` §3, every example + its own source |
-| the new forms compute what they should | `examples/bits.indus` prints `144`; the signed-branch probe exits `7` |
+| the new forms compute what they should | `examples/bits.indus` prints `144`; `examples/array.indus` prints `212`; the signed-branch probe exits `7` |
 | nothing regressed | the ladder is still a fixpoint: `cmp cc1.exe cc2.exe` prints nothing |

@@ -23,7 +23,7 @@ $ echo $?
 | `examples/upper.indus` | — | reads stdin with `ReadFile`, uppercases a–z, writes it back |
 | `examples/decimal.indus` | — | formats 1234 by repeated `div` into a buffer, byte stores |
 
-`sh tests/phase1.sh` → **192 passed, 0 failed**. Peak memory: the compiler completes
+`sh tests/phase1.sh` → **214 passed, 0 failed**. Peak memory: the compiler completes
 with the address space capped at **512 KiB** (`ulimit -v 512`, asserted by the
 suite), i.e. two orders of magnitude inside the 1 GB XP budget. The cap moved up
 from 384 KiB in Phase 3, when the label and fixup tables were widened to 1024 × 20 B
@@ -96,14 +96,14 @@ what is still missing.
 | `push <imm>` | `6A ib` / `68 id` | smallest form chosen automatically |
 | `mov <reg>, <reg>` | `89 /r` | |
 | `mov <reg>, <imm32>` | `B8+rd id` | |
-| `mov <reg>, [<reg>]` | `8B /r` | load dword through a register |
-| `mov [<reg>], <reg>` | `89 /r` | store dword through a register |
-| `mov <reg8>, [<reg>]` | `8A /r` | `al cl dl bl`; load a byte |
-| `mov [<reg>], <reg8>` | `88 /r` | store a byte |
+| `mov <reg>, [<mem>]` | `8B /r` | load a dword through any memory operand (see below) |
+| `mov [<mem>], <reg>` | `89 /r` | store a dword through any memory operand |
+| `mov <reg8>, [<mem>]` | `8A /r` | `al cl dl bl`; load a byte |
+| `mov [<mem>], <reg8>` | `88 /r` | store a byte |
 | `mov <reg>, [ebx+<label>]` | `8B /r disp32` | load a dword from `.data` in one instruction |
 | `mov [ebx+<label>], <reg>` | `89 /r disp32` | store a dword to `.data` |
 | `mov <reg8>, [ebx+<label>]` / `mov [ebx+<label>], <reg8>` | `8A /r` / `88 /r` | byte forms of the two above |
-| `movzx <reg>, [<reg>]` | `0F B6 /r` | zero-extend a byte into a 32-bit register |
+| `movzx <reg>, [<mem>]` | `0F B6 /r` | zero-extend a byte into a 32-bit register |
 | `lea <reg>, [ebx+<label>]` | `8D /r disp32` | `disp32` = label RVA, fixed up |
 | `call import0` | `FF 93 3C 20 00 00` | `GetStdHandle` via the IAT slot at `0x203C` |
 | `call import1` | `FF 93 40 20 00 00` | `WriteFile` at `0x2040` |
@@ -122,6 +122,8 @@ what is still missing.
 | `sub <reg>, <reg>` / `<reg>, <imm32>` | `29 /r` / `81 /5 id` | |
 | `cmp <reg>, <reg>` / `<reg>, <imm32>` | `39 /r` / `81 /7 id` | |
 | `cmp <reg8>, <imm8>` | `80 /7 ib` | byte compare, e.g. `cmp al, 97` |
+| `cmp <reg8>, [<mem>]` | `3A /r` | byte compare against memory |
+| `add`/`sub`/`and`/`or`/`xor`/`cmp` `<reg>, [<mem>]` | `03`/`2B`/`23`/`0B`/`33`/`3B /r` | the register is the destination |
 | `test <reg>, <reg>` | `85 /r` | |
 | `div <reg>` | `F7 /6` | unsigned `edx:eax / reg`; remainder in `edx` |
 | `imul <reg>, <reg>, <imm32>` | `69 /r id` | |
@@ -130,11 +132,19 @@ what is still missing.
 
 Registers: `eax ecx edx ebx esp ebp esi edi` (x86 encoding order); byte registers
 `al cl dl bl`. Numbers are decimal or `0x` hex, optionally negative (`push -11`).
-`[<reg>]` is one base register with no displacement; `esp` and `ebp` are refused as a
-base (`E_OPERAND`), because both need extra encoding bytes that this rung does not
-emit. `[ebx+<label>]` is the one displacement form: `ebx` is `ImageBase` (the compiler
-emits a fixed prologue that loads it), so `[ebx+msg]` addresses `msg` directly, and the
-`disp32` is an absolute RVA fixed up once the label table is complete.
+
+A **memory operand** is one of four shapes:
+
+| shape | encoding | notes |
+|---|---|---|
+| `[<reg>]` | mod 00 | `esp` and `ebp` are refused (`E_OPERAND`): neither has a mod-00 encoding |
+| `[<reg>+<imm32>]`, `[<reg>-<imm32>]` | mod 10 disp32 | any base, including `esp` (which then gets a SIB byte) and `ebp` |
+| `[<reg>+<reg>]` | mod 00, rm 100, SIB | scale 1 only; the index may not be `esp`, the base may not be `ebp` |
+| `[ebx+<label>]` | mod 10 disp32 | `ebx` is `ImageBase` (the compiler emits a fixed prologue that loads it), so `[ebx+msg]` addresses `msg` directly, and the `disp32` is an absolute RVA fixed up once the label table is complete |
+
+The displacement is always four bytes — the encoder never shortens `[ecx+4]` to a
+`disp8` form, so an operand's encoding does not depend on its value (`docs/ISA.md` §2).
+`[<reg>+<label>]` is not a shape: a label displacement is only encoded against `ebx`.
 
 Labels are 1–15 characters. Ordinary labels are defined once — a second definition
 is `E_DUP_LABEL` — but a **numbered local label** (`1:` … `9:`) may repeat: each digit
@@ -264,6 +274,7 @@ would assemble happily and crash on the target.
 | a program can read its input | `upper.indus` reads stdin through `ReadFile` one byte at a time and writes the uppercased result through `WriteFile` |
 | byte arithmetic and division work | `decimal.indus` divides 1234 down by 10, stores digits with `mov [edi], dl`, prints `1234` |
 | bit manipulation and signed control flow work | `bits.indus` builds 144 with `shl`/`shr`/`not`/`neg`/`and`/`or` across a `jg`-controlled loop and prints it; a signed-branch probe exits 7 only if `jl`/`jg`/`jle`/`jge` follow `SF`/`OF` and not `CF` |
+| memory operands are general | `array.indus` stores and sums eight dwords through `[eax+ecx]`, adds `[eax+4]`, keeps the total through a plain `[ecx]` pointer and prints 212 |
 | output is reproducible | same source twice → byte-identical; `TimeDateStamp` 0 |
 | failures are machine-readable and precise | 14 error classes, each asserted for code, line and envelope fields |
 | the compiler fits the XP budget | runs with a 512 KiB address-space cap, asserted by the suite |
@@ -315,7 +326,7 @@ objdump -D -b pei-i386 -m i386 -M intel --start-address=0x401000 /tmp/hello.exe
 # full suites
 sh tests/phase0.sh     # 110 checks: the seed and the container gate
 sh tests/phase1.sh     # 154 checks: the compiler
-sh tests/phase2.sh     # 101 checks: the Phase 2 front end, written in Indus
+sh tests/phase2.sh     # 103 checks: the Phase 2 front end, written in Indus
 ```
 
 ## 8. Phase 2

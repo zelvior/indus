@@ -51,7 +51,7 @@ section "1. stage 1 assembles the Indus compiler"
 "$CC" < "$SRC" > "$CC1" 2> "$TMP/cc1.err"
 eq "stage 1 assembles stage2/compiler.indus (exit 0)" "$?" "0"
 eq "no diagnostics on stderr" "$(wc -c < "$TMP/cc1.err" | tr -d ' ')" "0"
-eq "stage 2 image is 11776 bytes" "$(stat -c %s "$CC1")" "11776"
+eq "stage 2 image is 12288 bytes" "$(stat -c %s "$CC1")" "12288"
 
 SEED="$CC1"
 eq "machine is i386 (0x014C)"       "$(le16 68)"  "014c"
@@ -59,7 +59,7 @@ eq "PE32 magic (not PE32+)"         "$(le16 88)"  "010b"
 eq "ImageBase 0x00400000"           "$(le32 116)" "00400000"
 eq "NumberOfSections = 3"           "$(le16 70)"  "0003"
 eq ".text VirtualAddress = 0x10000" "$(le32 324)" "00010000"
-eq "SizeOfImage = 0x12000"          "$(le32 144)" "00012000"
+eq "SizeOfImage = 0x13000"          "$(le32 144)" "00013000"
 eq "entry point = 0x10000 (the prologue)" "$(le32 104)" "00010000"
 eq "import directory RVA = 0x2000"  "$(le32 192)" "00002000"
 eq "IAT RVA = 0x203C"               "$(le32 280)" "0000203c"
@@ -96,7 +96,7 @@ same() {
     fi
 }
 
-for f in examples/hello.indus examples/sum.indus examples/upper.indus examples/decimal.indus examples/bits.indus; do
+for f in examples/hello.indus examples/sum.indus examples/upper.indus examples/decimal.indus examples/bits.indus examples/array.indus; do
     same "$f" "$f: identical image and diagnostics"
 done
 
@@ -114,6 +114,11 @@ for form in \
     "xor eax,eax" "add eax,ebx" "add eax,1" "sub eax,32" "cmp eax,ebx" "cmp al,97" \
     "inc edi" "dec edi" "imul eax,ebx,4" "imul eax,ebx" "div ecx" "test eax,eax" \
     "jmp qq" "jne qq" "je qq" "jb qq" "jbe qq" "ja qq" "jae qq" \
+    "mov eax,[ecx]" "mov eax,[ecx+4]" "mov eax,[ecx-8]" "mov [ecx+4],eax" \
+    "mov [ecx+eax],edx" "mov al,[esi-1]" "mov [esi+2],dl" "movzx eax,[esi+2]" \
+    "mov eax,[esp+4]" "mov [ebp-4],ecx" "add eax,[ecx]" "add eax,[ecx+eax]" \
+    "sub eax,[ecx+8]" "and eax,[ebx+x]" "or eax,[ecx]" "xor eax,[ebp-4]" \
+    "cmp eax,[ebx+x]" "cmp al,[esi]" "cmp al,[ebx+x]" \
     "jl qq" "jge qq" "jle qq" "jg qq" \
     "and eax,ebx" "and eax,255" "or eax,ebx" "or eax,-1" "xor eax,4095" \
     "not eax" "neg edi" "shl eax,3" "shr ebx,2" \
@@ -155,6 +160,11 @@ err_case "no entry"           "$(printf 'unit u\nentry nowhere\ntext\nstart:\n  
 err_case "entry in data"      "$(printf 'unit u\nentry d\ntext\nstart:\n  nop\nend\ndata\nd: dword 1\nend\n')" E_ENTRY_DATA
 err_case "rel32 into data"    "$(printf "$HDR"; printf '  jmp x\n'; printf "$END"; printf 'data\nx: dword 1\nend\n')" E_LABEL_SECTION
 err_case "label name too long" "$(printf "$HDR"; printf '  abcdefghijklmnopq: nop\n'; printf "$END")" E_NAME_LONG
+err_case "bare esp as a base"     "$(printf "$HDR"; printf '  mov eax, [esp]\n'; printf "$END")" E_OPERAND
+err_case "esp as an index"         "$(printf "$HDR"; printf '  mov eax, [eax+esp]\n'; printf "$END")" E_OPERAND
+err_case "ebp as a base with index" "$(printf "$HDR"; printf '  mov eax, [ebp+eax]\n'; printf "$END")" E_OPERAND
+err_case "label displacement off ebx" "$(printf "$HDR"; printf '  mov eax, [ecx+foo]\n'; printf "$END")" E_OPERAND
+err_case "unknown first term"      "$(printf "$HDR"; printf '  mov eax, [foo]\n'; printf "$END")" E_OPERAND
 
 # cap boundaries: the same table sizes must trip in both stages
 awk 'BEGIN{ printf "unit u\nentry start\ntext\nstart:\n"; for(i=0;i<1100;i++) printf "L%d: nop\n", i; printf "end\nend\n" }' > "$TMP/many.indus"
