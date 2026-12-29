@@ -66,15 +66,15 @@ and code, and accept a corpus of valid programs, on a 1 GB machine.
 Indus compiles itself. The fixpoint test is byte equality, and it passes:
 
 ```
-stage1  = ./compiler/indus < stage2/compiler.indus        # 12 288-byte PE32
-stage2  = tests/pe_loader stage1 < stage2/compiler.indus  # the same 12 288 bytes
+stage1  = ./compiler/indus < stage2/compiler.indus        # 12 800-byte PE32
+stage2  = tests/pe_loader stage1 < stage2/compiler.indus  # the same 12 800 bytes
 stage3  = tests/pe_loader stage2 < stage2/compiler.indus  # still the same bytes
 sha256(stage1) == sha256(stage2) == sha256(stage3)
-     45626f783cdf7ec40263e2c70cba09328a7045416db5be6ef2640ba86287f903
+     d7087d98d4e3a3af71d0f6f58117ea4550b07abfe6bdb53ae8cedc76bf623fea
 ```
 
 Stage 2 also reproduces stage 1's output *and* its diagnostics byte for byte on the
-examples, on 69 instruction/operand forms and on 14 error classes, so the two are
+examples, on 80 instruction/operand forms and on 14 error classes, so the two are
 interchangeable compilers rather than merely similar ones. `sh tests/phase3.sh`
 asserts all of it, including an end-to-end self-hosted build (`stage 3` → `hello.exe`
 → runs). Details, and the bugs byte-identity exposed, are in `docs/PHASE3.md`.
@@ -86,7 +86,7 @@ i386 ELF assembled by binutils, because something has to assemble the first
 ## Phase 4 — the compiler you deploy (done)
 
 The ladder's output is committed as an artifact and tested as one:
-`bootstrap/indus.exe`, 12 288 bytes of i386 PE32, whose only imports are four
+`bootstrap/indus.exe`, 12 800 bytes of i386 PE32, whose only imports are four
 `KERNEL32` calls. Stage 1 produces it byte for byte from `stage2/compiler.indus`,
 it regenerates itself from that source, and it builds `hello.exe` with `as` and `ld`
 removed from `PATH`. Deploying Indus is copying one file:

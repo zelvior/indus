@@ -23,7 +23,7 @@ $ echo $?
 | `examples/upper.indus` | — | reads stdin with `ReadFile`, uppercases a–z, writes it back |
 | `examples/decimal.indus` | — | formats 1234 by repeated `div` into a buffer, byte stores |
 
-`sh tests/phase1.sh` → **214 passed, 0 failed**. Peak memory: the compiler completes
+`sh tests/phase1.sh` → **225 passed, 0 failed**. Peak memory: the compiler completes
 with the address space capped at **512 KiB** (`ulimit -v 512`, asserted by the
 suite), i.e. two orders of magnitude inside the 1 GB XP budget. The cap moved up
 from 384 KiB in Phase 3, when the label and fixup tables were widened to 1024 × 20 B
@@ -81,11 +81,12 @@ end                    # closes a block; a second end closes the unit
 Inside `text`, a line is either a label definition (`name:`) or one instruction.
 A label may share a line with an instruction.
 
-Inside `data`, a line is `name: bytes "..."` or `name: dword <number>`.
+Inside `data`, a line is `name: bytes "..."`, `name: dword <number>` or
+`name: zero <count>` (that many zero bytes — the way to reserve space for an array).
 
 ### Instructions stage 1 encodes
 
-The complete set is 35 mnemonics; `docs/ISA.md` gives the family breakdown, the
+The complete set is 37 mnemonics; `docs/ISA.md` gives the family breakdown, the
 encoder invariants (fixed-width immediates, `rel32`-only branches) and the list of
 what is still missing.
 
@@ -104,6 +105,8 @@ what is still missing.
 | `mov [ebx+<label>], <reg>` | `89 /r disp32` | store a dword to `.data` |
 | `mov <reg8>, [ebx+<label>]` / `mov [ebx+<label>], <reg8>` | `8A /r` / `88 /r` | byte forms of the two above |
 | `movzx <reg>, [<mem>]` | `0F B6 /r` | zero-extend a byte into a 32-bit register |
+| `movsx <reg>, [<mem>]` | `0F BE /r` | sign-extend a byte into a 32-bit register |
+| `mov [<mem>], <imm32>` | `C7 /0 id` | store a literal without a spare register |
 | `lea <reg>, [ebx+<label>]` | `8D /r disp32` | `disp32` = label RVA, fixed up |
 | `call import0` | `FF 93 3C 20 00 00` | `GetStdHandle` via the IAT slot at `0x203C` |
 | `call import1` | `FF 93 40 20 00 00` | `WriteFile` at `0x2040` |
@@ -118,6 +121,7 @@ what is still missing.
 | `or <reg>, <reg>` / `<reg>, <imm32>` | `09 /r` / `81 /1 id` | |
 | `not <reg>` / `neg <reg>` | `F7 /2` / `F7 /3` | one register, mod 11 |
 | `shl <reg>, <imm8>` / `shr <reg>, <imm8>` | `C1 /4 ib` / `C1 /5 ib` | logical shifts; count is a literal |
+| `shl <reg>, cl` / `shr <reg>, cl` | `D3 /4` / `D3 /5` | variable count; only `cl` is accepted |
 | `add <reg>, <reg>` / `<reg>, <imm32>` | `01 /r` / `81 /0 id` | |
 | `sub <reg>, <reg>` / `<reg>, <imm32>` | `29 /r` / `81 /5 id` | |
 | `cmp <reg>, <reg>` / `<reg>, <imm32>` | `39 /r` / `81 /7 id` | |
@@ -126,6 +130,7 @@ what is still missing.
 | `add`/`sub`/`and`/`or`/`xor`/`cmp` `<reg>, [<mem>]` | `03`/`2B`/`23`/`0B`/`33`/`3B /r` | the register is the destination |
 | `test <reg>, <reg>` | `85 /r` | |
 | `div <reg>` | `F7 /6` | unsigned `edx:eax / reg`; remainder in `edx` |
+| `idiv <reg>` | `F7 /7` | signed `edx:eax / reg`; remainder in `edx` |
 | `imul <reg>, <reg>, <imm32>` | `69 /r id` | |
 | `inc <reg>` / `dec <reg>` | `40+rd` / `48+rd` | |
 | `ret`, `nop` | `C3`, `90` | |
@@ -139,12 +144,17 @@ A **memory operand** is one of four shapes:
 |---|---|---|
 | `[<reg>]` | mod 00 | `esp` and `ebp` are refused (`E_OPERAND`): neither has a mod-00 encoding |
 | `[<reg>+<imm32>]`, `[<reg>-<imm32>]` | mod 10 disp32 | any base, including `esp` (which then gets a SIB byte) and `ebp` |
-| `[<reg>+<reg>]` | mod 00, rm 100, SIB | scale 1 only; the index may not be `esp`, the base may not be `ebp` |
+| `[<reg>+<reg>]`, `[<reg>+<reg>*1|2|4|8]` | mod 00, rm 100, SIB | the index may not be `esp`; a base of `ebp` adds a zero `disp32` |
 | `[ebx+<label>]` | mod 10 disp32 | `ebx` is `ImageBase` (the compiler emits a fixed prologue that loads it), so `[ebx+msg]` addresses `msg` directly, and the `disp32` is an absolute RVA fixed up once the label table is complete |
 
 The displacement is always four bytes — the encoder never shortens `[ecx+4]` to a
 `disp8` form, so an operand's encoding does not depend on its value (`docs/ISA.md` §2).
 `[<reg>+<label>]` is not a shape: a label displacement is only encoded against `ebx`.
+
+A statement ends at the newline. Anything left over after the last operand — an
+extra word, a `;` and the text after it — is `E_UNKNOWN_STATEMENT`, not silently
+ignored. `#` is the only comment form, and it may follow a complete statement or
+start a line.
 
 Labels are 1–15 characters. Ordinary labels are defined once — a second definition
 is `E_DUP_LABEL` — but a **numbered local label** (`1:` … `9:`) may repeat: each digit
@@ -237,8 +247,8 @@ no partial executable is written to stdout. Every field is present:
 | Code | Meaning | Line reported |
 |---|---|---|
 | `E_UNKNOWN_INSTRUCTION` | mnemonic not in stage-1's table | the instruction |
-| `E_UNKNOWN_STATEMENT` | statement outside `text`/`data` | the statement |
-| `E_OPERAND` | wrong operand form (e.g. `mov eax` alone, `[esp]` as a base) | the statement |
+| `E_UNKNOWN_STATEMENT` | statement outside `text`/`data`, or text left over after a complete statement | the statement |
+| `E_OPERAND` | wrong operand form (e.g. `mov eax` alone, `[esp]` as a base, `[eax+ecx*3]`) | the statement |
 | `E_NO_ENTRY` | `entry` names a label that does not exist | the `entry` line |
 | `E_ENTRY_DATA` | `entry` names a `.data` label, so execution would start in data | the `entry` line |
 | `E_UNDEFINED_LABEL` | a reference never resolved | the line that made it |

@@ -1,6 +1,6 @@
 # Phase 4 — the compiler you deploy
 
-**Status: done.** The toolchain is one file. `bootstrap/indus.exe` is an 12 288-byte
+**Status: done.** The toolchain is one file. `bootstrap/indus.exe` is an 12 800-byte
 i386 PE32 executable — the exact image the bootstrap ladder produces from
 `stage2/compiler.indus` — and it rebuilds itself from its own source:
 
@@ -16,7 +16,7 @@ regenerates itself
 
 | Item | Value |
 |---|---|
-| `bootstrap/indus.exe` | 12 288 B, i386 PE32, `sha256 45626f78…f903` |
+| `bootstrap/indus.exe` | 12 800 B, i386 PE32, `sha256 d7087d98…3fea` |
 | sections | `.text` RX at `0x10000`, `.idata` RW at `0x2000`, `.data` RW at `0x3000` |
 | imports | `GetStdHandle`, `WriteFile`, `ExitProcess`, `ReadFile` — one DLL, `KERNEL32.dll` |
 | needs | nothing else: no CRT, no runtime, no DLL beyond `kernel32`, no installer |

@@ -51,7 +51,7 @@ section "1. stage 1 assembles the Indus compiler"
 "$CC" < "$SRC" > "$CC1" 2> "$TMP/cc1.err"
 eq "stage 1 assembles stage2/compiler.indus (exit 0)" "$?" "0"
 eq "no diagnostics on stderr" "$(wc -c < "$TMP/cc1.err" | tr -d ' ')" "0"
-eq "stage 2 image is 12288 bytes" "$(stat -c %s "$CC1")" "12288"
+eq "stage 2 image is 12800 bytes" "$(stat -c %s "$CC1")" "12800"
 
 SEED="$CC1"
 eq "machine is i386 (0x014C)"       "$(le16 68)"  "014c"
@@ -119,6 +119,9 @@ for form in \
     "mov eax,[esp+4]" "mov [ebp-4],ecx" "add eax,[ecx]" "add eax,[ecx+eax]" \
     "sub eax,[ecx+8]" "and eax,[ebx+x]" "or eax,[ecx]" "xor eax,[ebp-4]" \
     "cmp eax,[ebx+x]" "cmp al,[esi]" "cmp al,[ebx+x]" \
+    "mov eax,[ecx+eax*4]" "mov eax,[ebp+esi*8]" "mov [ecx+eax*2],edx" \
+    "mov [ecx+eax*4],255" "mov [ebx+x],-3" "movsx eax,[esi]" "movsx ecx,[ebx+x]" \
+    "idiv ecx" "shl eax,cl" "shr edx,cl" "mov [ecx],-1" \
     "jl qq" "jge qq" "jle qq" "jg qq" \
     "and eax,ebx" "and eax,255" "or eax,ebx" "or eax,-1" "xor eax,4095" \
     "not eax" "neg edi" "shl eax,3" "shr ebx,2" \
@@ -162,7 +165,7 @@ err_case "rel32 into data"    "$(printf "$HDR"; printf '  jmp x\n'; printf "$END
 err_case "label name too long" "$(printf "$HDR"; printf '  abcdefghijklmnopq: nop\n'; printf "$END")" E_NAME_LONG
 err_case "bare esp as a base"     "$(printf "$HDR"; printf '  mov eax, [esp]\n'; printf "$END")" E_OPERAND
 err_case "esp as an index"         "$(printf "$HDR"; printf '  mov eax, [eax+esp]\n'; printf "$END")" E_OPERAND
-err_case "ebp as a base with index" "$(printf "$HDR"; printf '  mov eax, [ebp+eax]\n'; printf "$END")" E_OPERAND
+err_case "scale factor that does not exist" "$(printf "$HDR"; printf '  mov eax, [ecx+eax*3]\n'; printf "$END")" E_OPERAND
 err_case "label displacement off ebx" "$(printf "$HDR"; printf '  mov eax, [ecx+foo]\n'; printf "$END")" E_OPERAND
 err_case "unknown first term"      "$(printf "$HDR"; printf '  mov eax, [foo]\n'; printf "$END")" E_OPERAND
 

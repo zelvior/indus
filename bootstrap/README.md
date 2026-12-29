@@ -1,6 +1,6 @@
 # bootstrap/ — the compiler as a single PE32 binary
 
-`indus.exe` is the Indus compiler: an 12 288-byte i386 PE32 executable, the exact
+`indus.exe` is the Indus compiler: an 12 800-byte i386 PE32 executable, the exact
 image the bootstrap ladder produces from `stage2/compiler.indus`. It needs nothing
 but `KERNEL32.dll` (`GetStdHandle`, `WriteFile`, `ExitProcess`, `ReadFile`) — no CRT,
 no runtime library, no installer, no host language.

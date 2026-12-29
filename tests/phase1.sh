@@ -290,6 +290,23 @@ eq "reg,reg ALU opcodes did not change (01/29/21/09/31 still)" \
    "$(od -An -tx1 -j 524 -N 10 "$TMP/rr.exe" | tr -d ' \n')" \
    "01c829c821c809c831c8"
 
+section "6e. scale factors, immediate stores, movsx, idiv, shift-by-cl, zero"
+
+printf 'unit m\nentry start\ntext\nstart:\n  mov eax,[ecx+eax*4]\n  mov ebx,[ebp+esi*8]\n  mov [ecx+eax*2],edx\n  mov [ecx],-1\n  movsx eax,[esi]\n  idiv ecx\n  shl eax,cl\n  shr edx,cl\n  nop\nend\nend\n' > "$TMP/wide2.indus"
+"$CC" < "$TMP/wide2.indus" > "$TMP/wide2.exe" 2>/dev/null
+eq "scale factors, immediate stores, movsx, idiv and shift-by-cl compile" "$?" "0"
+eq "SIB scale, C7 /0 id, 0F BE, F7 /7 and D3 /4,/5" \
+   "$(od -An -tx1 -j 524 -N 28 "$TMP/wide2.exe" | tr -d ' \n')" \
+   "8b04818b9cf500000000891441c701ffffffff0fbe06f7f9d3e0d3ea"
+
+printf 'unit z\nentry start\ntext\nstart:\n  nop\nend\ndata\nz: zero 8\nend\nend\n' > "$TMP/zero.indus"
+"$CC" < "$TMP/zero.indus" > "$TMP/zero.exe" 2>/dev/null
+eq "the zero directive compiles" "$?" "0"
+SEED="$TMP/zero.exe"
+eq "zero 8 makes an 8-byte .data section" "$(le32 400)" "00000008"
+eq "and its raw data is all zeroes" \
+   "$(od -An -tx1 -j 1536 -N 8 "$TMP/zero.exe" | tr -d ' \n')" "0000000000000000"
+
 # ------------------------------------------------------------ 7. determinism
 section "7. determinism"
 
@@ -323,6 +340,28 @@ expect_error() {  # <label> <source-file> <code> <line>
     fi
     eq "$1: no partial executable written" "$(wc -c < "$TMP/e.out" | tr -d ' ')" "0"
 }
+
+cat > "$TMP/junk.indus" <<'EOF'
+unit junk
+entry start
+text
+start:
+  mov eax, 1 junk
+end
+end
+EOF
+expect_error "trailing text after a statement" "$TMP/junk.indus" E_UNKNOWN_STATEMENT 5
+
+cat > "$TMP/junk2.indus" <<'EOF'
+unit junk
+entry start
+text
+start:
+  nop ; not a comment
+end
+end
+EOF
+expect_error "semicolon is not a comment" "$TMP/junk2.indus" E_UNKNOWN_STATEMENT 5
 
 cat > "$TMP/bad-instr.indus" <<'EOF'
 unit bad

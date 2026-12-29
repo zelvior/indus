@@ -761,7 +761,7 @@ stmt:
   lea edi, [ebx+k_unit]
   call name_is
   cmp eax, 0
-  jne stmt_done
+  jne do_unit
   lea edi, [ebx+k_entry]
   call name_is
   cmp eax, 0
@@ -812,6 +812,13 @@ do_label:
   je stmt
   jmp stmt_done
 
+do_unit:
+  # the unit name is required and ignored by the container
+  call rd_ident
+  cmp eax, 0
+  je err_label
+  jmp stmt_done
+
 do_entry:
   call rd_ident
   cmp eax, 0
@@ -840,6 +847,10 @@ do_end:
   jmp stmt_done
 
 stmt_done:
+  # a statement ends at the newline: anything left over is a mistake
+  call at_eol
+  cmp eax, 0
+  je err_stmt
   call skip_to_nl
   jmp line_loop
 
@@ -853,7 +864,26 @@ data_stmt:
   call name_is
   cmp eax, 0
   jne do_dword
+  lea edi, [ebx+k_zero]
+  call name_is
+  cmp eax, 0
+  jne do_zero
   jmp err_stmt
+
+# zero <n>: append n zero bytes (db checks the capacity per byte)
+do_zero:
+  call rd_num
+  mov [ebx+tmpa], eax
+1: mov ecx, [ebx+tmpa]
+  cmp ecx, 0
+  je 2f
+  xor eax, eax
+  call db
+  mov ecx, [ebx+tmpa]
+  sub ecx, 1
+  mov [ebx+tmpa], ecx
+  jmp 1b
+2: jmp stmt_done
 
 do_dword:
   call rd_num
@@ -1186,7 +1216,19 @@ d33: lea edi, [ebx+k_shr]
   mov eax, 5
   call ins_shift
   jmp stmt_done
-d34: jmp err_unknown
+d34: lea edi, [ebx+k_movsx]
+  call name_is
+  cmp eax, 0
+  je d35
+  call ins_movsx
+  jmp stmt_done
+d35: lea edi, [ebx+k_idiv]
+  call name_is
+  cmp eax, 0
+  je d36
+  call ins_idiv
+  jmp stmt_done
+d36: jmp err_unknown
 
 # rmrr_dst: 0xc0 | r_dst<<3 | r_src  (imul puts the destination in reg)
 rmrr_dst:
@@ -1236,7 +1278,17 @@ ins_shift:
   je err_operand
   mov [ebx+r_dst], eax
   call skip_sep
-  call rd_num
+  call rd_reg8
+  cmp eax, -1
+  je 1f
+  # variable count: only cl carries it -> D3 /digit
+  cmp eax, 1
+  jne err_operand
+  mov eax, 0xd3
+  call eb
+  call rmdigit
+  ret
+1: call rd_num
   mov [ebx+r_imm], eax
   mov eax, 0xc1
   call eb
@@ -1333,6 +1385,32 @@ ins_imul:
   call rmrr_dst
   mov eax, [ebx+r_imm]
   call ed
+  ret
+
+ins_movsx:
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  mov [ebx+r_dst], eax
+  call skip_sep
+  mov eax, 0x0f
+  call eb
+  mov eax, 0xbe
+  call eb
+  call mem_operand
+  call modrm00
+  ret
+
+ins_idiv:
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  mov [ebx+r_dst], eax
+  mov eax, 0xf7
+  call eb
+  mov eax, 7
+  mov [ebx+r_op], eax
+  call rmdigit
   ret
 
 ins_jcc:
@@ -1439,7 +1517,7 @@ mov_store:
   jmp 2f
 1: call rd_reg
   cmp eax, -1
-  je err_operand
+  je mov_store_imm
   mov [ebx+r_dst], eax
   mov eax, 0x89
 2: mov [ebx+mem_op], eax
@@ -1448,6 +1526,19 @@ mov_store:
   mov eax, [ebx+mem_op]
   call eb
   call modrm00
+  ret
+
+# mov_store_imm: mov [<mem>], <imm32> -> C7 /0 id
+mov_store_imm:
+  call rd_num
+  mov [ebx+r_imm], eax
+  xor eax, eax
+  mov [ebx+r_dst], eax
+  mov eax, 0xc7
+  call eb
+  call modrm00
+  mov eax, [ebx+r_imm]
+  call ed
   ret
 
 # mem_operand: parse a memory operand into the slots; modrm00 encodes it.
@@ -1465,6 +1556,7 @@ mem_operand:
   mov [ebx+mem_disp], eax
   mov [ebx+mem_index], eax
   mov [ebx+mem_value], eax
+  mov [ebx+mem_scale], eax
   call rd_reg
   cmp eax, -1
   je err_operand
@@ -1517,6 +1609,26 @@ mop_index:
   mov [ebx+mem_index], eax
   mov eax, 3
   mov [ebx+mem_disp], eax
+  # optional "<reg>*<1|2|4|8>" scale, encoded in SIB bits 6-7
+  call skip_blanks
+  movzx eax, [esi]
+  cmp eax, 42
+  jne close_bracket
+  inc esi
+  call rd_num
+  mov ecx, 0
+  cmp eax, 1
+  je 1f
+  mov ecx, 1
+  cmp eax, 2
+  je 1f
+  mov ecx, 2
+  cmp eax, 4
+  je 1f
+  mov ecx, 3
+  cmp eax, 8
+  jne err_operand
+1: mov [ebx+mem_scale], ecx
   call close_bracket
   ret
 
@@ -1567,21 +1679,32 @@ modrm_disp:
 2: mov eax, [ebx+mem_value]
   call ed
   ret
-# [<reg>+<reg>], mod 00 with rm = 100 and SIB = index<<3 | base
+# [<reg>+<reg>(*scale)], rm = 100, SIB = scale<<6 | index<<3 | base.
+# ebp as a base is only encodable with a displacement, so that shape gets
+# mod 10 and a zero disp32 (the encoder never emits disp8).
 modrm_index:
-  mov eax, [ebx+r_src]
-  cmp eax, 5
-  je err_operand
   mov eax, [ebx+r_dst]
   imul eax, eax, 8
   add eax, 4
-  call eb
+  mov ecx, [ebx+r_src]
+  cmp ecx, 5
+  jne 1f
+  add eax, 0x80
+1: call eb
   mov eax, [ebx+mem_index]
   imul eax, eax, 8
   mov ecx, [ebx+r_src]
   add eax, ecx
+  mov ecx, [ebx+mem_scale]
+  imul ecx, ecx, 64
+  add eax, ecx
   call eb
-  ret
+  mov ecx, [ebx+r_src]
+  cmp ecx, 5
+  jne 2f
+  xor eax, eax
+  call ed
+2: ret
 # [ebx+<label>], mod 10 disp32 with a fixup
 modrm_label:
   mov eax, [ebx+r_dst]
@@ -1627,6 +1750,7 @@ ins_lea:
   call rd_ident
   cmp eax, 0
   je err_label
+  call close_bracket
   mov eax, 0x8d
   call eb
   mov eax, [ebx+r_dst]
@@ -1999,6 +2123,7 @@ r_op2: dword 0
 mem_disp: dword 0
 mem_index: dword 0
 mem_value: dword 0
+mem_scale: dword 0
 mem_base: dword 0
 mem_op: dword 0
 tmpa: dword 0
@@ -2059,6 +2184,9 @@ k_not: bytes "not\0"
 k_neg: bytes "neg\0"
 k_shl: bytes "shl\0"
 k_shr: bytes "shr\0"
+k_movsx: bytes "movsx\0"
+k_idiv: bytes "idiv\0"
+k_zero: bytes "zero\0"
 n_ebx: bytes "ebx\0"
 n_import0: bytes "import0\0"
 n_import1: bytes "import1\0"

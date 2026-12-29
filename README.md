@@ -9,18 +9,21 @@ and the toolchain you deploy is a single 11 KB PE32 binary.** Indus source compi
 runs, and the compiler that does the compiling is itself Indus source
 (`stage2/compiler.indus`, 2025 lines) that reproduces stage 1's output — and its
 diagnostics — byte for byte. Compiling that source with itself yields the *same
-12 288-byte image*, so stage 3, stage 4 and every later stage are the same binary.
+12 800-byte image*, so stage 3, stage 4 and every later stage are the same binary.
 What does *not* exist yet: the Indus language itself — what is self-hosted here is
 an assembler-level subset (instructions and data, no types, no functions), and the
 bottom rung of the build is still binutils. Since Phase 4 the subset itself has
-grown where it was thinnest: **35 mnemonics now**, up from 25 — signed branches
+grown where it was thinnest: **37 mnemonics now**, up from 25 — signed branches
 (`jl`/`jge`/`jle`/`jg`), bitwise `and`/`or`/`not`/`neg`, immediate shifts, and an
 immediate form for `xor`. Both stages and the verifier encode all of it, the
 fixpoint still holds, and `examples/bits.indus` exercises every addition. Memory
-operands are now general too — `[<reg>]`, `[<reg>+<imm>]` and `[<reg>+<reg>]` — and
+operands are general — `[<reg>]`, `[<reg>+<imm>]` and `[<reg>+<reg>*1|2|4|8]` — and
 the six ALU mnemonics take a memory source, so an array can be stored, indexed and
-summed without a detour through a register; `examples/array.indus` does exactly that
-(`docs/ISA.md`). Every claim below is scoped to what has
+summed without a detour through a register; `examples/array.indus` does exactly that.
+`movsx`, `idiv`, `shl`/`shr` by `cl`, immediate stores and a `zero <n>` data
+directive close the rest of the gaps a code generator trips over, and a statement
+now has to end at the newline instead of trailing text being quietly ignored
+(`docs/ISA.md` §3.3). Every claim below is scoped to what has
 actually been run; `docs/SEED.md` §5 and `docs/XP-CHECKLIST.md` state exactly which
 environment was used.
 
@@ -120,7 +123,7 @@ DISASSEMBLY.md           seed file map + annotated disassembly + ABI notes
 compiler/indus.s         stage-1 assembler (i386 assembly, no libc)
 compiler/indus           stage-1 binary, ELF32 i386 static
 compiler/pe_template.inc generated PE header + .idata blob taken from seed.exe
-bootstrap/indus.exe      the compiler as one 12 288-byte i386 PE32 binary (the toolchain you deploy)
+bootstrap/indus.exe      the compiler as one 12 800-byte i386 PE32 binary (the toolchain you deploy)
 stage2/compiler.indus   the whole compiler, written in Indus (Phase 3)
 stage2/frontend.indus   the Phase 2 front end, written in Indus
 examples/hello.indus     prints a line, exits 0
@@ -132,14 +135,14 @@ examples/array.indus     fills and sums a dword array through [eax+ecx], prints 
 tools/gen-pe-template.sh regenerates pe_template.inc from seed.exe (od + awk)
 docs/SEED.md             what the seed proves, what it cannot do, exact environment
 docs/PHASE1.md           stage-1 language reference, encoding table, error codes
-docs/ISA.md              the instruction set: 35 mnemonics, the encoder contract, how to add one
+docs/ISA.md              the instruction set: 37 mnemonics, the encoder contract, how to add one
 docs/PHASE3.md          the Indus compiler, the fixpoint, and what it exposed
 docs/PHASE4.md          the deployed toolchain: one binary, self-regenerating, and its floor
 docs/BOOTSTRAP.md        Phase 0 → 1 → 2 → 3 self-hosting plan
 docs/XP-CHECKLIST.md     how to confirm on a real XP SP3 machine
 tests/phase0.sh          110-check seed/container suite
-tests/phase1.sh          214-check compiler suite
-tests/phase3.sh          152-check self-hosting suite (byte identity + fixpoint)
+tests/phase1.sh          225-check compiler suite
+tests/phase3.sh          163-check self-hosting suite (byte identity + fixpoint)
 tests/phase4.sh          66-check deployment suite (shipped binary, no-binutils path)
 tests/pe_rules.sh        shared Windows-loader conformance predicates
 tests/pe_loader.s        PE loader harness source (i386 asm, test bench only)
@@ -156,9 +159,9 @@ as --32 -o /tmp/indus.o compiler/indus.s && \
   ld -m elf_i386 -static -nostdlib -o compiler/indus /tmp/indus.o   # rebuild stage 1
 
 sh tests/phase0.sh        # 110 checks: seed, container gate, mutation harness
-sh tests/phase1.sh        # 214 checks: compiler, emitted binaries, error reports
+sh tests/phase1.sh        # 225 checks: compiler, emitted binaries, error reports
 sh tests/phase2.sh        # 103 checks: the Phase 2 front end, written in Indus
-sh tests/phase3.sh        # 152 checks: the compiler in Indus, byte identity, fixpoint
+sh tests/phase3.sh        # 163 checks: the compiler in Indus, byte identity, fixpoint
 sh tests/phase4.sh        # 66 checks: the shipped PE32 compiler, self-regeneration
 sha256sum -c SHA256SUMS
 ```
@@ -181,12 +184,12 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   object at the failing line); it verifies its own source and every example;
   `docs/PHASE2.md`.
 * **Phase 3 (done)** — self-hosting fixpoint. `stage2/compiler.indus` is the whole
-  toolchain in Indus, compiled by stage 1 into an 12 288-byte PE32 image that runs
+  toolchain in Indus, compiled by stage 1 into an 12 800-byte PE32 image that runs
   under the Phase 0 loader, reproduces stage 1 byte for byte (stdout *and* stderr),
   and rebuilds its own source into the identical image:
   `sha256(stage1) == sha256(stage2) == sha256(stage3)`. No host language is
   involved and no emulator is needed; `docs/PHASE3.md`.
-* **Phase 4 (done)** — the deployed toolchain: `bootstrap/indus.exe`, 12 288 bytes
+* **Phase 4 (done)** — the deployed toolchain: `bootstrap/indus.exe`, 12 800 bytes
   of i386 PE32, the exact image the ladder produces, which rebuilds itself from
   `stage2/compiler.indus` and needs no assembler or linker (the suite proves that
   with `as`/`ld` stripped off `PATH`). `docs/PHASE4.md` also states, rather than

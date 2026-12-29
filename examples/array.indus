@@ -60,7 +60,7 @@ data
 total: dword 0
 endbuf: dword 0
 written: dword 0
-arr: bytes "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+arr: zero 32
 nl: bytes "\r\n"
 end
 end

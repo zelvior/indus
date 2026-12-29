@@ -763,7 +763,7 @@ stmt:
     mov     esi, OFFSET k_unit
     call    streq
     test    eax, eax
-    jnz     stmt_done
+    jnz     do_unit
     mov     esi, OFFSET k_entry
     call    streq
     test    eax, eax
@@ -809,6 +809,12 @@ do_label:
     test    eax, eax
     jnz     stmt_done
     jmp     stmt
+do_unit:
+    /* the unit name is required and ignored by the container */
+    call    rd_ident
+    cmp     eax, 0
+    je      err_label
+    jmp     stmt_done
 do_entry:
     call    rd_ident
     cmp     eax, 0
@@ -834,6 +840,11 @@ do_end:
     jmp     stmt_done
 
 stmt_done:
+    /* a statement ends at the newline: anything left over (an extra operand,
+     * a stray word) is a mistake, not silently ignored */
+    call    at_eol
+    test    eax, eax
+    jz      err_stmt
     call    skip_to_next_line
     jmp     line_loop
 
@@ -976,6 +987,14 @@ instr:
     call    streq
     test    eax, eax
     jnz     ins_shr
+    mov     esi, OFFSET i_movsx
+    call    streq
+    test    eax, eax
+    jnz     ins_movsx
+    mov     esi, OFFSET i_idiv
+    call    streq
+    test    eax, eax
+    jnz     ins_idiv
     jmp     err_unknown
 
 ins_pop:
@@ -1119,7 +1138,7 @@ mov_store:
     jmp     2f
 1:  call    rd_reg
     cmp     eax, -1
-    je      err_operand
+    je      mov_store_imm
     mov     [r_dst], eax
     mov     al, 0x89
 2:  mov     [mem_op], al
@@ -1128,6 +1147,18 @@ mov_store:
     mov     al, [mem_op]
     call    eb
     call    modrm00
+    jmp     stmt_done
+
+/* mov_store_imm: mov [<mem>], <imm32> -> C7 /0 id */
+mov_store_imm:
+    call    rd_num
+    mov     [r_imm], eax
+    mov     dword ptr [r_dst], 0
+    mov     al, 0xc7
+    call    eb
+    call    modrm00
+    mov     eax, [r_imm]
+    call    ed
     jmp     stmt_done
 
 /* mem_operand: parse a memory operand into the slots; modrm00 encodes it.
@@ -1145,6 +1176,7 @@ mem_operand:
     mov     dword ptr [mem_disp], 0
     mov     dword ptr [mem_index], 0
     mov     dword ptr [mem_value], 0
+    mov     dword ptr [mem_scale], 0
     call    rd_reg
     cmp     eax, -1
     je      err_operand
@@ -1197,6 +1229,27 @@ mop_index:
     je      err_operand
     mov     [mem_index], eax
     mov     dword ptr [mem_disp], 3
+    /* optional "<reg>*<1|2|4|8>" scale, encoded in SIB bits 6-7 */
+    call    skip_blanks
+    mov     esi, [cursor]
+    cmp     byte ptr [esi], 42
+    jne     close_bracket
+    inc     esi
+    mov     [cursor], esi
+    call    rd_num
+    mov     ecx, 0
+    cmp     eax, 1
+    je      1f
+    mov     ecx, 1
+    cmp     eax, 2
+    je      1f
+    mov     ecx, 2
+    cmp     eax, 4
+    je      1f
+    mov     ecx, 3
+    cmp     eax, 8
+    jne     err_operand
+1:  mov     [mem_scale], ecx
     call    close_bracket
     ret
 
@@ -1247,20 +1300,29 @@ modrm_disp:
 2:  mov     eax, [mem_value]
     call    ed
     ret
-/* [<reg>+<reg>], mod 00 with rm = 100 and SIB = index<<3 | base; ebp as a base
- * (and esp as an index) would need bytes this form does not have */
+/* [<reg>+<reg>(*scale)], rm = 100 with SIB = scale<<6 | index<<3 | base.
+ * ebp as a base is only encodable with a displacement, so that shape gets
+ * mod 10 and a zero disp32 (the encoder never emits disp8). */
 modrm_index:
-    cmp     dword ptr [r_src], 5
-    je      err_operand
     mov     eax, [r_dst]
     shl     eax, 3
     or      eax, 4
-    call    eb
+    cmp     dword ptr [r_src], 5
+    jne     1f
+    or      eax, 0x80
+1:  call    eb
     mov     eax, [mem_index]
     shl     eax, 3
     or      eax, [r_src]
+    mov     ecx, [mem_scale]
+    shl     ecx, 6
+    or      eax, ecx
     call    eb
-    ret
+    cmp     dword ptr [r_src], 5
+    jne     2f
+    xor     eax, eax
+    call    ed
+2:  ret
 /* [ebx+<label>], mod 10 disp32 with a fixup */
 modrm_label:
     mov     eax, [r_dst]
@@ -1303,6 +1365,7 @@ ins_lea:
     call    rd_ident
     cmp     eax, 0
     je      err_label
+    call    close_bracket
     mov     al, 0x8d
     call    eb
     mov     eax, [r_dst]
@@ -1405,7 +1468,21 @@ ins_shift:
     je      err_operand
     mov     [r_dst], eax
     call    skip_sep
-    call    rd_num
+    call    rd_reg8
+    cmp     eax, -1
+    je      1f
+    /* variable count: only cl carries it -> D3 /digit */
+    cmp     eax, 1
+    jne     err_operand
+    mov     al, 0xd3
+    call    eb
+    mov     eax, [r_op]
+    shl     eax, 3
+    or      eax, [r_dst]
+    or      eax, 0xc0
+    call    eb
+    jmp     stmt_done
+1:  call    rd_num
     mov     [r_imm], eax
     mov     al, 0xc1
     call    eb
@@ -1622,6 +1699,32 @@ ins_test:
     call    eb
     jmp     stmt_done
 
+ins_movsx:
+    call    rd_reg
+    cmp     eax, -1
+    je      err_operand
+    mov     [r_dst], eax
+    call    skip_sep
+    mov     al, 0x0f
+    call    eb
+    mov     al, 0xbe
+    call    eb
+    call    mem_operand
+    call    modrm00
+    jmp     stmt_done
+
+ins_idiv:
+    call    rd_reg
+    cmp     eax, -1
+    je      err_operand
+    mov     [r_dst], eax
+    mov     al, 0xf7
+    call    eb
+    mov     eax, [r_dst]
+    or      eax, 0xf8
+    call    eb
+    jmp     stmt_done
+
 ins_dec:
     call    rd_reg
     cmp     eax, -1
@@ -1655,7 +1758,23 @@ data_stmt:
     call    streq
     test    eax, eax
     jnz     do_dword
+    mov     esi, OFFSET k_zero
+    call    streq
+    test    eax, eax
+    jnz     do_zero
     jmp     err_stmt
+
+/* zero <n>: append n zero bytes (datbuf capacity is checked per byte) */
+do_zero:
+    call    rd_num
+    mov     ecx, eax
+1:  cmp     ecx, 0
+    je      2f
+    xor     al, al
+    call    db
+    sub     ecx, 1
+    jmp     1b
+2:  jmp     stmt_done
 
 do_dword:
     call    rd_num
@@ -1913,6 +2032,7 @@ k_data:     .asciz "data"
 k_end:      .asciz "end"
 k_bytes:    .asciz "bytes"
 k_dword:    .asciz "dword"
+k_zero:     .asciz "zero"
 k_byte:     .asciz "byte"
 
 i_push:     .asciz "push"
@@ -1949,6 +2069,9 @@ i_not:      .asciz "not"
 i_neg:      .asciz "neg"
 i_shl:      .asciz "shl"
 i_shr:      .asciz "shr"
+i_movsx:    .asciz "movsx"
+i_idiv:     .asciz "idiv"
+i_zero:     .asciz "zero"
 
 n_import0:  .asciz "import0"
 n_import1:  .asciz "import1"
@@ -2025,6 +2148,7 @@ numscratch: .space 16
 mem_disp:   .space 4
 mem_index:  .space 4
 mem_value:  .space 4
+mem_scale:  .space 4
 dispname:   .space 16
 r_imm:      .space 4
 r_op:       .space 4
