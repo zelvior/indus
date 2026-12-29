@@ -22,27 +22,33 @@ language anywhere.
 Delivered as `compiler/indus.s` (i386 assembly, 13 776-byte static binary, no libc),
 details and language reference in `docs/PHASE1.md`:
 
-1. **Tokenizer + parser** for the canonical line-oriented subset: `unit`/`entry`/
-   `text`/`data`/`end`, labels, 19 instruction forms, `bytes`/`dword` data.
+1. **Lexer** — line-oriented scanner over `unit`/`entry`/`text`/`data`/`end`,
+   labels, 31 instruction forms, `bytes`/`dword` data.
 2. **Encoder** — direct per-mnemonic handlers emitting i386 bytes, reg/imm forms
-   chosen automatically (`6A` vs `68`), x86 register encoding order.
+   chosen automatically (`6A` vs `68`), x86 register encoding order, byte-register
+   forms (`88`/`8A`/`80 /7`) and register-indirect memory (`8B`/`89` mod=00).
 3. **Two-pass label resolution** — fixup table entries carry `(offset, kind, name,
    source line)`, so a reference that never resolves is reported at the line that
    made it, not at end of file.
-4. **PE32 writer** — reuses `seed.exe`'s validated 512-byte header and 512-byte
-   `.idata` blob from `compiler/pe_template.inc` (regenerated from the seed by
-   `tools/gen-pe-template.sh`, drift-checked in the test suite) and patches only
-   `AddressOfEntryPoint` and `.text VirtualSize`. Every output is 1536 bytes.
-5. **Structured errors** — eight codes, JSON on stderr, exit 2, no partial output.
+4. **PE32 writer** — reuses `seed.exe`'s validated 512-byte header and a generated
+   `0xA0`-byte `.idata` (four `KERNEL32` imports) from `compiler/pe_template.inc`
+   (drift-checked in the test suite), and computes per program:
+   `AddressOfEntryPoint`, `.text` VirtualSize/SizeOfRawData, `SizeOfCode`,
+   `SizeOfInitializedData`, `.idata` pointer/size, `SizeOfImage`, import and IAT
+   directory entries. Small programs are still 1536 bytes; larger ones grow by
+   512-byte `.text` pages, and `.idata` starts on the next page.
+5. **Structured errors** — nine codes, JSON on stderr, exit 2, no partial output.
 
-Verification: `sh tests/phase1.sh` → 70 checks, including compiling
+Verification: `sh tests/phase1.sh` → 134 checks, including compiling
 `examples/hello.indus`, running the result, and putting that emitted executable
 through the very same 13 loader-conformance rules Phase 0 applies to the seed.
 
 Honest limits of this rung: the compiler binary is a Linux ELF32 (its *output* is
-PE32), `.text` is one 512-byte page, three imports only, and binutils is still
-needed to build stage 1. All three are Phase 2/3 items, listed in
-`docs/PHASE1.md` §6.
+PE32), `.text` is capped at 4096 bytes, four imports are fixed in the template, and
+binutils is still needed to build stage 1. All of those are Phase 2/3 items, listed
+in `docs/PHASE1.md` §6. The import gap that would have blocked Phase 2 is closed:
+the emitted `.idata` carries `ReadFile`, so an Indus program can read its own source
+from stdin, and `.text` now spans as many 512-byte pages as the program needs.
 
 ## Phase 2 — lexer, parser, incremental verifier
 

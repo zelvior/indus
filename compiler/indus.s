@@ -64,10 +64,10 @@
     .set SYS_read,  3
     .set SYS_write, 4
 
-    .set MAXTEXT,   0x200
+    .set MAXTEXT,   0x1000
     .set MAXLABELS, 64
     .set MAXFIXUPS, 128
-    .set MAXSRC,    16384
+    .set MAXSRC,    0x8000
     .set OUTSIZE,   1536
 
     .section .text
@@ -168,7 +168,7 @@ perr:
 
 /* ================================ input =================================== */
 
-/* src_read: slurp stdin into srcbuf, NUL-terminate, set srclen */
+/* src_read: slurp stdin into srcbuf, NUL-terminate, set srclen (MAXSRC-8) */
 src_read:
     mov     dword ptr [srclen], 0
 1:  mov     edx, MAXSRC - 8
@@ -186,7 +186,48 @@ src_read:
 2:  mov     ecx, OFFSET srcbuf
     add     ecx, [srclen]
     mov     byte ptr [ecx], 0
-    ret
+    /* the buffer must hold the whole program: a truncated source would
+       compile into a silently wrong binary, so refuse it instead */
+    mov     eax, MAXSRC - 8
+    cmp     [srclen], eax
+    jb      3f
+    mov     eax, SYS_read
+    xor     ebx, ebx
+    mov     ecx, OFFSET probe
+    mov     edx, 1
+    int     0x80
+    test    eax, eax
+    jg      err_srcfull
+3:  ret
+
+/* err_srcfull: the source did not fit; report the first line that did not */
+err_srcfull:
+    mov     esi, OFFSET srcbuf
+    mov     ecx, [srclen]
+    xor     eax, eax
+1:  test    ecx, ecx
+    jz      2f
+    cmp     byte ptr [esi], 10
+    jne     3f
+    inc     eax
+3:  inc     esi
+    dec     ecx
+    jmp     1b
+2:  inc     eax
+    mov     [lineno], eax
+    mov     esi, OFFSET msg_srcfull
+    mov     edi, OFFSET namebuf
+4:  mov     al, [esi]
+    test    al, al
+    jz      5f
+    mov     [edi], al
+    inc     esi
+    inc     edi
+    jmp     4b
+5:  mov     byte ptr [edi], 0
+    mov     esi, OFFSET e_srcfull
+    mov     edi, OFFSET x_srcmax
+    jmp     perr
 
 /* =============================== scanning ================================= */
 
@@ -721,6 +762,22 @@ instr:
     call    streq
     test    eax, eax
     jnz     ins_jae
+    mov     esi, OFFSET i_div
+    call    streq
+    test    eax, eax
+    jnz     ins_div
+    mov     esi, OFFSET i_test
+    call    streq
+    test    eax, eax
+    jnz     ins_test
+    mov     esi, OFFSET i_dec
+    call    streq
+    test    eax, eax
+    jnz     ins_dec
+    mov     esi, OFFSET i_movzx
+    call    streq
+    test    eax, eax
+    jnz     ins_movzx
     jmp     err_unknown
 
 ins_ret:
@@ -762,15 +819,73 @@ ins_push:
     call    eb
     jmp     stmt_done
 
+/* rd_reg8: eax = 8-bit register index (al=0, cl=1, dl=2, bl=3) or -1 */
+rd_reg8:
+    mov     eax, [cursor]
+    mov     [savcur], eax
+    call    rd_ident
+    mov     esi, OFFSET regnames8
+    xor     ebx, ebx
+1:  push    esi
+    call    streq
+    pop     esi
+    test    eax, eax
+    jnz     2f
+    add     esi, 4
+    inc     ebx
+    cmp     ebx, 4
+    jb      1b
+    mov     eax, [savcur]
+    mov     [cursor], eax
+    mov     eax, -1
+    ret
+2:  mov     eax, ebx
+    ret
+
+/* expect_lbracket: parse "[<r32>]" -> r_src */
+expect_lbracket:
+    call    skip_blanks
+    mov     esi, [cursor]
+    cmp     byte ptr [esi], 91
+    jne     err_operand
+    inc     esi
+    mov     [cursor], esi
+    call    rd_reg
+    cmp     eax, -1
+    je      err_operand
+    mov     [r_src], eax
+    call    skip_blanks
+    mov     esi, [cursor]
+    cmp     byte ptr [esi], 93
+    jne     err_operand
+    inc     esi
+    mov     [cursor], esi
+    ret
+
 ins_mov:
+    /* store form: mov [reg], reg | mov [reg], reg8 */
+    call    skip_blanks
+    mov     esi, [cursor]
+    cmp     byte ptr [esi], 91
+    je      mov_store
+
+    /* byte-register destination: mov al, [reg] */
+    call    rd_reg8
+    cmp     eax, -1
+    jne     mov_ld8
     call    rd_reg
     cmp     eax, -1
     je      err_operand
     mov     [r_dst], eax
     call    skip_sep
+    mov     esi, [cursor]
+    cmp     byte ptr [esi], 91
+    je      mov_load
+
+    /* mov reg, reg */
     call    rd_reg
     cmp     eax, -1
-    je      1f
+    je      mov_imm
     mov     [r_src], eax
     mov     al, 0x89
     call    eb
@@ -780,12 +895,67 @@ ins_mov:
     or      eax, 0xc0
     call    eb
     jmp     stmt_done
-1:  mov     eax, [r_dst]
+
+mov_imm:
+    mov     eax, [r_dst]
     add     eax, 0xb8
     call    eb
     call    rd_num
     call    ed
     jmp     stmt_done
+
+mov_ld8:
+    mov     [r_dst], eax
+    call    skip_sep
+    call    expect_lbracket
+    mov     al, 0x8a
+    call    eb
+    call    modrm00
+    jmp     stmt_done
+
+mov_load:
+    mov     al, 0x8b
+    call    eb
+    call    expect_lbracket
+    call    modrm00
+    jmp     stmt_done
+
+mov_store:
+    call    expect_lbracket
+    mov     eax, [r_src]
+    mov     [mem_base], eax
+    call    skip_sep
+    call    rd_reg8
+    cmp     eax, -1
+    je      1f
+    mov     [r_dst], eax
+    mov     al, 0x88
+    jmp     2f
+1:  call    rd_reg
+    cmp     eax, -1
+    je      err_operand
+    mov     [r_dst], eax
+    mov     al, 0x89
+2:  mov     [mem_op], al
+    mov     eax, [mem_base]
+    mov     [r_src], eax
+    mov     al, [mem_op]
+    call    eb
+    call    modrm00
+    jmp     stmt_done
+
+/* modrm, mod=00: reg field = [r_dst], rm = [r_src] */
+modrm00:
+    mov     eax, [r_src]
+    cmp     eax, 4
+    je      err_operand
+    cmp     eax, 5
+    je      err_operand
+    mov     eax, [r_dst]
+    shl     eax, 3
+    or      eax, [r_src]
+    call    eb
+    ret
 
 ins_lea:
     call    rd_reg
@@ -842,6 +1012,10 @@ ins_call:
     call    streq
     test    eax, eax
     jnz     3f
+    mov     esi, OFFSET n_import3
+    call    streq
+    test    eax, eax
+    jnz     5f
     mov     al, 0xe8
     call    eb
     mov     ecx, [textlen]
@@ -850,11 +1024,13 @@ ins_call:
     xor     eax, eax
     call    ed
     jmp     stmt_done
-1:  mov     eax, 0x2038
+1:  mov     eax, 0x203c
     jmp     4f
-2:  mov     eax, 0x203c
+2:  mov     eax, 0x2040
     jmp     4f
-3:  mov     eax, 0x2040
+3:  mov     eax, 0x2044
+    jmp     4f
+5:  mov     eax, 0x2048
 4:  mov     [r_imm], eax
     mov     al, 0xff
     call    eb
@@ -892,6 +1068,26 @@ ins_sub:
     mov     dword ptr [r_op2], 0x29
     jmp     ins_alu
 ins_cmp:
+    mov     dword ptr [r_op], 7
+    mov     dword ptr [r_op2], 0x39
+    call    rd_reg8
+    cmp     eax, -1
+    je      ins_alu
+    /* byte compare: cmp al, imm8  ->  80 /7 ib */
+    mov     [r_dst], eax
+    call    skip_sep
+    call    rd_num
+    mov     [r_imm], eax
+    mov     al, 0x80
+    call    eb
+    mov     eax, [r_op]
+    shl     eax, 3
+    or      eax, [r_dst]
+    or      eax, 0xc0
+    call    eb
+    mov     eax, [r_imm]
+    call    eb
+    jmp     stmt_done
     mov     dword ptr [r_op], 7
     mov     dword ptr [r_op2], 0x39
 ins_alu:
@@ -1004,6 +1200,59 @@ ins_jcc:
     call    ed
     jmp     stmt_done
 
+ins_div:
+    call    rd_reg
+    cmp     eax, -1
+    je      err_operand
+    mov     [r_dst], eax
+    mov     al, 0xf7
+    call    eb
+    mov     eax, [r_dst]
+    or      eax, 0xf0
+    call    eb
+    jmp     stmt_done
+
+ins_test:
+    call    rd_reg
+    cmp     eax, -1
+    je      err_operand
+    mov     [r_dst], eax
+    call    skip_sep
+    call    rd_reg
+    cmp     eax, -1
+    je      err_operand
+    mov     [r_src], eax
+    mov     al, 0x85
+    call    eb
+    mov     eax, [r_src]
+    shl     eax, 3
+    or      eax, [r_dst]
+    or      eax, 0xc0
+    call    eb
+    jmp     stmt_done
+
+ins_dec:
+    call    rd_reg
+    cmp     eax, -1
+    je      err_operand
+    add     eax, 0x48
+    call    eb
+    jmp     stmt_done
+
+ins_movzx:
+    call    rd_reg
+    cmp     eax, -1
+    je      err_operand
+    mov     [r_dst], eax
+    call    skip_sep
+    mov     al, 0x0f
+    call    eb
+    mov     al, 0xb6
+    call    eb
+    call    expect_lbracket
+    call    modrm00
+    jmp     stmt_done
+
 /* -------------------------------- data ------------------------------------ */
 
 data_stmt:
@@ -1084,36 +1333,66 @@ emit_pe:
 1:  add     eax, 0x1000
     mov     [entryrva], eax
 
+    /* .text raw size: textlen rounded up to the 0x200 file alignment */
+    mov     eax, [textlen]
+    add     eax, 0x1ff
+    and     eax, 0xfffffe00
+    jnz     2f
+    mov     eax, 0x200
+2:  mov     [textraw], eax
+    add     eax, 0x200
+    mov     [idataraw], eax
+
     mov     esi, OFFSET pe_header
     mov     edi, OFFSET outbuf
     mov     ecx, 512
     cld
     rep     movsb
 
-    mov     esi, OFFSET textbuf
-    mov     edi, OFFSET outbuf
-    add     edi, 512
-    mov     ecx, [textlen]
-    rep     movsb
-
-    mov     ecx, 512
-    sub     ecx, [textlen]
-    xor     al, al
-    rep     stosb
-
-    mov     esi, OFFSET pe_idata
-    mov     edi, OFFSET outbuf
-    add     edi, 1024
-    mov     ecx, 512
-    rep     movsb
-
+    /* ---- patch the header for this program ---- */
     mov     eax, [entryrva]
-    mov     [outbuf+0x68], eax
+    mov     [outbuf+0x68], eax          /* AddressOfEntryPoint */
     mov     eax, [textlen]
-    mov     [outbuf+0x140], eax
+    mov     [outbuf+0x140], eax         /* .text VirtualSize */
+    mov     eax, [textraw]
+    mov     [outbuf+0x148], eax         /* .text SizeOfRawData */
+    mov     [outbuf+0x5c], eax          /* SizeOfCode */
+    mov     dword ptr [outbuf+0x60], 0x200   /* SizeOfInitializedData */
+    mov     eax, [idataraw]
+    mov     [outbuf+0x174], eax         /* .idata PointerToRawData */
+    mov     dword ptr [outbuf+0x168], 0xa0   /* .idata VirtualSize */
+    mov     dword ptr [outbuf+0xc0], 0x2000  /* import directory RVA */
+    mov     dword ptr [outbuf+0xc4], 0xa0    /* import directory size */
+    mov     dword ptr [outbuf+0x118], 0x203c /* IAT RVA */
+    mov     dword ptr [outbuf+0x11c], 0x10   /* IAT size: 4 slots */
 
+    /* ---- header ---- */
     mov     ecx, OFFSET outbuf
-    mov     edx, OUTSIZE
+    mov     edx, 512
+    mov     ebx, 1
+    call    wr
+
+    /* ---- .text ---- */
+    mov     ecx, OFFSET textbuf
+    mov     edx, [textlen]
+    mov     ebx, 1
+    call    wr
+
+    mov     eax, [textraw]
+    sub     eax, [textlen]
+    jz      3f
+    mov     edx, eax
+    mov     ecx, OFFSET zerobuf
+    mov     ebx, 1
+    call    wr
+
+    /* ---- .idata (0xA0 used, padded to the 0x200 raw unit) ---- */
+3:  mov     ecx, OFFSET pe_idata
+    mov     edx, 0xa0
+    mov     ebx, 1
+    call    wr
+    mov     ecx, OFFSET zerobuf
+    mov     edx, 0x160
     mov     ebx, 1
     call    wr
     ret
@@ -1167,6 +1446,7 @@ k_data:     .asciz "data"
 k_end:      .asciz "end"
 k_bytes:    .asciz "bytes"
 k_dword:    .asciz "dword"
+k_byte:     .asciz "byte"
 
 i_push:     .asciz "push"
 i_mov:      .asciz "mov"
@@ -1187,15 +1467,22 @@ i_jb:       .asciz "jb"
 i_jbe:      .asciz "jbe"
 i_ja:       .asciz "ja"
 i_jae:      .asciz "jae"
+i_div:      .asciz "div"
+i_test:     .asciz "test"
+i_movzx:    .asciz "movzx"
+i_dec:      .asciz "dec"
 
 n_import0:  .asciz "import0"
 n_import1:  .asciz "import1"
 n_import2:  .asciz "import2"
 n_ebx:      .asciz "ebx"
+n_import3:  .asciz "import3"
 
 regnames:   .ascii "eax\0ecx\0edx\0ebx\0esp\0ebp\0esi\0edi\0"
+regnames8:  .ascii "al\0\0cl\0\0dl\0\0bl\0\0"
 
 e_full:     .asciz "E_TEXT_FULL"
+e_srcfull:  .asciz "E_SOURCE_FULL"
 e_many:     .asciz "E_TABLE_FULL"
 e_operand:  .asciz "E_OPERAND"
 e_stmt:     .asciz "E_UNKNOWN_STATEMENT"
@@ -1209,7 +1496,9 @@ x_label:    .asciz "label"
 x_stmt:     .asciz "statement"
 x_instr:    .asciz "instruction"
 x_quote:    .asciz "closing quote"
+x_srcmax:   .asciz "source <= 32760 bytes"
 x_cap:      .asciz "capacity"
+msg_srcfull: .asciz "input over 32760 bytes"
 x_entry:    .asciz "entry label"
 
 json_a:     .asciz "{\"code\":\""
@@ -1231,6 +1520,8 @@ nlabels:    .space 4
 nfixups:    .space 4
 entryset:   .space 4
 entryrva:   .space 4
+textraw:    .space 4
+idataraw:   .space 4
 entryline:  .space 4
 savcur:     .space 4
 errcode:    .space 4
@@ -1238,6 +1529,8 @@ errexp:     .space 4
 tmpch:      .space 4
 r_dst:      .space 4
 r_src:      .space 4
+mem_base:   .space 4
+mem_op:     .space 4
 r_imm:      .space 4
 r_op:       .space 4
 r_op2:      .space 4
@@ -1246,6 +1539,8 @@ entryname:  .space 16
 numbuf:     .space 16
 labels:     .space 1024
 fixups:     .space 3072
-textbuf:    .space 1024
+textbuf:    .space 4096
 outbuf:     .space 2048
-srcbuf:     .space 16384
+srcbuf:     .space 32768
+probe:      .space 4
+zerobuf:    .space 512

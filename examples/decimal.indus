@@ -1,0 +1,44 @@
+unit decimal
+entry start
+text
+start:
+  push -11
+  call import0
+  mov esi, eax
+  lea edi, [ebx+endbuf]
+  mov eax, 1234
+  mov ecx, 10
+digits:
+  xor edx, edx
+  div ecx
+  add edx, 48
+  dec edi
+  mov [edi], dl
+  cmp eax, 0
+  jne digits
+  push 0
+  lea eax, [ebx+written]
+  push eax
+  lea ecx, [ebx+endbuf]
+  sub ecx, edi
+  push ecx
+  push edi
+  push esi
+  call import1
+  lea edi, [ebx+nl]
+  push 0
+  lea eax, [ebx+written]
+  push eax
+  push 2
+  push edi
+  push esi
+  call import1
+  push 0
+  call import2
+data
+scratch: bytes "          "
+endbuf: dword 0
+written: dword 0
+nl: bytes "\r\n"
+end
+end

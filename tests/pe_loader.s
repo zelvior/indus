@@ -280,6 +280,31 @@ thunk_write:
     popl    %ebx
     ret     $20
 
+/* ReadFile(h, buf, len, pread, ovl) -> fd 0 read; callee pops 20 bytes */
+thunk_read:
+    pushl   %ebx
+    pushl   %esi
+    pushl   %edi
+    movl    20(%esp), %ecx              /* buf */
+    movl    24(%esp), %edx              /* len */
+    xorl    %ebx, %ebx                  /* fd 0 */
+    movl    $SYS_read, %eax
+    int     $0x80
+    testl   %eax, %eax
+    js      1f
+    movl    %eax, %esi                  /* bytes read */
+    movl    28(%esp), %ecx              /* pread */
+    testl   %ecx, %ecx
+    jz      2f
+    movl    %esi, (%ecx)
+2:  movl    $1, %eax
+    jmp     3f
+1:  xorl    %eax, %eax
+3:  popl    %edi
+    popl    %esi
+    popl    %ebx
+    ret     $20
+
 /* ExitProcess(uExitCode) -> exit(code) */
 thunk_exit:
     movl    4(%esp), %ebx
@@ -335,11 +360,13 @@ puts:
 syms:
     .long   name_getsd, thunk_getsd
     .long   name_write, thunk_write
+    .long   name_read, thunk_read
     .long   name_exitp, thunk_exit
     .long   0
 
 name_getsd:  .asciz "GetStdHandle"
 name_write:  .asciz "WriteFile"
+name_read:   .asciz "ReadFile"
 name_exitp:  .asciz "ExitProcess"
 
 msg_usage:      .asciz "pe_loader: usage: pe_loader <file.exe>\n"

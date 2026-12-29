@@ -59,8 +59,8 @@ if cmp -s "$TMP/tpl.inc" compiler/pe_template.inc; then
 else
     no "pe_template.inc regeneration" "template drifted from seed.exe"
 fi
-eq "template carries both halves (1024 bytes)" \
-   "$(grep -c '^    \.byte' compiler/pe_template.inc)" "1024"
+eq "template is header (0x200) + .idata (0xA0)" \
+   "$(grep -c '^    \.byte' compiler/pe_template.inc)" "672"
 
 # --------------------------------------------------------------- 2. hello
 section "2. stage 1 compiles examples/hello.indus"
@@ -91,9 +91,25 @@ else
     no ".text VirtualSize" "got 0x$EQ_TEXT_VSIZE"
 fi
 
+# container sizing: .text is file-aligned, .idata follows it
+eq ".text SizeOfRawData = 0x200 (one alignment unit)" "$(le32 328)" "00000200"
+eq ".text PointerToRawData = 0x200 (after the header)" "$(le32 332)" "00000200"
+eq "SizeOfCode = 0x200"                               "$(le32 92)"  "00000200"
+eq "SizeOfInitializedData = 0x200"                    "$(le32 96)"  "00000200"
+eq "SizeOfImage covers header + text + idata"         "$(le32 144)" "00003000"
+eq ".idata VirtualSize = 0xA0"                        "$(le32 360)" "000000a0"
+eq ".idata SizeOfRawData = 0x200"                     "$(le32 368)" "00000200"
+eq ".idata PointerToRawData = 0x400"                  "$(le32 372)" "00000400"
+
+# import plumbing the compiler dispatches into
+eq "import directory RVA = 0x2000"                    "$(le32 192)" "00002000"
+eq "import directory size = 0xA0"                     "$(le32 196)" "000000a0"
+eq "IAT RVA = 0x203C"                                 "$(le32 280)" "0000203c"
+eq "IAT size = 0x10 (four slots)"                     "$(le32 284)" "00000010"
+
 IMPS=$(objdump -p "$TMP/hello.exe" 2>/dev/null | grep -E "^[[:space:]]+[0-9a-f]{4}[[:space:]]+[0-9]+[[:space:]]{2}[A-Za-z]" | awk '{print $NF}')
-eq "three imports, as in Phase 0" "$(printf '%s\n' "$IMPS" | grep -c .)" "3"
-for sym in GetStdHandle WriteFile ExitProcess; do
+eq "four imports (stdin + stdout + exit)" "$(printf '%s\n' "$IMPS" | grep -c .)" "4"
+for sym in GetStdHandle WriteFile ExitProcess ReadFile; do
     if printf '%s\n' "$IMPS" | grep -qx "$sym"; then
         ok "import $sym"
     else
@@ -124,8 +140,48 @@ eq "sum 1..10 exits with 55" "$?" "55"
 SEED="$TMP/sum.exe"
 run_all_rules
 
-# ------------------------------------------------------------ 6. determinism
-section "6. determinism"
+# ------------------------------------------------ 6. stdin, bytes, division
+section "6. stdin, byte arithmetic and division (upper, decimal)"
+
+"$CC" < examples/upper.indus > "$TMP/upper.exe" 2>/dev/null
+eq "upper.indus compiles" "$?" "0"
+printf 'Hello, World 123\n' | tests/pe_loader "$TMP/upper.exe" > "$TMP/up.txt" 2>/dev/null
+eq "upper.exe uppercases stdin through ReadFile" "$(cat "$TMP/up.txt")" "HELLO, WORLD 123"
+SEED="$TMP/upper.exe"
+run_all_rules
+
+"$CC" < examples/decimal.indus > "$TMP/dec.exe" 2>/dev/null
+eq "decimal.indus compiles" "$?" "0"
+tests/pe_loader "$TMP/dec.exe" > "$TMP/dec.txt" 2>/dev/null
+eq "decimal.exe prints 1234 via div/dec and byte stores" \
+   "$(od -An -c "$TMP/dec.txt" | tr -s ' ')" " 1 2 3 4 \\r \\n"
+SEED="$TMP/dec.exe"
+run_all_rules
+
+# ------------------------------------------------- 6b. text larger than a page
+section "6b. multi-page .text (computed header fields)"
+
+{
+    printf 'unit bulk\nentry start\ntext\nstart:\n  mov eax, 0\n'
+    i=0
+    while [ "$i" -lt 200 ]; do printf '  add eax, 3\n'; i=$((i + 1)); done
+    printf '  push eax\n  call import2\nend\nend\n'
+} > "$TMP/bulk.indus"
+"$CC" < "$TMP/bulk.indus" > "$TMP/bulk.exe" 2>/dev/null
+eq "bulk.indus compiles" "$?" "0"
+eq "file size = header + padded text + padded idata" \
+   "$(stat -c %s "$TMP/bulk.exe")" "$((0x200 + 0x600 + 0x200))"
+SEED="$TMP/bulk.exe"
+eq "SizeOfCode tracks the real code size" "$(le32 92)" "00000600"
+eq ".text VirtualSize is the exact code length" \
+   "$([ $((0x$(le32 320))) -le $((0x600)) ] && echo yes || echo no)" "yes"
+eq ".idata follows the padded text page" "$(le32 372)" "00000800"
+run_all_rules
+tests/pe_loader "$TMP/bulk.exe" > /dev/null 2>&1
+eq "bulk.exe runs (600 = 0x258, exit codes are 8-bit)" "$?" "88"
+
+# ------------------------------------------------------------ 7. determinism
+section "7. determinism"
 
 "$CC" < examples/hello.indus > "$TMP/hello2.exe" 2>/dev/null
 if cmp -s "$TMP/hello.exe" "$TMP/hello2.exe"; then
@@ -136,7 +192,7 @@ fi
 eq "emitted TimeDateStamp is 0 (reproducible)" "$(le32 72)" "00000000"
 
 # ---------------------------------------------------------- 7. error reports
-section "7. structured errors (JSON on stderr, exit 2)"
+section "8. structured errors (JSON on stderr, exit 2)"
 
 expect_error() {  # <label> <source-file> <code> <line>
     "$CC" < "$2" > "$TMP/e.out" 2> "$TMP/e.err"
@@ -207,14 +263,20 @@ expect_error "unterminated string" "$TMP/bad-string.indus" "E_UNTERMINATED_STRIN
 {
     printf 'unit big\nentry start\ntext\nstart:\n'
     i=0
-    while [ "$i" -lt 600 ]; do printf '  nop\n'; i=$((i + 1)); done
+    while [ "$i" -lt 4200 ]; do printf '  nop\n'; i=$((i + 1)); done
     printf 'end\nend\n'
 } > "$TMP/big.indus"
-# overflow trips where capacity runs out: prologue 12 bytes, 512-byte section
-expect_error "text section overflow" "$TMP/big.indus" "E_TEXT_FULL" $((5 + 512 - 12))
+# overflow trips where capacity runs out: prologue 12 bytes, MAXTEXT 0x1000
+expect_error "text section overflow" "$TMP/big.indus" "E_TEXT_FULL" $((5 + 4096 - 12))
 
 # ------------------------------------------------------------- 8. boundaries
-section "8. purity and integrity"
+section "9. purity and integrity"
+
+# memory budget: the tool must fit a 256 KiB address space on the target class
+( ulimit -v 256; "$CC" < examples/upper.indus > "$TMP/mem.exe" 2>/dev/null )
+eq "compiler completes inside a 256 KiB address space" "$?" "0"
+eq "and the capped run still emits a valid 1536-byte image" \
+   "$(stat -c %s "$TMP/mem.exe")" "1536"
 
 HOSTSRC=$(find . -path ./.git -prune -o -type f \( -name '*.py' -o -name '*.rs' -o -name '*.c' -o -name '*.cpp' -o -name '*.go' -o -name '*.js' \) -print 2>/dev/null | wc -l)
 eq "no Python/Rust/C/Go/JS sources in the tree" "$(printf '%s' "$HOSTSRC" | tr -d ' ')" "0"

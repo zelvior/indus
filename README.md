@@ -45,37 +45,16 @@ block the i386/XP goal.
 
 | Item | Value |
 |---|---|
-| `seed.exe` | 1 536-byte i386 PE32 console executable, hand-authored bytes |
-| Container | `MZ` + `PE32`, `ImageBase 0x00400000`, entry `0x1000`, `Subsystem 3`, version 5.1 |
-| Imports | `GetStdHandle`, `WriteFile`, `ExitProcess` from `KERNEL32.dll` — XP SP3 natives |
-| Code | 96 bytes: print banner, FNV-1a self-test over its own image bytes, exit 0/1 |
-| Reproducibility | `seed.hex` (96 × 16 bytes) → `seed.exe`, byte-compared by the test suite |
-| Tests | `sh tests/phase0.sh` → **108 passed, 0 failed** |
-| Memory | run completes with address space capped at **192 KiB** (kernel-enforced) |
-
-```
-$ sh tests/phase0.sh | tail -3
-108 passed, 0 failed
-
-$ tests/pe_loader seed.exe ; echo "exit=$?"
-indus seed v0.1 [i386 PE32]
-selftest: pass (checksum matched)
-exit=0
-```
-
-## Phase 1 deliverable — stage-1 assembler
-
-| Item | Value |
-|---|---|
-| `compiler/indus` | 13 776-byte stage-1 assembler — ELF32 i386, static, **no libc** |
-| source | `compiler/indus.s`, 27 429 bytes of i386 assembly |
-| input | Indus assembly subset on stdin (labels, 19 instruction forms, `bytes`/`dword`) |
-| output | 1 536-byte i386 PE32 executable on stdout, byte-reproducible |
-| container | `seed.exe`'s validated header + `.idata` template; only entry point and `.text` size patched |
-| errors | 8 codes, single-line JSON on stderr, exit 2, no partial output |
-| tests | `sh tests/phase1.sh` → **70 passed, 0 failed** |
-| memory | compiler completes with address space capped at **256 KiB** |
-
+| `compiler/indus` | 18 324-byte stage-1 assembler — ELF32 i386, static, **no libc** |
+| source | `compiler/indus.s`, 34 498 bytes of i386 assembly |
+| input | Indus assembly subset on stdin (labels, 31 instruction forms, `bytes`/`dword`) |
+| output | i386 PE32 executable on stdout (1 536 B for small programs, more pages of `.text` as code grows), byte-reproducible |
+| container | `seed.exe`'s validated header + a 4-import `.idata`; entry point, section sizes and raw pointers computed per program |
+| imports | `GetStdHandle`, `WriteFile`, `ExitProcess`, `ReadFile` — the four a compiler needs |
+| limits | 4096 B of code, 64 labels, 128 fixups, 32 760 B of source |
+| errors | 9 codes, single-line JSON on stderr, exit 2, no partial output |
+| tests | `sh tests/phase1.sh` → **134 passed, 0 failed** |
+| memory | compiler completes with address space capped at **256 KiB**, asserted by the suite |
 Every executable stage 1 emits is put through the *same* 13 loader-conformance
 rules Phase 0 applies to `seed.exe` (`tests/pe_rules.sh`), so a container defect
 cannot hide in compiler output. Language reference, encoding table, limits and the
@@ -88,10 +67,10 @@ The host is a **Linux x86-64** machine that runs 32-bit x86 code natively. There
 **no Wine, no QEMU, no PC emulator and no Windows XP machine** available here, so
 `seed.exe` was **not** run on Windows in this phase.
 
-Instead, `tests/pe_loader` — a 9 992-byte **ELF32 i386** program written in i386
+Instead, `tests/pe_loader` — a 10 064-byte **ELF32 i386** program written in i386
 assembly (binutils `as`/`ld`, no libc, raw syscalls) — performs the Windows loader's
 work: it validates `seed.exe`'s headers, maps `SizeOfImage` at `ImageBase`, copies
-sections to their RVAs, resolves the three `kernel32` imports through stdcall thunks
+sections to their RVAs, resolves the `kernel32` imports through stdcall thunks
 and jumps to `AddressOfEntryPoint`. The seed's own machine code then executes on the
 host CPU, byte for byte as shipped.
 
@@ -123,7 +102,7 @@ docs/PHASE1.md           stage-1 language reference, encoding table, error codes
 docs/BOOTSTRAP.md        Phase 0 → 1 → 2 → 3 self-hosting plan
 docs/XP-CHECKLIST.md     how to confirm on a real XP SP3 machine
 tests/phase0.sh          108-check seed/container suite
-tests/phase1.sh          70-check compiler suite
+tests/phase1.sh          134-check compiler suite
 tests/pe_rules.sh        shared Windows-loader conformance predicates
 tests/pe_loader.s        PE loader harness source (i386 asm, test bench only)
 tests/pe_loader          harness binary (ELF32 i386, static, no libc)
@@ -137,7 +116,7 @@ as --32 -o /tmp/indus.o compiler/indus.s && \
   ld -m elf_i386 -static -nostdlib -o compiler/indus /tmp/indus.o   # rebuild stage 1
 
 sh tests/phase0.sh        # 108 checks: seed, container gate, mutation harness
-sh tests/phase1.sh        # 70 checks: compiler, emitted binaries, error reports
+sh tests/phase1.sh        # 134 checks: compiler, emitted binaries, error reports
 sha256sum -c SHA256SUMS
 ```
 
