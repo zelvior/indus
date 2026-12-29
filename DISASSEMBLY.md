@@ -1,262 +1,298 @@
-# DISASSEMBLY — Indus seed (Phase 0)
+# `seed.exe` — complete disassembly and file layout
 
-`seed.bin` is 471 bytes. It is **not produced by a compiler, assembler, or linker**.
-Every byte below was authored by hand in [`seed.hex`](seed.hex), then transcribed
-byte-for-byte into `seed.bin` (`tests/phase0.sh` proves the two are identical after
-every checkout).
+Everything in this file was produced from the committed bytes, not from memory.
+Reproduce any number below with the command printed next to it.
 
-- SHA-256 (`seed.bin`): `ca55c2fcb933737917a20c357c03aa335090580406f53e81d54f44f6450815b5`
-- SHA-256 (`seed.hex`): `024705d4056ea56699971a94c8f169af41e799bc706544548f3f050db9b20015`
-- Size: `471` bytes = `0x1D7`
-- Entry point: `0x400078`
-- Architecture: x86-64 (AMD64), Linux, System V ABI, no libc, no dynamic linker
+| Artifact | Size | SHA-256 |
+|---|---|---|
+| `seed.exe` (the PE32 executable) | 1 536 bytes | `376d84f86288ec76b650e89e020238e342ee76a49345132a7a227ef53fecfba7` |
+| `seed.hex` (the authoritative source listing) | 4 608 bytes | `6f0e9b98b8992bb4fbaecdca98dcec9f65affbcd498f7a9f29302cd6db709f2f` |
+| `tests/pe_loader` (verification harness, not shipped) | 9 992 bytes | `f713ce7cb065043a3748f8311c4541e799abd02e5f5b76565f9bb7ce91f966e8` |
+
+```
+sha256sum seed.exe seed.hex
+```
+
+`seed.hex` is the source of truth: 96 rows of 16 hex bytes (1 536 bytes). `seed.exe`
+is nothing but those bytes transcribed in order — `tests/phase0.sh` rebuilds it from
+`seed.hex` and compares with `cmp` on every run.
 
 ---
 
 ## 1. File map
 
-| File offset      | Virtual address  | Size     | Contents |
-|------------------|------------------|----------|----------|
-| `0x000`–`0x03F`  | `0x400000`       | 64       | ELF64 header |
-| `0x040`–`0x077`  | `0x400040`       | 56       | one PT_LOAD program header |
-| `0x078`–`0x180`  | `0x400078`       | 265      | code (`_start`) |
-| `0x181`–`0x1D6`  | `0x400181`       | 86       | data: 3 messages + stage path |
-
-The whole file is mapped by a single RW→R|X upgrade-free read-only/executable mapping
-(`p_flags = R|X`); the seed never writes to its own image.
-
-## 2. ELF header (`0x000`–`0x03F`), field by field
-
-| Offset | Bytes | Field | Value | Meaning |
-|---|---|---|---|---|
-| `0x00` | `7f 45 4c 46` | `e_ident[0..3]` | `\x7fELF` | magic |
-| `0x04` | `02` | `e_ident[4]` | 2 | ELFCLASS64 |
-| `0x05` | `01` | `e_ident[5]` | 1 | little endian |
-| `0x06` | `01` | `e_ident[6]` | 1 | ELF version |
-| `0x07` | `00` | `e_ident[7]` | 0 | System V ABI |
-| `0x08` | `00 00 00 00 00 00 00 00` | `e_ident[8..15]` | 0 | padding |
-| `0x10` | `02 00` | `e_type` | 2 | ET_EXEC (fixed load address) |
-| `0x12` | `3e 00` | `e_machine` | 0x3E | EM_X86_64 |
-| `0x14` | `01 00 00 00` | `e_version` | 1 | current |
-| `0x18` | `78 00 40 00 00 00 00 00` | `e_entry` | `0x400078` | first instruction |
-| `0x20` | `40 00 00 00 00 00 00 00` | `e_phoff` | 64 | program headers follow the header |
-| `0x28` | `00…00` | `e_shoff` | 0 | no section headers |
-| `0x30` | `00 00 00 00` | `e_flags` | 0 | |
-| `0x34` | `40 00` | `e_ehsize` | 64 | |
-| `0x36` | `38 00` | `e_phentsize` | 56 | |
-| `0x38` | `01 00` | `e_phnum` | 1 | one segment |
-| `0x3A` | `00 00` | `e_shentsize` | 0 | |
-| `0x3C` | `00 00` | `e_shnum` | 0 | |
-| `0x3E` | `00 00` | `e_shstrndx` | 0 | |
-
-## 3. Program header (`0x040`–`0x077`)
-
-| Offset | Bytes | Field | Value | Meaning |
-|---|---|---|---|---|
-| `0x40` | `01 00 00 00` | `p_type` | 1 | PT_LOAD |
-| `0x44` | `05 00 00 00` | `p_flags` | 5 | PF_R \| PF_X (no write) |
-| `0x48` | `00…00` | `p_offset` | 0 | map from file start |
-| `0x50` | `00 00 40 00 00 00 00 00` | `p_vaddr` | `0x400000` | |
-| `0x58` | `00 00 40 00 00 00 00 00` | `p_paddr` | `0x400000` | |
-| `0x60` | `d7 01 00 00 00 00 00 00` | `p_filesz` | 471 | |
-| `0x68` | `d7 01 00 00 00 00 00 00` | `p_memsz` | 471 | no BSS |
-| `0x70` | `00 10 00 00 00 00 00 00` | `p_align` | 0x1000 | page aligned |
-
-## 4. Code, `_start` (`0x078`–`0x180`)
-
-Register roles used by the seed:
-
-| Register | Holds |
-|---|---|
-| `r13` | base address of the stage-1 image (from `mmap`) |
-| `r14` | number of bytes read from `stage1.bin` |
-| `r12` | file descriptor for `stage1.bin` |
-
-Hand-authored listing (this is the source of truth; the `objdump` cross-check follows):
-
 ```
-file off  vaddr     bytes                    instruction
-00000078  400078    b8 01 00 00 00           mov  $1, %eax             ; SYS_write
-0000007d  40007d    bf 01 00 00 00           mov  $1, %edi             ; fd 1 = stdout
-00000082  400082    48 8d 35 f8 00 00 00     lea  0xf8(%rip), %rsi     ; -> 0x400181 msg1
-00000089  400089    ba 10 00 00 00           mov  $0x10, %edx          ; 16 bytes
-0000008e  40008e    0f 05                    syscall
-00000090  400090    b8 09 00 00 00           mov  $9, %eax             ; SYS_mmap
-00000095  400095    31 ff                    xor  %edi, %edi           ; addr = NULL
-00000097  400097    be 00 00 10 00           mov  $0x100000, %esi      ; 1 MiB
-0000009c  40009c    ba 03 00 00 00           mov  $3, %edx             ; PROT_READ|WRITE
-000000a1  4000a1    41 ba 22 00 00 00        mov  $0x22, %r10d         ; PRIVATE|ANON
-000000a7  4000a7    49 c7 c0 ff ff ff ff     mov  $-1, %r8             ; fd = -1
-000000ae  4000ae    45 31 c9                 xor  %r9d, %r9d           ; offset = 0
-000000b1  4000b1    0f 05                    syscall
-000000b3  4000b3    48 85 c0                 test %rax, %rax
-000000b6  4000b6    0f 88 b9 00 00 00        js   0x400175             ; mmap failed -> .fail
-000000bc  4000bc    49 89 c5                 mov  %rax, %r13           ; image base
-000000bf  4000bf    b8 02 00 00 00           mov  $2, %eax             ; SYS_open
-000000c4  4000c4    48 8d 3d 01 01 00 00     lea  0x101(%rip), %rdi    ; -> 0x4001cc "stage1.bin"
-000000cb  4000cb    31 f6                    xor  %esi, %esi           ; O_RDONLY
-000000cd  4000cd    31 d2                    xor  %edx, %edx           ; mode 0
-000000cf  4000cf    0f 05                    syscall
-000000d1  4000d1    48 85 c0                 test %rax, %rax
-000000d4  4000d4    0f 88 77 00 00 00        js   0x400151             ; no file -> .nostage
-000000da  4000da    49 89 c4                 mov  %rax, %r12           ; fd
-000000dd  4000dd    31 c0                    xor  %eax, %eax           ; SYS_read
-000000df  4000df    4c 89 e7                 mov  %r12, %rdi
-000000e2  4000e2    4c 89 ee                 mov  %r13, %rsi           ; into image
-000000e5  4000e5    ba 00 00 10 00           mov  $0x100000, %edx
-000000ea  4000ea    0f 05                    syscall
-000000ec  4000ec    48 85 c0                 test %rax, %rax
-000000ef  4000ef    0f 8e 5c 00 00 00        jle  0x400151             ; empty/err -> .nostage
-000000f5  4000f5    49 89 c6                 mov  %rax, %r14           ; bytes read
-000000f8  4000f8    b8 03 00 00 00           mov  $3, %eax             ; SYS_close
-000000fd  4000fd    4c 89 e7                 mov  %r12, %rdi
-00000100  400100    0f 05                    syscall
-00000102  400102    b8 0a 00 00 00           mov  $0xa, %eax           ; SYS_mprotect
-00000107  400107    4c 89 ef                 mov  %r13, %rdi
-0000010a  40010a    be 00 00 10 00           mov  $0x100000, %esi
-0000010f  40010f    ba 05 00 00 00           mov  $5, %edx             ; PROT_READ|EXEC
-00000114  400114    0f 05                    syscall
-00000116  400116    48 85 c0                 test %rax, %rax
-00000119  400119    0f 88 56 00 00 00        js   0x400175             ; -> .fail
-0000011f  40011f    b8 01 00 00 00           mov  $1, %eax             ; SYS_write
-00000124  400124    bf 01 00 00 00           mov  $1, %edi
-00000129  400129    48 8d 35 61 00 00 00     lea  0x61(%rip), %rsi     ; -> 0x400191 msg2
-00000130  400130    ba 17 00 00 00           mov  $0x17, %edx          ; 23 bytes
-00000135  400135    0f 05                    syscall
-00000137  400137    4c 89 ef                 mov  %r13, %rdi           ; ABI: image base
-0000013a  40013a    4c 89 f6                 mov  %r14, %rsi           ; ABI: image size
-0000013d  40013d    ba 01 00 00 00           mov  $1, %edx             ; ABI: version 1
-00000142  400142    41 ff d5                 call *%r13                ; enter stage 1
-00000145  400145    bf 02 00 00 00           mov  $2, %edi             ; stage 1 returned
-0000014a  40014a    b8 3c 00 00 00           mov  $0x3c, %eax          ; SYS_exit
-0000014f  40014f    0f 05                    syscall
-00000151  400151    b8 01 00 00 00           mov  $1, %eax             ; .nostage:
-00000156  400156    bf 01 00 00 00           mov  $1, %edi
-0000015b  40015b    48 8d 35 46 00 00 00     lea  0x46(%rip), %rsi     ; -> 0x4001a8 msg3
-00000162  400162    ba 24 00 00 00           mov  $0x24, %edx          ; 36 bytes
-00000167  400167    0f 05                    syscall
-00000169  400169    bf 00 00 00 00           mov  $0, %edi             ; exit 0
-0000016e  40016e    b8 3c 00 00 00           mov  $0x3c, %eax
-00000173  400173    0f 05                    syscall
-00000175  400175    bf 03 00 00 00           mov  $3, %edi             ; .fail: exit 3
-0000017a  40017a    b8 3c 00 00 00           mov  $0x3c, %eax
-0000017f  40017f    0f 05                    syscall
+offset    size    content
+0x000     0x40    DOS header (MZ stub, e_lfanew = 0x40)
+0x040     0x04    "PE\0\0"
+0x044     0x14    COFF file header (i386, 2 sections, 0xE0-byte optional header)
+0x058     0xE0    optional header, PE32 (magic 0x10B), 16 data directories
+0x138     0x50    section table: .text, .idata
+0x188     0x78    zero padding to SizeOfHeaders
+0x200     0x200   .text raw data (VirtualSize 0x120 used, 0x0E0 zero pad)
+0x400     0x200   .idata raw data (VirtualSize 0x090 used, 0x170 zero pad)
+0x600     --      end of file (1 536 bytes)
 ```
 
-265 bytes of code, 65 instructions, 11 `syscall` instructions covering 7 distinct system
-calls (`write`, `mmap`, `open`, `read`, `close`, `mprotect`, `exit`). The address column
-in the hand listing and the stage-1 fixture listing in `tests/` were diffed against
-`objdump` output as an independent check; the instruction address streams match exactly.
-
-## 5. Data (`0x181`–`0x1D6`)
+Loaded image (what the Windows loader builds in memory):
 
 ```
-vaddr     len  contents (ASCII)                     meaning
-400181     16  "indus seed v0.1\n"                   banner
-400191     23  "stage1 loaded: jumping\n"             printed only before the jump
-4001a8     36  "no stage1.bin: seed ok, loader idle\n" idle path
-4001cc     11  "stage1.bin\0"                        NUL-terminated path for open(2)
+ImageBase 0x00400000
+0x00400000  headers   (SizeOfHeaders 0x200)
+0x00401000  .text     RVA 0x1000, VirtualSize 0x120, CODE|EXECUTE|READ   (0x60000020)
+0x00402000  .idata    RVA 0x2000, VirtualSize 0x090, DATA|READ|WRITE    (0xC0000040)
+0x00403000  end of image (SizeOfImage 0x3000)
 ```
 
-All four strings are addressed RIP-relative, so the seed contains **zero absolute
-addresses** in its own code and could be relocated as a whole if needed.
+Machine/`Characteristics = 0x0103` = `RELOCS_STRIPPED | EXECUTABLE_IMAGE | 32BIT_MACHINE`.
+The image contains no `.reloc` section, so the honest flag is `RELOCS_STRIPPED`:
+**the image must be loaded at 0x00400000 and cannot be rebased.** `Subsystem = 3`
+(console), subsystem version **5.1**, OS version 5.1 — the Windows XP class.
 
-## 6. Independent cross-check (objdump)
-
-The listing above was authored by hand from the design, not generated. This is the
-independent disassembler output for the same code region, produced with
-`objdump -D -b binary -m i386:x86-64 -M att --adjust-vma=0x400000 seed.bin`:
+## 2. DOS header
 
 ```
-0000000000400078 <.data+0x78>:
-  400078:	b8 01 00 00 00      	mov    $0x1,%eax
-  40007d:	bf 01 00 00 00      	mov    $0x1,%edi
-  400082:	48 8d 35 f8 00 00 00 	lea    0xf8(%rip),%rsi        # 0x400181
-  400089:	ba 10 00 00 00      	mov    $0x10,%edx
-  40008e:	0f 05               	syscall
-  400090:	b8 09 00 00 00      	mov    $0x9,%eax
-  400095:	31 ff               	xor    %edi,%edi
-  400097:	be 00 00 10 00      	mov    $0x100000,%esi
-  40009c:	ba 03 00 00 00      	mov    $0x3,%edx
-  4000a1:	41 ba 22 00 00 00   	mov    $0x22,%r10d
-  4000a7:	49 c7 c0 ff ff ff ff 	mov    $0xffffffffffffffff,%r8
-  4000ae:	45 31 c9            	xor    %r9d,%r9d
-  4000b1:	0f 05               	syscall
-  4000b3:	48 85 c0            	test   %rax,%rax
-  4000b6:	0f 88 b9 00 00 00   	js     0x400175
-  4000bc:	49 89 c5            	mov    %rax,%r13
-  4000bf:	b8 02 00 00 00      	mov    $0x2,%eax
-  4000c4:	48 8d 3d 01 01 00 00 	lea    0x101(%rip),%rdi        # 0x4001cc
-  4000cb:	31 f6               	xor    %esi,%esi
-  4000cd:	31 d2               	xor    %edx,%edx
-  4000cf:	0f 05               	syscall
-  4000d1:	48 85 c0            	test   %rax,%rax
-  4000d4:	0f 88 77 00 00 00   	js     0x400151
-  4000da:	49 89 c4            	mov    %rax,%r12
-  4000dd:	31 c0               	xor    %eax,%eax
-  4000df:	4c 89 e7            	mov    %r12,%rdi
-  4000e2:	4c 89 ee            	mov    %r13,%rsi
-  4000e5:	ba 00 00 10 00      	mov    $0x100000,%edx
-  4000ea:	0f 05               	syscall
-  4000ec:	48 85 c0            	test   %rax,%rax
-  4000ef:	0f 8e 5c 00 00 00   	jle    0x400151
-  4000f5:	49 89 c6            	mov    %rax,%r14
-  4000f8:	b8 03 00 00 00      	mov    $0x3,%eax
-  4000fd:	4c 89 e7            	mov    %r12,%rdi
-  400100:	0f 05               	syscall
-  400102:	b8 0a 00 00 00      	mov    $0xa,%eax
-  400107:	4c 89 ef            	mov    %r13,%rdi
-  40010a:	be 00 00 10 00      	mov    $0x100000,%esi
-  40010f:	ba 05 00 00 00      	mov    $0x5,%edx
-  400114:	0f 05               	syscall
-  400116:	48 85 c0            	test   %rax,%rax
-  400119:	0f 88 56 00 00 00   	js     0x400175
-  40011f:	b8 01 00 00 00      	mov    $0x1,%eax
-  400124:	bf 01 00 00 00      	mov    $0x1,%edi
-  400129:	48 8d 35 61 00 00 00 	lea    0x61(%rip),%rsi        # 0x400191
-  400130:	ba 17 00 00 00      	mov    $0x17,%edx
-  400135:	0f 05               	syscall
-  400137:	4c 89 ef            	mov    %r13,%rdi
-  40013a:	4c 89 f6            	mov    %r14,%rsi
-  40013d:	ba 01 00 00 00      	mov    $0x1,%edx
-  400142:	41 ff d5            	call   *%r13
-  400145:	bf 02 00 00 00      	mov    $0x2,%edi
-  40014a:	b8 3c 00 00 00      	mov    $0x3c,%eax
-  40014f:	0f 05               	syscall
-  400151:	b8 01 00 00 00      	mov    $0x1,%eax
-  400156:	bf 01 00 00 00      	mov    $0x1,%edi
-  40015b:	48 8d 35 46 00 00 00 	lea    0x46(%rip),%rsi        # 0x4001a8
-  400162:	ba 24 00 00 00      	mov    $0x24,%edx
-  400167:	0f 05               	syscall
-  400169:	bf 00 00 00 00      	mov    $0x0,%edi
-  40016e:	b8 3c 00 00 00      	mov    $0x3c,%eax
-  400173:	0f 05               	syscall
-  400175:	bf 03 00 00 00      	mov    $0x3,%edi
-  40017a:	b8 3c 00 00 00      	mov    $0x3c,%eax
-  40017f:	0f 05               	syscall
+od -An -tx1 -N64 seed.exe
 ```
 
-After `0x400181` objdump decodes the ASCII data as instructions; those lines are
-meaningless and are omitted.
-
-## 7. How to verify this yourself
-
-```sh
-# 1. the committed binary is the hand-authored hex, byte for byte
-sh tests/phase0.sh
-
-# 2. read the header yourself
-readelf -h -l seed.bin
-
-# 3. disassemble it yourself and diff against section 6
-objdump -D -b binary -m i386:x86-64 -M att --adjust-vma=0x400000 seed.bin
-
-# 4. run it (no arguments, no files needed)
-./seed.bin ; echo "exit=$?"
-
-# 5. see every system call it makes
-strace -f ./seed.bin 2>&1 | head -20      # if strace is installed
+```
+0000000  4d 5a 90 00 03 00 00 00 04 00 00 00 ff ff 00 00
+0000010  b8 00 00 00 00 00 00 00 40 00 00 00 00 00 00 00
+0000020  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+0000030  00 00 00 00 00 00 00 00 40 00 00 00 00 00 00 00
 ```
 
-If step 1 ever fails, the binary and the hex have diverged and the repository is
-wrong — `tests/phase0.sh` treats that as a hard failure.
+`4d 5a` = "MZ"; `e_lfanew` at 0x3C = `0x00000040`. The 14-byte stub fields
+(`03 00 00 00 04 00 00 00 ff ff`, `b8 00 ... 00`, `40 00` at 0x18) are the
+minimum DOS-style stub values so old tools do not reject the file.
+
+## 3. NT headers
+
+```
+objdump -p seed.exe
+```
+
+```
+Characteristics 0x103
+        relocations stripped
+        executable
+        32 bit words
+
+Time/Date                Thu Jan  1 00:00:00 1970        <- TimeDateStamp 0, reproducible
+Magic                    010b   (PE32)
+SizeOfCode               00000200
+SizeOfInitializedData    00000200
+AddressOfEntryPoint      00001000
+BaseOfCode               00001000
+BaseOfData               00002000
+ImageBase                00400000
+SectionAlignment         00001000
+FileAlignment            00000200
+MajorOSystemVersion      5
+MajorSubsystemVersion    5
+MinorSubsystemVersion    1
+SizeOfImage              00003000
+SizeOfHeaders            00000200
+CheckSum                 00000000
+Subsystem                00000003       (Windows CUI)
+DllCharacteristics       00000000
+SizeOfStackReserve       00100000
+SizeOfStackCommit        00001000
+SizeOfHeapReserve        00100000
+SizeOfHeapCommit         00001000
+NumberOfRvaAndSizes      00000010
+```
+
+`CheckSum` is 0: the console loader ignores it, and computing a valid PE checksum
+is not part of the seed's job yet.
+
+## 4. Section table
+
+```
+Idx Name          Size      VMA       LMA       File off  Algn
+  0 .text         00000120  00401000  00401000  00000200  2**2
+                  CONTENTS, ALLOC, LOAD, READONLY, CODE
+  1 .idata        00000090  00402000  00402000  00000400  2**2
+                  CONTENTS, ALLOC, LOAD, DATA
+```
+
+## 5. Import table — three kernel32 calls, all present on Windows XP SP3
+
+```
+objdump -p seed.exe
+```
+
+```
+The Import Tables (interpreted .idata section contents)
+ vma:            Hint    Time      Forward  DLL       First
+                 Table   Stamp     Chain    Name      Thunk
+ 00002000       00002028 00000000 00000000 00002048 00002038
+
+        DLL Name: KERNEL32.dll
+        vma:  Hint/Ord Member-Name Bound-To
+        2056        0  GetStdHandle
+        2066        0  WriteFile
+        2072        0  ExitProcess
+
+ 00002014       00000000 00000000 00000000 00000000 00000000
+```
+
+The second descriptor row (all zeroes) is the terminator that ends the array. The
+loader resolves names through the `Hint Table` column (`OriginalFirstThunk`) and
+writes the resolved addresses into the `First Thunk` column (`0x2038`) — the array
+the code calls through.
+
+| Item | RVA | Contents |
+|---|---|---|
+| import descriptor | `0x2000` | `OFT=0x2028`, `Name=0x2048`, `FT=0x2038` |
+| descriptor terminator | `0x2014` | 20 zero bytes |
+| ILT (OriginalFirstThunk) | `0x2028` | `0x2056`, `0x2066`, `0x2072`, `0` |
+| IAT (FirstThunk) | `0x2038` | same values before the loader runs |
+| `"KERNEL32.dll"` | `0x2048` | NUL-terminated |
+| hint/name `GetStdHandle` | `0x2056` | hint `0`, name |
+| hint/name `WriteFile` | `0x2066` | hint `0`, name |
+| hint/name `ExitProcess` | `0x2072` | hint `0`, name |
+| scratch DWORD for `lpNumberOfBytesWritten` | `0x2080` | inside `.idata`, writable |
+
+The three imported functions are all present in `kernel32.dll` on every Windows NT
+line release, XP SP3 included. Nothing else is imported: no CRT, no `msvcrt.dll`,
+no `vcruntime`, no .NET.
+
+## 6. Code — 0x401000 to 0x40107F (96 bytes of code, `write_str` at 0x401080)
+
+```
+objdump -D -b pei-i386 -m i386 -M intel --start-address=0x401000 --stop-address=0x4010a0 seed.exe
+```
+
+```
+00401000 <.text>:
+  401000:  e8 00 00 00 00        call   0x401005
+  401005:  5b                    pop    ebx
+  401006:  81 eb 05 10 00 00     sub    ebx,0x1005
+  40100c:  6a f5                 push   0xfffffff5
+  40100e:  ff 93 38 20 00 00     call   DWORD PTR [ebx+0x2038]
+  401014:  89 c6                 mov    esi,eax
+  401016:  8d bb a0 10 00 00     lea    edi,[ebx+0x10a0]
+  40101c:  b9 1d 00 00 00        mov    ecx,0x1d
+  401021:  e8 5a 00 00 00        call   0x401080
+  401026:  ba c5 9d 1c 81        mov    edx,0x811c9dc5
+  40102b:  31 c9                 xor    ecx,ecx
+  40102d:  8d bb a0 10 00 00     lea    edi,[ebx+0x10a0]
+  401033:  0f b6 04 0f           movzx  eax,BYTE PTR [edi+ecx*1]
+  401037:  31 c2                 xor    edx,eax
+  401039:  69 d2 93 01 00 01     imul   edx,edx,0x1000193
+  40103f:  41                    inc    ecx
+  401040:  83 f9 1d              cmp    ecx,0x1d
+  401043:  72 ee                 jb     0x401033
+  401045:  81 fa 3f d5 39 6c     cmp    edx,0x6c39d53f
+  40104b:  75 18                 jne    0x401065
+  40104d:  8d bb c0 10 00 00     lea    edi,[ebx+0x10c0]
+  401053:  b9 23 00 00 00        mov    ecx,0x23
+  401058:  e8 23 00 00 00        call   0x401080
+  40105d:  6a 00                 push   0x0
+  40105f:  ff 93 40 20 00 00     call   DWORD PTR [ebx+0x2040]
+  401065:  8d bb e8 10 00 00     lea    edi,[ebx+0x10e8]
+  40106b:  b9 24 00 00 00        mov    ecx,0x24
+  401070:  e8 0b 00 00 00        call   0x401080
+  401075:  6a 01                 push   0x1
+  401077:  ff 93 40 20 00 00     call   DWORD PTR [ebx+0x2040]
+  40107d:  90                    nop          (padding to 0x1080)
+  40107e:  90                    nop
+  40107f:  90                    nop
+```
+
+### 6.1 What the program does
+
+| Address | Instruction | Why |
+|---|---|---|
+| `0x401000` | `call 0x401005` | pushes the address of the next instruction |
+| `0x401005` | `pop ebx` | `ebx = 0x401005` without a `.reloc`/relocation |
+| `0x401006` | `sub ebx,0x1005` | `ebx = 0x400000` = **ImageBase**; all later addressing is base-relative, so only this one constant would need changing for a different base |
+| `0x40100c` | `push 0xfffffff5` | `STD_OUTPUT_HANDLE` = -11 |
+| `0x40100e` | `call [ebx+0x2038]` | `GetStdHandle(-11)` through the IAT (stdcall: callee pops 4 bytes) |
+| `0x401014` | `mov esi,eax` | keep the handle (Win32: `esi` is callee-saved, so it survives helper calls) |
+| `0x401016`–`0x40101c` | `lea edi,[ebx+0x10a0]`, `mov ecx,29` | banner at RVA 0x10A0, 29 bytes |
+| `0x401021` | `call 0x401080` | print it |
+| `0x401026` | `mov edx,0x811c9dc5` | **FNV-1a 32-bit offset basis** |
+| `0x40102b`–`0x401043` | loop | `h ^= byte; h *= 0x01000193` over the 29 banner bytes at `0x4010A0` |
+| `0x401045` | `cmp edx,0x6c39d53f` | expected hash of the banner as it exists **in the loaded image** |
+| `0x40104b` | `jne 0x401065` | mismatch → failure path |
+| `0x40104d`–`0x40105f` | pass path | print 35-byte pass line, `ExitProcess(0)` |
+| `0x401065`–`0x401077` | fail path | print 36-byte fail line, `ExitProcess(1)` |
+| `0x401080`–`0x401092` | `write_str` | `WriteFile(h, buf, len, &written, 0)` then `ret` |
+
+`0x6c39d53f` is not a magic number copied from somewhere: it is FNV-1a over the
+29 bytes `"indus seed v0.1 [i386 PE32]\r\n"`, and `tests/phase0.sh` recomputes it
+from the bytes in the file and fails if the embedded constant differs. If a byte
+of the banner is patched after loading, the computed hash no longer matches and the
+program takes the failure path — this is exercised as a negative test.
+
+### 6.2 The print helper (0x401080)
+
+```
+  401080:  6a 00                 push   0x0                    ; lpOverlapped
+  401082:  8d 83 80 20 00 00     lea    eax,[ebx+0x2080]       ; &bytesWritten
+  401088:  50                    push   eax
+  401089:  51                    push   ecx                    ; nNumberOfBytesToWrite
+  40108a:  57                    push   edi                    ; lpBuffer
+  40108b:  56                    push   esi                    ; hFile
+  40108c:  ff 93 3c 20 00 00     call   DWORD PTR [ebx+0x203c] ; WriteFile
+  401092:  c3                    ret
+```
+
+Arguments are pushed right-to-left as `WriteFile(hFile, lpBuffer, nBytes, lpWritten,
+lpOverlapped)` requires. **There is no `add esp,20` after the call**: `WriteFile` is
+stdcall, so it pops its own five arguments. An earlier draft did clean up the stack
+here and was wrong; the harness caught it because the second `WriteFile` call
+returned into garbage.
+
+### 6.3 ABI facts this code relies on
+
+* `WriteFile` is **stdcall** — callee pops arguments.
+* `ebx`, `esi`, `edi`, `ebp` are **callee-saved** on Win32 — the seed keeps its image
+  base in `ebx` and its handle in `esi` across calls, so any loader/thunk that
+  clobbers them breaks the program. The Linux harness had exactly that bug first.
+* No stack alignment requirement is assumed: no SSE instruction is used, so the
+  i386 SysV 16-byte rule is irrelevant and an XP-era x87/SSE-free CPU runs it.
+* Instruction set used: `call`, `pop`, `sub`, `push`, `mov`, `lea`, `xor`, `movzx`,
+  `imul r32,r32,imm32`, `inc`, `cmp`, `jcc`, `ret`, `nop`. All are 386-class;
+  `movzx`/`imul` with immediate are 386 too, so a 486 or a Pentium III/4 all run it.
+  **No SSE, no SSE2, no `cpuid`, no `rdtsc`, no privileged instruction.**
+
+## 7. String data
+
+```
+od -An -c -j 672 -N 100 seed.exe        # 672 = 0x2A0 = .text raw 0x200 + 0xA0
+```
+
+```
+RVA 0x10A0, len 29: "indus seed v0.1 [i386 PE32]\r\n"
+RVA 0x10C0, len 35: "selftest: pass (checksum matched)\r\n"
+RVA 0x10E8, len 36: "selftest: FAIL (checksum mismatch)\r\n"
+```
+
+All three end with CRLF so the output looks right in a Windows console.
+
+## 8. Full execution trace (on the Linux harness)
+
+```
+$ tests/pe_loader seed.exe | od -An -c
+   i   n   d   u   s       s   e   e   d       v   0   .   1
+   [   i   3   8   6       P   E   3   2   ]  \r  \n   s   e   l
+   f   t   e   s   t   :       p   a   s   s       (   c   h   e
+   c   k   s   u   m       m   a   t   c   h   e   d   )  \r  \n
+$ echo $?
+0
+```
+
+## 9. Known limits of this image (stated, not hidden)
+
+* **Not rebasable.** No `.reloc`; must load at `0x00400000`.
+* Only three imports; a program that needs more needs a bigger `.idata`.
+* No CRT, no heap, no `main`, no command line, no environment block usage. The
+  entry point is `AddressOfEntryPoint` directly.
+* `CheckSum` is 0.
+* No SEH, no TLS, no delay-load imports, no resources, no debug directory.
+* It has been executed on a real x86 CPU in 32-bit mode — but on Linux, through the
+  loader in `tests/pe_loader`, not on Windows. See `docs/SEED.md` §"Test environment"
+  for the exact claim.

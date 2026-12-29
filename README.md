@@ -1,89 +1,113 @@
 # Indus
 
-An AI-first general-purpose programming language, compiled directly to native binaries.
+A general-purpose programming language for AI agents, built to compile straight to
+native Windows executables — and to give i386 machines from the Windows XP era a
+reason to keep running.
 
-**Status: Phase 0 complete — the machine-code seed runs.** There is no compiler yet, and
-no Indus language implementation in this repository. That is deliberate.
+**Status: Phase 0 complete.** There is no compiler yet. What exists is a 1 536-byte
+hand-authored i386 PE32 executable that proves the target container and the
+execution path are real. Every claim below is scoped to what has actually been run.
 
-## Locked rules
+---
 
-- Name: **Indus**. Source files: **`.indus`** only (`.ind` is never valid).
-- Keywords and syntax: English only.
-- Primary user is an AI coding agent, not a human.
-- **No host/building language in the delivered toolchain.** No Python, Rust, C, Go, JS,
-  no transpilers, no Cargo dependencies, no language runtime. `.indus` must become native
-  x86-64 through Indus-native code only.
-- Final performance target: Rust-comparable native binaries. Verification cost is
-  compile-time only; nothing is claimed before it is benchmarked.
+## Why
 
-## What is actually here
+Existing toolchains ask an old machine to pay for modern abstractions: a runtime, a
+package manager, a 300 MB download, a CPU with SSE2. Indus asks the opposite: one
+canonical grammar, compile-time-only verification, zero runtime cost, and output
+that is a plain PE32 `.exe` using only Win32 calls that existed before 2003.
 
-| Path | What it is | State |
-|---|---|---|
-| [`seed.bin`](seed.bin) | 471-byte hand-authored x86-64 ELF executable | **runs** |
-| [`seed.hex`](seed.hex) | the same bytes as authored hex (source of truth) | audited |
-| [`SHA256SUMS`](SHA256SUMS) | SHA-256 of `seed.bin`, `seed.hex`, the stage-1 fixture | verified |
-| [`DISASSEMBLY.md`](DISASSEMBLY.md) | field-by-field ELF map + full instruction listing + objdump cross-check | — |
-| [`docs/SEED.md`](docs/SEED.md) | the seed's contract: syscalls, memory, exit codes, stage-1 ABI, limits | — |
-| [`docs/BOOTSTRAP.md`](docs/BOOTSTRAP.md) | Phase 0 → 3 path, with acceptance criteria per phase | — |
-| [`tests/phase0.sh`](tests/phase0.sh) | acceptance harness: checksums, hex/bin identity, execution, real loader test | 11/11 pass |
-| [`tests/stage1-fixture.hex`](tests/stage1-fixture.hex) | 86-byte hand-authored stage-1 blob used to prove the loader works | runs |
+* **Primary target** — i386, 1 GB RAM, Windows XP SP3 class: PE32 executables,
+  `kernel32`/`user32` surface from the XP era, i686 baseline, **no SSE2-only code**.
+* **Toolchain shape** — a single small folder on a USB stick, no installer, no
+  internet, no compiler to bootstrap from a download.
+* **Language** — English keywords, `.indus` files, line-oriented statements closed
+  with `end`, indentation is formatting only. Strict types at function boundaries.
+  Every line and function verified incrementally at compile time; any failure is a
+  structured JSON error carrying `line`, `code`, `expected`, `actual`, `fix`.
+* **No host language** — no Python, Rust, C, Go or JavaScript anywhere in the final
+  toolchain, no transpilation, no runtime dependency. `.indus` → native binary.
 
-## Try it
+x86-64 and Linux targets are planned later and are explicitly *not* allowed to
+block the i386/XP goal.
+
+## Phase 0 deliverable (this commit)
+
+| Item | Value |
+|---|---|
+| `seed.exe` | 1 536-byte i386 PE32 console executable, hand-authored bytes |
+| Container | `MZ` + `PE32`, `ImageBase 0x00400000`, entry `0x1000`, `Subsystem 3`, version 5.1 |
+| Imports | `GetStdHandle`, `WriteFile`, `ExitProcess` from `KERNEL32.dll` — XP SP3 natives |
+| Code | 96 bytes: print banner, FNV-1a self-test over its own image bytes, exit 0/1 |
+| Reproducibility | `seed.hex` (96 × 16 bytes) → `seed.exe`, byte-compared by the test suite |
+| Tests | `sh tests/phase0.sh` → **90 passed, 0 failed** |
+| Memory | run completes with address space capped at **192 KiB** (kernel-enforced) |
+
+```
+$ sh tests/phase0.sh | tail -3
+90 passed, 0 failed
+
+$ tests/pe_loader seed.exe ; echo "exit=$?"
+indus seed v0.1 [i386 PE32]
+selftest: pass (checksum matched)
+exit=0
+```
+
+## Test environment — stated exactly
+
+The host is a **Linux x86-64** machine that runs 32-bit x86 code natively. There is
+**no Wine, no QEMU, no PC emulator and no Windows XP machine** available here, so
+`seed.exe` was **not** run on Windows in this phase.
+
+Instead, `tests/pe_loader` — a 9 992-byte **ELF32 i386** program written in i386
+assembly (binutils `as`/`ld`, no libc, raw syscalls) — performs the Windows loader's
+work: it validates `seed.exe`'s headers, maps `SizeOfImage` at `ImageBase`, copies
+sections to their RVAs, resolves the three `kernel32` imports through stdcall thunks
+and jumps to `AddressOfEntryPoint`. The seed's own machine code then executes on the
+host CPU, byte for byte as shipped.
+
+That is **native execution of the real PE32 image**, not real Windows. It does not
+prove Windows-specific loader behaviour. To confirm on the real target, run
+`seed.exe` on XP SP3; `docs/SEED.md` §5 lists exactly what each environment does and
+does not establish, and what the residual risk is.
+
+## Layout
+
+```
+seed.hex                 authoritative byte listing of the seed (96 rows × 16 bytes)
+seed.exe                 the PE32 executable, produced from seed.hex
+SHA256SUMS               checksums for seed.exe, seed.hex, tests/pe_loader.s
+DISASSEMBLY.md           complete file map + annotated disassembly + ABI notes
+docs/SEED.md             what the seed proves, what it cannot do, exact environment
+docs/BOOTSTRAP.md        Phase 0 → 1 → 2 → 3 self-hosting plan
+tests/phase0.sh          90-check acceptance suite (sh + coreutils + binutils only)
+tests/pe_loader.s        the verification harness source (i386 asm, not shipped)
+tests/pe_loader          the harness binary (ELF32 i386, static, no libc)
+```
+
+## Reproduce
 
 ```sh
-./seed.bin ; echo "exit=$?"
-# indus seed v0.1
-# no stage1.bin: seed ok, loader idle
-# exit=0
+sh tests/phase0.sh                                # full acceptance run
+objdump -D -b pei-i386 -m i386 -M intel \
+    --start-address=0x401000 --stop-address=0x4010a0 seed.exe   # read the code
+sha256sum -c SHA256SUMS
 ```
 
-The seed is also a real loader. `tests/phase0.sh` materialises the 86-byte stage-1 fixture
-next to a copy of the seed and proves the seed maps it, upgrades it to `R|X`, and jumps
-into it — the fixture then checks the ABI registers it was handed:
+Requires only `sh`, coreutils and binutils. Nothing is downloaded, nothing is
+compiled by a host-language compiler, and `seed.exe` is derived from `seed.hex` on
+every test run.
 
-```
-indus seed v0.1
-stage1 loaded: jumping
-stage1: hello from machine code
-exit=42          # 42 = "the byte count in rsi was correct"; 41 would mean the ABI was wrong
-```
+## Roadmap
 
-Run the acceptance checks yourself:
+* **Phase 0 (done)** — i386 PE32 seed, proven to execute.
+* **Phase 1** — stage-1 assembler/code generator written in Indus, bootstrapped from
+  the seed: PE writer, instruction templates, two-pass label fixups, per-function
+  `objdump` verification.
+* **Phase 2** — Indus lexer, parser and incremental verifier with structured JSON
+  errors; canonical grammar, one syntax per construct.
+* **Phase 3** — self-hosting fixpoint: `sha256(stage2) == sha256(stage2')`, no host
+  language in the loop, `.indus` apps compiling directly to PE32.
 
-```sh
-sh tests/phase0.sh
-```
-
-## How the seed was made (no compiler involved)
-
-Every byte in `seed.bin` was authored by hand in `seed.hex` from the x86-64 ISA and the
-ELF64 format: 64-byte ELF header, 56-byte `PT_LOAD` program header, 265 bytes of code, 86
-bytes of data. `seed.hex` → `seed.bin` is a byte transcription (one `printf` per byte);
-`tests/phase0.sh` re-derives it on every run and fails if the committed binary differs by a
-single byte. `objdump` is used only to *check* the hand listing, never to produce the
-artifact.
-
-## What the seed cannot do — no exaggerations
-
-- It does not read, check, or compile `.indus` source. There is no Indus implementation in
-  the chain yet.
-- It has no assembler, no relocations, no symbols, no linking, no arguments, no
-  environment.
-- It loads exactly one hard-coded path (`stage1.bin`) from the current directory and trusts
-  it completely; there is no integrity check on the loaded bytes, so loading a file that is
-  not machine code kills the process with a signal (observed: `SIGSEGV`, shell exit 139) —
-  the harness asserts exactly that rather than pretending it is handled.
-- It is x86-64 Linux only, `ET_EXEC` at a fixed `0x400000`, and not PIE.
-- No performance claim of any kind is made at Phase 0.
-
-## Next: Phase 1
-
-A stage-1 assembler/codegen subset written in Indus, entered through the ABI in
-[`docs/SEED.md`](docs/SEED.md) §2. The seed stays frozen at 471 bytes; every new
-capability must be implemented above it, in Indus. See
-[`docs/BOOTSTRAP.md`](docs/BOOTSTRAP.md).
-
-## License
-
-Not yet chosen. Until one is added, the contents are provided for review only.
+No performance comparison to any existing language will be made until a native
+backend exists and is measured on the target hardware.

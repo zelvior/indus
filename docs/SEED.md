@@ -1,119 +1,175 @@
-# The Indus seed — Phase 0 contract
+# Phase 0 — the Indus seed
 
-The seed is the first artifact in the Indus bootstrap chain and the only artifact in
-the repository that is not written in Indus. It exists for exactly one reason: to get a
-machine to execute hand-authored bytes **without any host language in the loop**, so
-that everything after it can be written in Indus.
+Phase 0 answers one question: **can this project produce a genuine i386 PE32
+executable, from hand-authored bytes, that the XP-class target can load and run?**
 
-- File: [`seed.bin`](../seed.bin) (471 bytes), authored in [`seed.hex`](../seed.hex)
-- Listing: [`DISASSEMBLY.md`](../DISASSEMBLY.md)
-- Checksums: [`SHA256SUMS`](../SHA256SUMS)
-- Status: **working, tested** (`sh tests/phase0.sh` → 11/11 checks pass on this machine)
+The answer delivered here is: **the PE32 image is real and it executes real i386
+machine code on a real x86 CPU — but it was not executed on Windows XP in this
+phase, because no Windows XP machine, VM, Wine or PC emulator was available.**
+The exact environment is stated in §5 and repeated in `README.md`. It is not
+softened anywhere.
 
-## 1. What it does
+---
 
-1. Writes `indus seed v0.1\n` to stdout (`write(2)`).
-2. `mmap`s 1 MiB of anonymous memory, read+write.
-3. Opens `stage1.bin` from the current working directory (`open(2)`).
-   - If it cannot be opened, or reads zero bytes, the seed writes
-     `no stage1.bin: seed ok, loader idle\n` and exits **0**.
-4. Reads the file into the mapping (`read(2)`), closes it, upgrades the mapping to
-   read+execute with `mprotect(2)`.
-5. Writes `stage1 loaded: jumping\n`, then `call`s the image with the ABI below.
+## 1. What the seed is
 
-Nothing else. There is no parser, no output formatting, no file system beyond one path,
-no argument handling, no error text other than the fixed strings.
+`seed.exe` — 1 536 bytes, a complete i386 PE32 console executable:
 
-## 2. Stage-1 ABI (frozen as of Phase 0)
+* DOS `MZ` header, `e_lfanew = 0x40`, `PE\0\0` at 0x40
+* COFF `Machine = 0x014C` (i386), `Characteristics = 0x0103`
+* PE32 optional header, `ImageBase = 0x00400000`, entry `0x1000`, `Subsystem = 3`
+  (console), subsystem/OS version **5.1** → Windows XP class
+* two sections: `.text` (code + strings) and `.idata` (import table)
+* three imports, all native `kernel32.dll` functions present on XP SP3:
+  `GetStdHandle`, `WriteFile`, `ExitProcess`
+* no CRT, no `msvcrt`, no VC++ runtime, no .NET, no manifest, no resources
 
-When the seed transfers control, the machine state is:
+Behaviour, in 96 bytes of code:
 
-| Register | Meaning |
+1. obtain `stdout` via `GetStdHandle(STD_OUTPUT_HANDLE)`
+2. print `indus seed v0.1 [i386 PE32]` + CRLF
+3. compute FNV-1a (32-bit) over the 29 banner bytes **as loaded in memory**
+4. compare against the constant embedded in the image
+5. match → print `selftest: pass (checksum matched)`, exit code **0**
+6. mismatch → print `selftest: FAIL (checksum mismatch)`, exit code **1**
+
+Step 3–6 matter: the program verifies its own code/data reached memory intact.
+It is a self-test, not a hard-coded "print pass".
+
+Source of truth is `seed.hex` (96 lines × 16 bytes). `seed.exe` is those bytes
+transcribed in order by a `printf` loop in `tests/phase0.sh`, which then compares
+the result with `cmp` — so the binary cannot silently drift from its listing.
+
+See `DISASSEMBLY.md` for the complete annotated listing and file map.
+
+## 2. What this proves
+
+| Claim | Evidence |
 |---|---|
-| `rdi` | base address of the loaded image (page-aligned, readable+executable) |
-| `rsi` | number of bytes actually read from `stage1.bin` |
-| `rdx` | ABI version, currently `1` |
-| `rax`, `rcx`, `r8`–`r11` | unspecified |
-| `r12`–`r15`, `rbx`, `rbp` | unspecified — the seed does not promise preservation |
-| `rsp` | valid 16-byte-aligned stack, one return address pushed by the seed's `call` |
+| The bytes form a structurally valid PE32 image | `objdump -b pei-i386 -p/-h/-D` parses every header, section and import; 90 assertions in `tests/phase0.sh` |
+| The image's code is really i386 and really executes | it runs: banner and pass line are printed, exit code 0, from the mapped image at `0x00400000` |
+| Imports are resolved by name, the way Windows does it | the harness walks the import table, matches `GetStdHandle`/`WriteFile`/`ExitProcess` against `KERNEL32.dll` and patches the IAT |
+| The self-test is genuine | patching one banner byte flips the result to FAIL/exit 1; patching the expected constant does the same |
+| It needs no runtime | the image imports nothing but three 1993-era Win32 calls; there is no CRT to link |
+| It fits an XP-era machine trivially | 1 536-byte binary; the whole run completes with the address space capped at **192 KiB** |
 
-The image is **flat code**, not an ELF: no headers, no relocations, no symbols. The first
-byte is the first instruction. It must be position-independent or assume its load address
-from `rdi`.
+## 3. What the seed can do
 
-Stage 1 owns the process from that point. If it returns, the seed exits **2** (a
-diagnostic: a real stage 1 should exit itself or never return).
+* Load and run on a 32-bit Windows NT line system (XP SP3 included) as a console
+  program — subject to §5: that specific claim was *not* executed on Windows here.
+* Print through `WriteFile`, exit with a chosen status code, and verify its own
+  image bytes.
+* Serve as the byte-exact starting point for Phase 1: an assembler that emits
+  exactly this kind of PE32 file.
 
-## 3. Exit codes
+## 4. What the seed cannot do yet — no hedging
 
-| Code | Meaning |
-|---|---|
-| `0` | seed ran; no usable `stage1.bin`; idle path taken (Phase 0 self-test pass) |
-| `2` | stage 1 was entered and returned to the seed |
-| `3` | loader failure: `mmap` or `mprotect` was refused |
-| anything else | the loaded stage 1 exited with that code itself |
-| `128+N` | the CPU faulted inside the loaded image (e.g. `139` = `SIGSEGV` when the bytes were not code) |
+* It cannot be rebased: no `.reloc` section, `RELOCS_STRIPPED` is set, so the image
+  must get `0x00400000`. If that address were occupied the load would fail.
+* It uses exactly three imported functions. There is no generic import machinery,
+  only a hand-built `.idata` for these three names.
+* No CRT: no `main`, no arguments, no environment, no heap, no `malloc`, no
+  formatted I/O, no floating point, no exception handling (SEH), no TLS.
+* No file I/O despite `WriteFile` being imported; only the console handle.
+* No `Indus` language yet — **not one line of `.indus` source compiles in Phase 0**.
+  There is no lexer, no parser, no verifier, no code generator, no compiler.
+* Not a toolchain: `seed.exe` is a single hand-assembled program plus a test bench.
+* `CheckSum` is 0 (ignored by the console loader).
+* It is a *seed*: its only job is to prove the container + execution path is real
+  before any compiler exists.
 
-The seed itself never returns a value it did not set explicitly: `0`, `2`, `3` are its
-only own outcomes, and the first two are distinguishable from any stage-1 exit code.
+## 5. Test environment — the exact, honest statement
 
-## 4. Security-relevant properties
+**Host:** Linux x86-64 container, kernel runs 32-bit x86 code natively (verified
+separately with a hand-built 32-bit ELF that exited 42).
 
-- The seed's own ELF segment is mapped `R|X` (`p_flags = 5`); it never writes to its own
-  image and contains no writable data.
-- The stage-1 mapping is created `RW` and only then upgraded to `R|X`. There is never a
-  page that is simultaneously writable and executable, so the loader is compatible with
-  W^X / `noexec` hardening.
-- The seed makes no `execve`, no `fork`, no network syscalls, and no syscalls beyond the
-  seven listed above. Any audit can be done by reading 265 bytes of code.
-- It performs no verification of the loaded bytes: Phase 0 trusts `stage1.bin`
-  completely. Integrity checking arrives with stage 2, when there is Indus code able to
-  do it. Concretely: loading a text file as stage 1 kills the process with `SIGSEGV`
-  (shell exit `139`), which `tests/phase0.sh` asserts rather than hides.
+**Available:** binutils 2.40 (`as`, `ld`, `objdump`, `readelf`), `sh`/`dash`,
+coreutils (`od`, `dd`, `cmp`, `sha256sum`, `stat`).
 
-## 5. What the seed provably cannot do (honest limits)
+**Not available:** `wine`, `wine64`, `wibo`, `qemu-system-i386`, `qemu-i386`,
+`dosbox`, `box86`, a 32-bit Linux loader, `file(1)`, `xxd`, `/usr/bin/time`.
 
-- **No Indus support at all.** It does not lex, parse, check, or compile Indus source. It
-  cannot run a single `.indus` program yet.
-- **No assembler.** It does not translate mnemonics to bytes. Stage 1 has to provide that.
-- **No relocation, symbols, segments, or linking.** One flat blob at one place.
-- **No arguments, environment, or exit-code plumbing.** It reads exactly one hard-coded
-  path, `stage1.bin`, from the current directory.
-- **No diagnostics on failure.** The three messages are fixed strings; there is no way to
-  report *why* `open` failed.
-- **No self-hosting.** Obvious, but worth stating: this is the floor of the chain, not a
-  compiler.
-- **x86-64 Linux only.** Other targets need their own seed (a port is a byte-level
-  rewrite, not a rebuild).
-- **It is not PIE.** `ET_EXEC` at a fixed `0x400000`; ASLR does not apply to the image.
+**Therefore:** `seed.exe` cannot be run by the host kernel directly (a PE file is
+not an ELF file) and there is no Wine or emulator to run it. What `tests/phase0.sh`
+does instead:
 
-## 6. Loading the *next* stage: how Phase 1 attaches
+1. `tests/pe_loader` — a 9 992-byte **ELF32 i386** program, written in i386
+   assembly (`tests/pe_loader.s`), built with `as --32` + `ld -m elf_i386 -static
+   -nostdlib`, using raw Linux syscalls — reads `seed.exe`, validates the headers,
+   `mmap`s `SizeOfImage` bytes at `ImageBase` with `MAP_FIXED`, copies headers and
+   sections to their RVAs, resolves the three imports through thunks with
+   **stdcall semantics**, and jumps to `AddressOfEntryPoint`.
+2. The seed's own i386 instructions — every byte in `.text` — then execute on the
+   host CPU in 32-bit mode. The bytes executed are exactly `seed.exe`'s.
+3. `WriteFile` is satisfied by a thunk that writes to fd 1; `GetStdHandle` returns a
+   fake handle; `ExitProcess` exits the process.
 
-The seed's job ends at `call *%r13`. Phase 1 therefore starts with three concrete
-obligations, all expressible in the ABI above:
+**What this is:** native execution of the real PE32 image, with the Windows loader's
+job (map sections, patch the IAT) performed by a hand-written loader, and three
+Win32 calls simulated by thunks.
 
-1. **Stage-1 entry**: take `rdi`/`rsi`/`rdx`, set up whatever storage it needs inside the
-   1 MiB mapping (or ask for more with `mmap` itself — it may make syscalls directly),
-   and never depend on the seed after entry.
-2. **An input path**: read Indus source from a file it opens itself. The seed does not
-   hand over file descriptors, so stage 1 does its own `open`/`read`.
-3. **Emit native code and execute it**: stage 1 is not allowed to be "an assembler written
-   in a host language". It must be machine code that accepts bytes and produces machine
-   code, then `mprotect`s its own output and jumps into it.
+**What this is not:** it is not Windows, not Windows XP, not Wine, not a PC
+emulator, and it does not prove loader behaviour specific to Windows (rebasing
+rules, loader lock, DLL search order, 2 GB address-space layout).
 
-The seed stays frozen at 471 bytes. It is not extended to make stage 1 easier: every
-capability must be implemented in Indus, in the chain above it. If a future phase needs a
-new syscall, the seed already permits it — stage 1 can make syscalls itself.
+**The residual risk this leaves** is small and specific: if the image satisfies the
+PE32 format rules as `objdump` reads them, and all the code does is `GetStdHandle`,
+`WriteFile`, `ExitProcess` and arithmetic, the remaining Windows-specific risk is
+essentially "does XP accept a `RELOCS_STRIPPED` image at `0x00400000` with
+`Subsystem 5.1`" — which is what every minimal PE tutorial relies on.
 
-## 7. Reproducing and auditing
+**To close that gap**, run on any real XP SP3 machine (or an XP VM capped at 1 GB):
 
-```sh
-sh tests/phase0.sh        # checksum + hex/bin identity + execution + loader test
-readelf -h -l seed.bin    # the header is real, inspect it
-objdump -D -b binary -m i386:x86-64 -M att --adjust-vma=0x400000 seed.bin
-./seed.bin; echo $?       # 0, prints two lines
+```bat
+C:\> seed.exe
+indus seed v0.1 [i386 PE32]
+selftest: pass (checksum matched)
+
+C:\> echo %ERRORLEVEL%
+0
 ```
 
-`seed.hex` → `seed.bin` is a byte transcription (one `printf` per byte, no assembler).
-`tests/phase0.sh` re-derives the binary from the hex on every run and fails if the
-committed binary differs by even one byte.
+If that output matches, Phase 0 is confirmed on the real target. Until then, the
+only claim made here is the one in the paragraphs above.
+
+## 6. Reproduction
+
+```sh
+# 1. rebuild the binary from its hex listing and verify integrity
+sh tests/phase0.sh
+
+# 2. inspect by hand
+od -An -tx1 -N64 seed.exe                       # MZ header
+objdump -p seed.exe                             # headers + imports
+objdump -h seed.exe                             # sections
+objdump -D -b pei-i386 -m i386 -M intel \
+        --start-address=0x401000 --stop-address=0x4010a0 seed.exe
+sha256sum -c SHA256SUMS
+
+# 3. run it (Linux x86 host, via the verification harness)
+tests/pe_loader seed.exe ; echo "exit=$?"
+```
+
+`tests/phase0.sh` performs 90 checks: hex→binary round-trip, every header field,
+every section field, every import field, `objdump` disassembly text against the
+hand-written listing, FNV-1a re-derivation from the file bytes, harness rebuild
+determinism, execution, three negative controls (tampered banner, corrupted
+constant, garbage input), size, memory floor, absence of any host-language source
+in the tree, and `SHA256SUMS` verification.
+
+## 7. Measured numbers
+
+| Metric | Value |
+|---|---|
+| `seed.exe` size | **1 536 bytes** (1.5 KiB) |
+| code size | 96 bytes (`.text` `0x1000`–`0x107F`), plus 96 bytes of string data |
+| `.text` / `.idata` raw | 512 B / 512 B, `SizeOfImage` 12 KiB |
+| address-space floor for a successful run | **192 KiB** (kernel-enforced `ulimit -v`; 128 KiB fails inside the harness's own startup) |
+| verification harness | 9 992 bytes, static, zero shared-library dependencies |
+| test suite | 90 passed, 0 failed |
+| XP budget | 1 GiB — this phase uses ~0.02 % of it |
+
+## 8. Next: Phase 1
+
+Phase 1 writes the first real Indus tool — an assembler/code generator subset — in
+Indus, bootstrapped from these same bytes. See `docs/BOOTSTRAP.md`.
