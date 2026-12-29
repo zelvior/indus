@@ -220,8 +220,11 @@ sh tests/phase3.sh
 
 ## 7. Next
 
-* **Phase 4** — retire the ELF rung: a hand-authored PE32 bootstrap (the `seed.exe`
+* **Phase 4** (done) — the compiler you deploy: `bootstrap/indus.exe`, the ladder's
+  own output committed and tested as the toolchain, regenerating itself with no
+  assembler or linker in the loop. `docs/PHASE4.md`.
+* **Phase 5** — retire the ELF rung: a hand-authored PE32 bootstrap (the `seed.exe`
   route) or an Indus-assembled stage 1, so that no binutils step remains between
   `seed.exe` and the compiler.
-* **Phase 5** — the Indus language proper (types, functions, expressions) on top of
+* **Phase 6** — the Indus language proper (types, functions, expressions) on top of
   the backend this phase proved, plus peephole work on the encoder.

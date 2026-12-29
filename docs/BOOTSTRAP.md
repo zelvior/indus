@@ -81,7 +81,24 @@ asserts all of it, including an end-to-end self-hosted build (`stage 3` → `hel
 
 What this does *not* yet remove is the bottom rung: `compiler/indus` is still an
 i386 ELF assembled by binutils, because something has to assemble the first
-`.indus` file. That is Phase 4.
+`.indus` file. That is Phase 5.
+
+## Phase 4 — the compiler you deploy (done)
+
+The ladder's output is committed as an artifact and tested as one:
+`bootstrap/indus.exe`, 11 264 bytes of i386 PE32, whose only imports are four
+`KERNEL32` calls. Stage 1 produces it byte for byte from `stage2/compiler.indus`,
+it regenerates itself from that source, and it builds `hello.exe` with `as` and `ld`
+removed from `PATH`. Deploying Indus is copying one file:
+
+```
+indus.exe < hello.indus > hello.exe
+```
+
+`sh tests/phase4.sh` (64 checks) asserts all of it. `docs/PHASE4.md` §3 states the
+remaining dependency exactly -- one binutils step, needed only to rebuild
+`compiler/indus` from `compiler/indus.s` -- and §4 lists the three routes to remove
+it.
 
 ## Constraints that never relax
 

@@ -4,8 +4,8 @@ A general-purpose programming language for AI agents, built to compile straight 
 native Windows executables — and to give i386 machines from the Windows XP era a
 reason to keep running.
 
-**Status: Phase 3 complete — the compiler is written in Indus and the fixpoint
-holds.** Indus source compiles to a working i386 PE32 executable, the executable
+**Status: Phase 4 complete — the compiler is written in Indus, the fixpoint holds,
+and the toolchain you deploy is a single 11 KB PE32 binary.** Indus source compiles to a working i386 PE32 executable, the executable
 runs, and the compiler that does the compiling is itself Indus source
 (`stage2/compiler.indus`, 1917 lines) that reproduces stage 1's output — and its
 diagnostics — byte for byte. Compiling that source with itself yields the *same
@@ -27,6 +27,10 @@ $ ./compiler/indus < stage2/compiler.indus > cc1.exe        # stage 1 builds sta
 $ tests/pe_loader cc1.exe < stage2/compiler.indus > cc2.exe # stage 2 builds stage 3
 $ cmp cc1.exe cc2.exe && echo fixpoint
 fixpoint
+
+$ tests/pe_loader bootstrap/indus.exe < stage2/compiler.indus | cmp - bootstrap/indus.exe
+$ echo $?
+0
 ```
 ---
 
@@ -108,6 +112,7 @@ DISASSEMBLY.md           seed file map + annotated disassembly + ABI notes
 compiler/indus.s         stage-1 assembler (i386 assembly, no libc)
 compiler/indus           stage-1 binary, ELF32 i386 static
 compiler/pe_template.inc generated PE header + .idata blob taken from seed.exe
+bootstrap/indus.exe      the compiler as one 11 264-byte i386 PE32 binary (the toolchain you deploy)
 stage2/compiler.indus   the whole compiler, written in Indus (Phase 3)
 stage2/frontend.indus   the Phase 2 front end, written in Indus
 examples/hello.indus     prints a line, exits 0
@@ -116,11 +121,13 @@ tools/gen-pe-template.sh regenerates pe_template.inc from seed.exe (od + awk)
 docs/SEED.md             what the seed proves, what it cannot do, exact environment
 docs/PHASE1.md           stage-1 language reference, encoding table, error codes
 docs/PHASE3.md          the Indus compiler, the fixpoint, and what it exposed
+docs/PHASE4.md          the deployed toolchain: one binary, self-regenerating, and its floor
 docs/BOOTSTRAP.md        Phase 0 → 1 → 2 → 3 self-hosting plan
 docs/XP-CHECKLIST.md     how to confirm on a real XP SP3 machine
 tests/phase0.sh          110-check seed/container suite
 tests/phase1.sh          155-check compiler suite
 tests/phase3.sh          113-check self-hosting suite (byte identity + fixpoint)
+tests/phase4.sh          64-check deployment suite (shipped binary, no-binutils path)
 tests/pe_rules.sh        shared Windows-loader conformance predicates
 tests/pe_loader.s        PE loader harness source (i386 asm, test bench only)
 tests/pe_loader          harness binary (ELF32 i386, static, no libc)
@@ -139,6 +146,7 @@ sh tests/phase0.sh        # 110 checks: seed, container gate, mutation harness
 sh tests/phase1.sh        # 155 checks: compiler, emitted binaries, error reports
 sh tests/phase2.sh        # 99 checks: the Phase 2 front end, written in Indus
 sh tests/phase3.sh        # 113 checks: the compiler in Indus, byte identity, fixpoint
+sh tests/phase4.sh        # 64 checks: the shipped PE32 compiler, self-regeneration
 sha256sum -c SHA256SUMS
 ```
 
@@ -165,11 +173,17 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   and rebuilds its own source into the identical image:
   `sha256(stage1) == sha256(stage2) == sha256(stage3)`. No host language is
   involved and no emulator is needed; `docs/PHASE3.md`.
-* **Phase 4** — retire the bottom rung: `compiler/indus` is still an i386 ELF
-  assembled by binutils. A hand-authored PE32 bootstrap (the `seed.exe` route) or an
-  Indus-assembled stage 1 removes the last non-Indus step.
-* **Phase 5** — the Indus language proper (types, functions, expressions) on the
-  backend Phase 3 proved, then peephole work on the encoder.
+* **Phase 4 (done)** — the deployed toolchain: `bootstrap/indus.exe`, 11 264 bytes
+  of i386 PE32, the exact image the ladder produces, which rebuilds itself from
+  `stage2/compiler.indus` and needs no assembler or linker (the suite proves that
+  with `as`/`ld` stripped off `PATH`). `docs/PHASE4.md` also states, rather than
+  glosses, the one step that still needs binutils in a from-scratch rebuild.
+* **Phase 5** — remove that last rung: `compiler/indus` is still an i386 ELF
+  assembled by binutils. The intended route is stage 1 rewritten in the Indus subset
+  with a small hand-authored PE32 assembler underneath it, so the hand-written core
+  stops growing.
+* **Phase 6** — the Indus language proper (types, functions, expressions) on the
+  backend Phases 1–3 proved, then peephole work on the encoder.
 
 No performance comparison to any existing language will be made until a native
 backend exists and is measured on the target hardware.
