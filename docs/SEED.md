@@ -46,7 +46,7 @@ See `DISASSEMBLY.md` for the complete annotated listing and file map.
 
 | Claim | Evidence |
 |---|---|
-| The bytes form a structurally valid PE32 image | `objdump -b pei-i386 -p/-h/-D` parses every header, section and import; 90 assertions in `tests/phase0.sh` |
+| The bytes form a structurally valid PE32 image | `objdump -b pei-i386 -p/-h/-D` parses every header, section and import; 108 assertions in `tests/phase0.sh` |
 | The image's code is really i386 and really executes | it runs: banner and pass line are printed, exit code 0, from the mapped image at `0x00400000` |
 | Imports are resolved by name, the way Windows does it | the harness walks the import table, matches `GetStdHandle`/`WriteFile`/`ExitProcess` against `KERNEL32.dll` and patches the IAT |
 | The self-test is genuine | patching one banner byte flips the result to FAIL/exit 1; patching the expected constant does the same |
@@ -150,7 +150,7 @@ sha256sum -c SHA256SUMS
 tests/pe_loader seed.exe ; echo "exit=$?"
 ```
 
-`tests/phase0.sh` performs 90 checks: hex→binary round-trip, every header field,
+`tests/phase0.sh` performs 108 checks: hex→binary round-trip, every header field,
 every section field, every import field, `objdump` disassembly text against the
 hand-written listing, FNV-1a re-derivation from the file bytes, harness rebuild
 determinism, execution, three negative controls (tampered banner, corrupted
@@ -166,10 +166,13 @@ in the tree, and `SHA256SUMS` verification.
 | `.text` / `.idata` raw | 512 B / 512 B, `SizeOfImage` 12 KiB |
 | address-space floor for a successful run | **192 KiB** (kernel-enforced `ulimit -v`; 128 KiB fails inside the harness's own startup) |
 | verification harness | 9 992 bytes, static, zero shared-library dependencies |
-| test suite | 90 passed, 0 failed |
+| test suite | 108 passed, 0 failed |
 | XP budget | 1 GiB — this phase uses ~0.02 % of it |
 
 ## 8. Next: Phase 1
 
 Phase 1 writes the first real Indus tool — an assembler/code generator subset — in
 Indus, bootstrapped from these same bytes. See `docs/BOOTSTRAP.md`.
+
+Before Phase 1 starts, the XP gate in `docs/XP-CHECKLIST.md` should be closed: the
+same binary, the same expected output, on an XP SP3 machine or VM capped at 1 GB.

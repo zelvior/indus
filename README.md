@@ -40,12 +40,12 @@ block the i386/XP goal.
 | Imports | `GetStdHandle`, `WriteFile`, `ExitProcess` from `KERNEL32.dll` — XP SP3 natives |
 | Code | 96 bytes: print banner, FNV-1a self-test over its own image bytes, exit 0/1 |
 | Reproducibility | `seed.hex` (96 × 16 bytes) → `seed.exe`, byte-compared by the test suite |
-| Tests | `sh tests/phase0.sh` → **90 passed, 0 failed** |
+| Tests | `sh tests/phase0.sh` → **108 passed, 0 failed** |
 | Memory | run completes with address space capped at **192 KiB** (kernel-enforced) |
 
 ```
 $ sh tests/phase0.sh | tail -3
-90 passed, 0 failed
+108 passed, 0 failed
 
 $ tests/pe_loader seed.exe ; echo "exit=$?"
 indus seed v0.1 [i386 PE32]
@@ -69,7 +69,9 @@ host CPU, byte for byte as shipped.
 That is **native execution of the real PE32 image**, not real Windows. It does not
 prove Windows-specific loader behaviour. To confirm on the real target, run
 `seed.exe` on XP SP3; `docs/SEED.md` §5 lists exactly what each environment does and
-does not establish, and what the residual risk is.
+does not establish, and what the residual risk is. `docs/XP-CHECKLIST.md` gives the
+exact XP SP3 procedure (including a negative control using the `debug.exe` that ships
+with XP) and the table of what each outcome would mean.
 
 ## Layout
 
@@ -80,7 +82,8 @@ SHA256SUMS               checksums for seed.exe, seed.hex, tests/pe_loader.s
 DISASSEMBLY.md           complete file map + annotated disassembly + ABI notes
 docs/SEED.md             what the seed proves, what it cannot do, exact environment
 docs/BOOTSTRAP.md        Phase 0 → 1 → 2 → 3 self-hosting plan
-tests/phase0.sh          90-check acceptance suite (sh + coreutils + binutils only)
+docs/XP-CHECKLIST.md     how to confirm the seed on a real XP SP3 machine
+tests/phase0.sh          108-check acceptance suite (sh + coreutils + binutils only)
 tests/pe_loader.s        the verification harness source (i386 asm, not shipped)
 tests/pe_loader          the harness binary (ELF32 i386, static, no libc)
 ```

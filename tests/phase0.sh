@@ -22,10 +22,11 @@ ok()  { PASS=$((PASS + 1)); printf '  PASS  %s\n' "$1"; }
 no()  { FAIL=$((FAIL + 1)); printf '  FAIL  %s\n' "$1"; [ $# -gt 1 ] && printf '        %s\n' "$2"; }
 eq()  { if [ "$2" = "$3" ]; then ok "$1"; else no "$1" "expected [$3] got [$2]"; fi; }
 
-le32() { od -An -tx4 -j "$1" -N 4 seed.exe | tr -d ' \n'; }
-le16() { od -An -tx2 -j "$1" -N 2 seed.exe | tr -d ' \n'; }
-byte() { od -An -tx1 -j "$1" -N 1 seed.exe | tr -d ' \n'; }
-str_at() { dd if=seed.exe bs=1 skip="$1" count="$2" 2>/dev/null; }
+SEED=seed.exe                       # file currently under inspection
+le32() { od -An -tx4 -j "$1" -N 4 "$SEED" | tr -d ' \n'; }
+le16() { od -An -tx2 -j "$1" -N 2 "$SEED" | tr -d ' \n'; }
+byte() { od -An -tx1 -j "$1" -N 1 "$SEED" | tr -d ' \n'; }
+str_at() { dd if="$SEED" bs=1 skip="$1" count="$2" 2>/dev/null; }
 
 section() { printf '\n%s\n' "$1"; }
 
@@ -288,6 +289,147 @@ if [ -f SHA256SUMS ]; then
         no "SHA256SUMS verifies"
     fi
 fi
+
+# ------------------------------- 12. Windows loader conformance rules
+section "12. Windows loader conformance rules (what the XP loader enforces)"
+
+# The rules are predicates so the mutation harness at the end of this section can
+# feed them deliberately broken images and prove they actually reject them.
+cf()     { printf '%d' "$((0x$(le32 "$1")))"; }
+nsec()   { printf '%d' "$((0x$(le16 70)))"; }
+is_pow2(){ [ "$1" -gt 0 ] && [ $(( $1 & ($1 - 1) )) -eq 0 ]; }
+
+# sec_fields <index> -> "vsize va rawsize rawptr chars"
+sec_fields() {
+    _b=$((0x138 + $1 * 40))
+    echo "$(cf $((_b + 8))) $(cf $((_b + 12))) $(cf $((_b + 16))) $(cf $((_b + 20))) $(cf $((_b + 36)))"
+}
+
+r_filealign() { _v=$(cf 124); is_pow2 "$_v" && [ "$_v" -ge 512 ] && [ "$_v" -le 65536 ]; }
+r_secalign()  { _s=$(cf 120); _f=$(cf 124); is_pow2 "$_s" && [ "$_s" -ge "$_f" ]; }
+r_headers()   { _h=$(cf 148); _f=$(cf 124); [ $((_h % _f)) -eq 0 ] && [ "$_h" -ge $((0x138 + $(nsec) * 40)) ]; }
+r_imagebase() { [ $(( $(cf 116) % 0x10000 )) -eq 0 ]; }
+
+r_sections() {
+    _f=$(cf 124); _s=$(cf 120); _size=$(stat -c %s "$SEED"); _i=0
+    while [ "$_i" -lt "$(nsec)" ]; do
+        # shellcheck disable=SC2046
+        set -- $(sec_fields "$_i")
+        [ $(($2 % _s)) -eq 0 ] || return 1
+        [ $(($3 % _f)) -eq 0 ] || return 1
+        [ $(($4 % _f)) -eq 0 ] || return 1
+        [ $(($4 + $3)) -le "$_size" ] || return 1
+        _i=$((_i + 1))
+    done
+    return 0
+}
+
+r_sizeofimage() {
+    _s=$(cf 120); _i=0; _end=0
+    while [ "$_i" -lt "$(nsec)" ]; do
+        # shellcheck disable=SC2046
+        set -- $(sec_fields "$_i")
+        _e=$(( $2 + $1 ))
+        _a=$(( ((_e + _s - 1) / _s) * _s ))
+        [ "$_a" -gt "$_end" ] && _end=$_a
+        _i=$((_i + 1))
+    done
+    [ "$(cf 144)" -eq "$_end" ]
+}
+
+r_filesize() {
+    _sum=$(cf 148); _i=0
+    while [ "$_i" -lt "$(nsec)" ]; do
+        # shellcheck disable=SC2046
+        set -- $(sec_fields "$_i")
+        _sum=$((_sum + $3))
+        _i=$((_i + 1))
+    done
+    [ "$(stat -c %s "$SEED")" -eq "$_sum" ]
+}
+
+# r_section_attr <rva> <mask> : RVA must fall inside a section carrying <mask>
+r_section_attr() {
+    _i=0
+    while [ "$_i" -lt "$(nsec)" ]; do
+        _vs=$(sec_fields "$_i" | cut -d" " -f1)
+        _va=$(sec_fields "$_i" | cut -d" " -f2)
+        _ch=$(sec_fields "$_i" | cut -d" " -f5)
+        if [ "$1" -ge "$_va" ] && [ "$1" -lt $((_va + _vs)) ] && [ $((_ch & $2)) -ne 0 ]; then
+            return 0
+        fi
+        _i=$((_i + 1))
+    done
+    return 1
+}
+
+r_entry_exec() { r_section_attr "$(cf 104)" 0x20000000; }
+r_iat_write()  { r_section_attr "$(cf 280)" 0x80000000; }
+r_imp_read()   { r_section_attr "$(cf 192)" 0x40000000; }
+
+r_overlap() {
+    _i=0; _prev_end=0
+    : > "$TMP/secs.txt"
+    while [ "$_i" -lt "$(nsec)" ]; do
+        # shellcheck disable=SC2046
+        set -- $(sec_fields "$_i")
+        echo "$2 $(( $2 + $1 ))" >> "$TMP/secs.txt"
+        _i=$((_i + 1))
+    done
+    sort -n "$TMP/secs.txt" | awk 'NR > 1 && $1 < prev { bad = 1 } { prev = $2 } END { exit bad + 0 }'
+}
+
+r_subsys()   { [ "$((0x$(le16 136)))" -lt 6 ]; }
+r_machine()  { [ "$(le16 68)" = "014c" ] && [ "$(le16 88)" = "010b" ]; }
+
+check_rule() {  # <label> <predicate>
+    if $2; then ok "$1"; else no "$1"; fi
+}
+
+check_rule "FileAlignment is a power of two in [512, 65536]"      r_filealign
+check_rule "SectionAlignment is a power of two and >= FileAlignment" r_secalign
+check_rule "SizeOfHeaders covers the section table and is aligned" r_headers
+check_rule "ImageBase is 64 KiB aligned"                          r_imagebase
+check_rule "sections are aligned and their raw data fits the file" r_sections
+check_rule "SizeOfImage equals the last section's aligned end"    r_sizeofimage
+check_rule "file is exactly headers + raw data (no trailing bytes)" r_filesize
+check_rule "entry point lies in an executable section"            r_entry_exec
+check_rule "IAT lies in a writable section (the loader patches it)" r_iat_write
+check_rule "import table lies in a readable section"              r_imp_read
+check_rule "sections do not overlap in memory"                    r_overlap
+check_rule "subsystem version predates Vista (XP-compatible)"      r_subsys
+check_rule "PE32 magic matches the i386 machine type"             r_machine
+
+# ---- mutation harness: prove each rule rejects a corrupted image -------------
+SEED_MUT="$TMP/mut.exe"
+SEED_GOOD=$SEED
+
+mut_expect() {  # <label> <offset> <octal-bytes> <predicate>
+    cp seed.exe "$SEED_MUT"
+    printf "$3" | dd of="$SEED_MUT" bs=1 seek="$2" conv=notrunc 2>/dev/null
+    SEED=$SEED_MUT
+    if $4; then
+        no "rule rejects corrupted image: $1" "predicate still returned success"
+    else
+        ok "rule rejects corrupted image: $1"
+    fi
+    SEED=$SEED_GOOD
+}
+
+mut_expect "SizeOfImage 0x2001"        144  '\001\040\000\000' r_sizeofimage
+mut_expect ".text SizeOfRawData 0x201"  328 '\001\002\000\000' r_sections
+mut_expect ".text loses MEM_EXECUTE"    348 '\040\000\000\100' r_entry_exec
+mut_expect ".idata loses MEM_WRITE"     388 '\100\000\000\100' r_iat_write
+
+cp seed.exe "$SEED_MUT"
+printf '\000' >> "$SEED_MUT"
+SEED=$SEED_MUT
+if r_filesize; then
+    no "rule rejects corrupted image: trailing byte" "predicate still returned success"
+else
+    ok "rule rejects corrupted image: trailing byte"
+fi
+SEED=$SEED_GOOD
 
 # -------------------------------------------------------------------- summary
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
