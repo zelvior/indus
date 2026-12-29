@@ -4,10 +4,20 @@ A general-purpose programming language for AI agents, built to compile straight 
 native Windows executables — and to give i386 machines from the Windows XP era a
 reason to keep running.
 
-**Status: Phase 0 complete.** There is no compiler yet. What exists is a 1 536-byte
-hand-authored i386 PE32 executable that proves the target container and the
-execution path are real. Every claim below is scoped to what has actually been run.
+**Status: Phase 1 complete.** Indus source compiles to a working i386 PE32
+executable, and that executable runs. What does *not* exist yet: the Indus
+language itself — Phase 1 is an assembler-level subset (instructions and data, no
+types, no functions, no verifier). Every claim below is scoped to what has actually
+been run; `docs/SEED.md` §5 and `docs/XP-CHECKLIST.md` state exactly which
+environment was used.
 
+```
+$ ./compiler/indus < examples/hello.indus > hello.exe
+$ tests/pe_loader hello.exe
+hello from indus on pe32
+$ echo $?
+0
+```
 ---
 
 ## Why
@@ -31,7 +41,7 @@ that is a plain PE32 `.exe` using only Win32 calls that existed before 2003.
 x86-64 and Linux targets are planned later and are explicitly *not* allowed to
 block the i386/XP goal.
 
-## Phase 0 deliverable (this commit)
+## Phase 0 deliverable — the seed
 
 | Item | Value |
 |---|---|
@@ -53,6 +63,25 @@ selftest: pass (checksum matched)
 exit=0
 ```
 
+## Phase 1 deliverable — stage-1 assembler
+
+| Item | Value |
+|---|---|
+| `compiler/indus` | 13 776-byte stage-1 assembler — ELF32 i386, static, **no libc** |
+| source | `compiler/indus.s`, 27 429 bytes of i386 assembly |
+| input | Indus assembly subset on stdin (labels, 19 instruction forms, `bytes`/`dword`) |
+| output | 1 536-byte i386 PE32 executable on stdout, byte-reproducible |
+| container | `seed.exe`'s validated header + `.idata` template; only entry point and `.text` size patched |
+| errors | 8 codes, single-line JSON on stderr, exit 2, no partial output |
+| tests | `sh tests/phase1.sh` → **70 passed, 0 failed** |
+| memory | compiler completes with address space capped at **256 KiB** |
+
+Every executable stage 1 emits is put through the *same* 13 loader-conformance
+rules Phase 0 applies to `seed.exe` (`tests/pe_rules.sh`), so a container defect
+cannot hide in compiler output. Language reference, encoding table, limits and the
+list of things this rung cannot do: `docs/PHASE1.md`.
+
+
 ## Test environment — stated exactly
 
 The host is a **Linux x86-64** machine that runs 32-bit x86 code natively. There is
@@ -73,44 +102,62 @@ does not establish, and what the residual risk is. `docs/XP-CHECKLIST.md` gives 
 exact XP SP3 procedure (including a negative control using the `debug.exe` that ships
 with XP) and the table of what each outcome would mean.
 
+The compiler's own outputs are executed the same way: every `.exe` stage 1 emits is
+mapped and run by the same harness, and must pass the same container rules.
+
 ## Layout
 
 ```
 seed.hex                 authoritative byte listing of the seed (96 rows × 16 bytes)
-seed.exe                 the PE32 executable, produced from seed.hex
+seed.exe                 the PE32 seed, produced from seed.hex
 SHA256SUMS               checksums for seed.exe, seed.hex, tests/pe_loader.s
-DISASSEMBLY.md           complete file map + annotated disassembly + ABI notes
+DISASSEMBLY.md           seed file map + annotated disassembly + ABI notes
+compiler/indus.s         stage-1 assembler (i386 assembly, no libc)
+compiler/indus           stage-1 binary, ELF32 i386 static
+compiler/pe_template.inc generated PE header + .idata blob taken from seed.exe
+examples/hello.indus     prints a line, exits 0
+examples/sum.indus       loops 1..10, exits 55
+tools/gen-pe-template.sh regenerates pe_template.inc from seed.exe (od + awk)
 docs/SEED.md             what the seed proves, what it cannot do, exact environment
+docs/PHASE1.md           stage-1 language reference, encoding table, error codes
 docs/BOOTSTRAP.md        Phase 0 → 1 → 2 → 3 self-hosting plan
-docs/XP-CHECKLIST.md     how to confirm the seed on a real XP SP3 machine
-tests/phase0.sh          108-check acceptance suite (sh + coreutils + binutils only)
-tests/pe_loader.s        the verification harness source (i386 asm, not shipped)
-tests/pe_loader          the harness binary (ELF32 i386, static, no libc)
+docs/XP-CHECKLIST.md     how to confirm on a real XP SP3 machine
+tests/phase0.sh          108-check seed/container suite
+tests/phase1.sh          70-check compiler suite
+tests/pe_rules.sh        shared Windows-loader conformance predicates
+tests/pe_loader.s        PE loader harness source (i386 asm, test bench only)
+tests/pe_loader          harness binary (ELF32 i386, static, no libc)
 ```
-
 ## Reproduce
 
 ```sh
-sh tests/phase0.sh                                # full acceptance run
-objdump -D -b pei-i386 -m i386 -M intel \
-    --start-address=0x401000 --stop-address=0x4010a0 seed.exe   # read the code
+./compiler/indus < examples/hello.indus > hello.exe     # compile Indus -> PE32
+tests/pe_loader hello.exe                               # run it
+as --32 -o /tmp/indus.o compiler/indus.s && \
+  ld -m elf_i386 -static -nostdlib -o compiler/indus /tmp/indus.o   # rebuild stage 1
+
+sh tests/phase0.sh        # 108 checks: seed, container gate, mutation harness
+sh tests/phase1.sh        # 70 checks: compiler, emitted binaries, error reports
 sha256sum -c SHA256SUMS
 ```
 
-Requires only `sh`, coreutils and binutils. Nothing is downloaded, nothing is
-compiled by a host-language compiler, and `seed.exe` is derived from `seed.hex` on
-every test run.
+Requires only `sh`, coreutils and binutils. Nothing is downloaded, no host-language
+compiler is involved, `seed.exe` is derived from `seed.hex` on every test run, and
+the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
 
 ## Roadmap
 
 * **Phase 0 (done)** — i386 PE32 seed, proven to execute.
-* **Phase 1** — stage-1 assembler/code generator written in Indus, bootstrapped from
-  the seed: PE writer, instruction templates, two-pass label fixups, per-function
-  `objdump` verification.
-* **Phase 2** — Indus lexer, parser and incremental verifier with structured JSON
-  errors; canonical grammar, one syntax per construct.
+* **Phase 1 (done)** — stage-1 assembler: Indus source → PE32 executable, with
+  two-pass label resolution, structured errors, and every emitted binary gated by
+  the same loader rules as the seed. Written in i386 assembly (no host language),
+  built with binutils; `docs/PHASE1.md`.
+* **Phase 2** — the Indus front end (lexer, parser, incremental verifier) written
+  **in Indus** and assembled by stage 1: types at function boundaries, one syntax
+  per construct, structured JSON errors at the failing line.
 * **Phase 3** — self-hosting fixpoint: `sha256(stage2) == sha256(stage2')`, no host
-  language in the loop, `.indus` apps compiling directly to PE32.
+  language and no binutils in the loop, `.indus` apps compiling directly to PE32,
+  the compiler itself a PE32 binary that runs on XP.
 
 No performance comparison to any existing language will be made until a native
 backend exists and is measured on the target hardware.

@@ -14,35 +14,35 @@ and honest environment statement in `docs/SEED.md`.
 Proves: the container is valid, the bytes execute, imports resolve by name, and the
 project can produce a Windows-targeted binary without a host compiler.
 
-## Phase 1 — stage-1 assembler in Indus
+## Phase 1 — stage-1 assembler (done)
 
-Goal: `.indus` source → PE32 binary, for a subset small enough to be hand-verified,
-written *in Indus* and bootstrapped from the seed.
+Goal: `.indus` source → PE32 binary, bootstrapped from the seed with no host
+language anywhere.
 
-Why Indus cannot write itself before an assembler exists: the seed is machine code,
-so Phase 1 needs a first Indus program that can be *hand-emitted* — a
-template-per-construct emitter. The realistic shape:
+Delivered as `compiler/indus.s` (i386 assembly, 13 776-byte static binary, no libc),
+details and language reference in `docs/PHASE1.md`:
 
-1. **Instruction table** — a fixed array of `(mnemonic, operand pattern, bytes)` for
-   the ~40 forms the subset needs (`mov`, `add`, `sub`, `cmp`, `jcc`, `call`, `ret`,
-   `push`, `pop`, `lea`, `imul`, `xor`, `and`, `or`, `shl`, `shr`, `inc`, `dec`).
-   Estimated 3–8 KiB of emitted i386 code, the largest error surface in Phase 1;
-   every template gets a listing + `objdump` diff before it is trusted.
-2. **PE writer** — emit the same header/section/import layout that `seed.exe` proves
-   out, parameterised: section count, entry RVA, `SizeOfImage`, import list.
-3. **Relocation of internal labels** — a two-pass fixup table, because the subset
-   has no `.reloc` section (fixed-image output, like the seed).
-4. **Bootstrap check** — the assembler must be able to emit `seed.exe`-equivalent
-   output from an Indus source file describing the seed's own program, and the
-   result must be byte-comparable to a reference.
+1. **Tokenizer + parser** for the canonical line-oriented subset: `unit`/`entry`/
+   `text`/`data`/`end`, labels, 19 instruction forms, `bytes`/`dword` data.
+2. **Encoder** — direct per-mnemonic handlers emitting i386 bytes, reg/imm forms
+   chosen automatically (`6A` vs `68`), x86 register encoding order.
+3. **Two-pass label resolution** — fixup table entries carry `(offset, kind, name,
+   source line)`, so a reference that never resolves is reported at the line that
+   made it, not at end of file.
+4. **PE32 writer** — reuses `seed.exe`'s validated 512-byte header and 512-byte
+   `.idata` blob from `compiler/pe_template.inc` (regenerated from the seed by
+   `tools/gen-pe-template.sh`, drift-checked in the test suite) and patches only
+   `AddressOfEntryPoint` and `.text VirtualSize`. Every output is 1536 bytes.
+5. **Structured errors** — eight codes, JSON on stderr, exit 2, no partial output.
 
-Output constraints, mandatory from day one:
-* i686 baseline: never emit SSE/SSE2-only encodings
-* imports only from the XP SP3 `kernel32`/`user32`/`advapi32` surface actually used
-* `Subsystem 3` for console, `5.1` subsystem version
-* no CRT, no runtime, no loader beyond what Windows provides
-* every emitted function verified (names, types, contracts, permissions, data shape)
-  before the next is emitted; failures are structured JSON errors at that line
+Verification: `sh tests/phase1.sh` → 70 checks, including compiling
+`examples/hello.indus`, running the result, and putting that emitted executable
+through the very same 13 loader-conformance rules Phase 0 applies to the seed.
+
+Honest limits of this rung: the compiler binary is a Linux ELF32 (its *output* is
+PE32), `.text` is one 512-byte page, three imports only, and binutils is still
+needed to build stage 1. All three are Phase 2/3 items, listed in
+`docs/PHASE1.md` §6.
 
 ## Phase 2 — lexer, parser, incremental verifier
 

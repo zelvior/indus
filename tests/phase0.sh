@@ -295,110 +295,13 @@ section "12. Windows loader conformance rules (what the XP loader enforces)"
 
 # The rules are predicates so the mutation harness at the end of this section can
 # feed them deliberately broken images and prove they actually reject them.
-cf()     { printf '%d' "$((0x$(le32 "$1")))"; }
-nsec()   { printf '%d' "$((0x$(le16 70)))"; }
-is_pow2(){ [ "$1" -gt 0 ] && [ $(( $1 & ($1 - 1) )) -eq 0 ]; }
+# The rules live in tests/pe_rules.sh so every phase applies the same gate to
+# every binary it produces; phase0 additionally mutates the image to prove the
+# predicates reject corruption rather than always passing.
+. "$(dirname "$0")/pe_rules.sh"
 
-# sec_fields <index> -> "vsize va rawsize rawptr chars"
-sec_fields() {
-    _b=$((0x138 + $1 * 40))
-    echo "$(cf $((_b + 8))) $(cf $((_b + 12))) $(cf $((_b + 16))) $(cf $((_b + 20))) $(cf $((_b + 36)))"
-}
+run_all_rules
 
-r_filealign() { _v=$(cf 124); is_pow2 "$_v" && [ "$_v" -ge 512 ] && [ "$_v" -le 65536 ]; }
-r_secalign()  { _s=$(cf 120); _f=$(cf 124); is_pow2 "$_s" && [ "$_s" -ge "$_f" ]; }
-r_headers()   { _h=$(cf 148); _f=$(cf 124); [ $((_h % _f)) -eq 0 ] && [ "$_h" -ge $((0x138 + $(nsec) * 40)) ]; }
-r_imagebase() { [ $(( $(cf 116) % 0x10000 )) -eq 0 ]; }
-
-r_sections() {
-    _f=$(cf 124); _s=$(cf 120); _size=$(stat -c %s "$SEED"); _i=0
-    while [ "$_i" -lt "$(nsec)" ]; do
-        # shellcheck disable=SC2046
-        set -- $(sec_fields "$_i")
-        [ $(($2 % _s)) -eq 0 ] || return 1
-        [ $(($3 % _f)) -eq 0 ] || return 1
-        [ $(($4 % _f)) -eq 0 ] || return 1
-        [ $(($4 + $3)) -le "$_size" ] || return 1
-        _i=$((_i + 1))
-    done
-    return 0
-}
-
-r_sizeofimage() {
-    _s=$(cf 120); _i=0; _end=0
-    while [ "$_i" -lt "$(nsec)" ]; do
-        # shellcheck disable=SC2046
-        set -- $(sec_fields "$_i")
-        _e=$(( $2 + $1 ))
-        _a=$(( ((_e + _s - 1) / _s) * _s ))
-        [ "$_a" -gt "$_end" ] && _end=$_a
-        _i=$((_i + 1))
-    done
-    [ "$(cf 144)" -eq "$_end" ]
-}
-
-r_filesize() {
-    _sum=$(cf 148); _i=0
-    while [ "$_i" -lt "$(nsec)" ]; do
-        # shellcheck disable=SC2046
-        set -- $(sec_fields "$_i")
-        _sum=$((_sum + $3))
-        _i=$((_i + 1))
-    done
-    [ "$(stat -c %s "$SEED")" -eq "$_sum" ]
-}
-
-# r_section_attr <rva> <mask> : RVA must fall inside a section carrying <mask>
-r_section_attr() {
-    _i=0
-    while [ "$_i" -lt "$(nsec)" ]; do
-        _vs=$(sec_fields "$_i" | cut -d" " -f1)
-        _va=$(sec_fields "$_i" | cut -d" " -f2)
-        _ch=$(sec_fields "$_i" | cut -d" " -f5)
-        if [ "$1" -ge "$_va" ] && [ "$1" -lt $((_va + _vs)) ] && [ $((_ch & $2)) -ne 0 ]; then
-            return 0
-        fi
-        _i=$((_i + 1))
-    done
-    return 1
-}
-
-r_entry_exec() { r_section_attr "$(cf 104)" 0x20000000; }
-r_iat_write()  { r_section_attr "$(cf 280)" 0x80000000; }
-r_imp_read()   { r_section_attr "$(cf 192)" 0x40000000; }
-
-r_overlap() {
-    _i=0; _prev_end=0
-    : > "$TMP/secs.txt"
-    while [ "$_i" -lt "$(nsec)" ]; do
-        # shellcheck disable=SC2046
-        set -- $(sec_fields "$_i")
-        echo "$2 $(( $2 + $1 ))" >> "$TMP/secs.txt"
-        _i=$((_i + 1))
-    done
-    sort -n "$TMP/secs.txt" | awk 'NR > 1 && $1 < prev { bad = 1 } { prev = $2 } END { exit bad + 0 }'
-}
-
-r_subsys()   { [ "$((0x$(le16 136)))" -lt 6 ]; }
-r_machine()  { [ "$(le16 68)" = "014c" ] && [ "$(le16 88)" = "010b" ]; }
-
-check_rule() {  # <label> <predicate>
-    if $2; then ok "$1"; else no "$1"; fi
-}
-
-check_rule "FileAlignment is a power of two in [512, 65536]"      r_filealign
-check_rule "SectionAlignment is a power of two and >= FileAlignment" r_secalign
-check_rule "SizeOfHeaders covers the section table and is aligned" r_headers
-check_rule "ImageBase is 64 KiB aligned"                          r_imagebase
-check_rule "sections are aligned and their raw data fits the file" r_sections
-check_rule "SizeOfImage equals the last section's aligned end"    r_sizeofimage
-check_rule "file is exactly headers + raw data (no trailing bytes)" r_filesize
-check_rule "entry point lies in an executable section"            r_entry_exec
-check_rule "IAT lies in a writable section (the loader patches it)" r_iat_write
-check_rule "import table lies in a readable section"              r_imp_read
-check_rule "sections do not overlap in memory"                    r_overlap
-check_rule "subsystem version predates Vista (XP-compatible)"      r_subsys
-check_rule "PE32 magic matches the i386 machine type"             r_machine
 
 # ---- mutation harness: prove each rule rejects a corrupted image -------------
 SEED_MUT="$TMP/mut.exe"

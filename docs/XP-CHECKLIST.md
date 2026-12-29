@@ -135,3 +135,39 @@ a PE-loader harness, and must be labelled as a VM rather than as hardware.
 Phase 1 does not begin until this table has a "confirmed" row or an explained
 failure. That is the point of the gate: no compiler is built on an unproven
 execution path.
+
+---
+
+## 9. Phase 1 binaries on XP (compiler output, not just the seed)
+
+`seed.exe` proves the container. A stage-1-compiled program proves the *compiler*.
+Stage 1 itself is a Linux ELF32 for now (see `docs/PHASE1.md` §1), so compile on any
+Linux/macOS box and carry the `.exe` across:
+
+```sh
+./compiler/indus < examples/hello.indus > hello.exe     # 1536 bytes
+./compiler/indus < examples/sum.indus   > sum.exe
+cp hello.exe sum.exe /media/usb/
+```
+
+On the XP machine:
+
+```bat
+C:\indus> hello.exe
+hello from indus on pe32
+
+C:\indus> echo %ERRORLEVEL%
+0
+
+C:\indus> sum.exe
+C:\indus> echo %ERRORLEVEL%
+55
+```
+
+`sum.exe` prints nothing and exits **55** (1+2+…+10): it proves arithmetic, a
+backward branch, and label fixups survive the round trip through the compiler onto
+real Windows. `hello.exe` proves `GetStdHandle`/`WriteFile`/`ExitProcess` resolve and
+that the emitted header is accepted by the Windows loader.
+
+Report those two exit codes alongside the `seed.exe` transcript; together they cover
+the container, the compiler, and the emitted image.

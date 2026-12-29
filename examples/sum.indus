@@ -1,0 +1,15 @@
+unit sum
+entry start
+text
+start:
+  mov eax, 0
+  mov ecx, 10
+loop:
+  add eax, ecx
+  sub ecx, 1
+  cmp ecx, 0
+  jne loop
+  push eax
+  call import2
+end
+end
