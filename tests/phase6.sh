@@ -1,0 +1,234 @@
+#!/bin/sh
+# Indus Phase 6 acceptance suite: Indus-0, the language.
+#
+# What is under test
+#   stage3/lang.indus   the Indus-0 compiler, written in the Indus assembly
+#                       subset and assembled by the self-hosted toolchain.  It
+#                       reads Indus-0 source and writes Indus assembly, so a
+#                       program is two steps:
+#
+#                          pe_loader lang.exe < prog.lang | indus.exe > prog.exe
+#
+# What it proves
+#   1. The compiler is a normal Indus program: stage 1 (and stage 2) assemble it
+#      into a PE32 image, and both produce the same assembler text for the same
+#      Indus-0 source, so the language layer inherits the ladder's parity.
+#   2. Arithmetic is right: precedence, associativity, unary minus, / and %
+#      (including negative operands), and 32-bit wraparound.
+#   3. Control flow is right: while, if, if/else, nesting, and comparisons that
+#      yield 0 or 1 and can be used as values.
+#   4. The four example programs print exactly the numbers they should --
+#      including the known answers (5050, 338350, 111, the first twelve
+#      Fibonacci numbers and the primes below 50).
+#   5. Malformed source is rejected with a message on stderr and exit 2, and
+#      nothing on stdout.
+#   6. The whole pipeline is deterministic: the same source gives byte-identical
+#      assembly, and the same assembly gives a byte-identical executable.
+#
+# Toolchain purity: sh plus the Indus toolchain.  No Python, no binutils.
+
+set -u
+cd "$(dirname "$0")/.." || exit 1
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf '  PASS  %s\n' "$1"; }
+no()  { FAIL=$((FAIL + 1)); printf '  FAIL  %s\n' "$1"; [ $# -gt 1 ] && printf '        %s\n' "$2"; }
+eq()  { if [ "$2" = "$3" ]; then ok "$1"; else no "$1" "expected [$3] got [$2]"; fi; }
+section() { printf '\n%s\n' "$1"; }
+
+TMP=$(mktemp -d) || exit 1
+trap 'rm -rf "$TMP"' EXIT INT TERM
+
+CC=bootstrap/indus.exe        # the shipped compiler (a PE32 image)
+ELF=compiler/indus            # stage 1 (the ELF build of the same compiler)
+LD=tests/pe_loader            # runs PE32 images and captures stdout
+
+# asm <source> <output> -- assemble with the shipped PE32 compiler
+asm() { "$LD" "$CC" < "$1" > "$2"; }
+
+[ -f "$CC" ] || { echo "missing $CC" >&2; exit 1; }
+[ -x "$LD" ] || { echo "missing $LD" >&2; exit 1; }
+
+# ---------------------------------------------------------------- build -----
+section "1. the Indus-0 compiler is an ordinary Indus program"
+
+asm stage3/lang.indus "$TMP/lang.exe" 2> "$TMP/lang.err"
+eq "the shipped compiler assembles stage3/lang.indus (exit 0)" "$?" "0"
+eq "no diagnostics on stderr" "$(wc -c < "$TMP/lang.err" | tr -d ' ')" "0"
+eq "the compiler image is a PE32 of 32256 bytes" \
+   "$(stat -c %s "$TMP/lang.exe")" "32256"
+eq "with the PE signature where the loader expects it" \
+   "$(od -An -tx1 -j 64 -N 2 "$TMP/lang.exe" | tr -d ' \n')" "5045"
+"$LD" "$TMP/lang.exe" < /dev/null > "$TMP/empty.out" 2>/dev/null
+eq "it reads an empty program and emits the prologue" \
+   "$(head -c 4 "$TMP/empty.out" | tr -d '\r\n')" "unit"
+"$LD" "$TMP/lang.exe" < /dev/null > "$TMP/empty.asm"
+grep -q '^text' "$TMP/empty.asm" && ok "the empty program has a text section" \
+   || no "the empty program has a text section"
+grep -q '^data' "$TMP/empty.asm" && ok "the empty program has a data section" \
+   || no "the empty program has a data section"
+asm "$TMP/empty.asm" "$TMP/empty.exe" 2>/dev/null
+eq "the empty program assembles" "$?" "0"
+"$LD" "$TMP/empty.exe" > "$TMP/empty.run" 2>/dev/null
+eq "and exits 0 without printing" "$?" "0"
+eq "with no output" "$(wc -c < "$TMP/empty.run" | tr -d ' ')" "0"
+
+section "2. the two compiler builds agree"
+
+"$ELF" < stage3/lang.indus > "$TMP/lang1.exe" 2>/dev/null
+eq "stage 1 (ELF) assembles the compiler too" "$?" "0"
+cmp -s "$TMP/lang1.exe" "$TMP/lang.exe" && \
+    ok "stage 1 and stage 2 produce the same lang.exe" || \
+    no "stage 1 and stage 2 produce the same lang.exe"
+for prog in examples/lang/sum.lang examples/lang/fib.lang \
+            examples/lang/primes.lang examples/lang/collatz.lang; do
+    name=$(basename "$prog" .lang)
+    "$LD" "$TMP/lang.exe" < "$prog" > "$TMP/$name.a1" 2>/dev/null
+    "$LD" "$TMP/lang1.exe" < "$prog" > "$TMP/$name.a2" 2>/dev/null
+    if cmp -s "$TMP/$name.a1" "$TMP/$name.a2"; then
+        ok "$name: both compilers emit the same assembly"
+    else
+        no "$name: both compilers emit the same assembly"
+    fi
+done
+
+# ------------------------------------------------------------------ run -----
+# lang_run <program> -> writes $TMP/out (stdout of the compiled program) and
+# returns its exit status.
+lang_run() {
+    "$LD" "$TMP/lang.exe" < "$1" > "$TMP/mid.asm" 2> "$TMP/mid.err" || return 90
+    asm "$TMP/mid.asm" "$TMP/mid.exe" 2>> "$TMP/mid.err" || return 91
+    "$LD" "$TMP/mid.exe" > "$TMP/out" 2>> "$TMP/mid.err"
+    return $?
+}
+
+# out_is <label> <expected lines, joined by |>  -- compares stdout, CRs removed
+out_is() {
+    got=$(tr -d '\r' < "$TMP/out" | tr '\n' '|' | sed 's/|$//')
+    eq "$1" "$got" "$2"
+}
+
+section "3. arithmetic"
+
+printf 'print 1 + 2 * 3;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "1 + 2 * 3 = 7" "7"
+printf 'print (1 + 2) * 3;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "(1 + 2) * 3 = 9" "9"
+printf 'print 10 - 2 - 3;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "- is left associative" "5"
+printf 'print 100 / 5 / 2;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "/ is left associative" "10"
+printf 'print 2 * 3 + 4 * 5;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "product binds tighter than sum" "26"
+printf 'print -5 + 2;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "unary minus" "-3"
+printf 'print - -5;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "double negation" "5"
+printf 'print 7 / 2;\nprint 7 %% 2;\nprint -7 / 2;\nprint -7 %% 2;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "signed division truncates toward zero" "3|1|-3|-1"
+printf 'print 0 - 2147483647 - 1;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "the most negative 32-bit value" "-2147483648"
+printf 'print 6 * 7 * 8;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "three factors" "336"
+printf 'let a = 3; let b = 4; print a * b + a;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "variables in expressions" "15"
+
+section "4. comparisons yield 0 or 1"
+
+printf 'print 1 < 2;\nprint 2 < 1;\nprint 2 <= 2;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "< <= are values" "1|0|1"
+printf 'print 3 > 2;\nprint 3 >= 4;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "> >=" "1|0"
+printf 'print 5 == 5;\nprint 5 != 5;\nprint 5 != 6;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "== !=" "1|0|1"
+printf 'let x = 4; print x == 4;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "comparison of a variable" "1"
+
+section "5. control flow"
+
+printf 'let i = 0; while i < 3 { print i; i = i + 1; } print 9;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "while runs the body the right number of times" "0|1|2|9"
+printf 'let i = 5; while i < 3 { print i; i = i + 1; } print 8;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "a false condition skips the body" "8"
+printf 'if 1 < 2 { print 1; } else { print 0; }\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "if takes the then branch" "1"
+printf 'if 1 > 2 { print 1; } else { print 0; }\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "if takes the else branch" "0"
+printf 'if 1 > 2 { print 1; } print 7;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "if without else falls through" "7"
+printf 'let n = 0; let s = 0;\nwhile n < 4 { let k = 0; while k < 3 { s = s + 1; k = k + 1; } n = n + 1; }\nprint s;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "nested loops: 12 iterations" "12"
+printf 'let x = 3;\nif x == 1 { print 10; } else { if x == 3 { print 30; } else { print 99; } }\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "nested if/else" "30"
+printf 'if 0 { print 1; } else { print 2; }\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "0 is false" "2"
+printf 'if 7 { print 1; } else { print 2; }\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "any other value is true" "1"
+
+section "6. the example programs"
+
+lang_run examples/lang/sum.lang
+out_is "sum.lang: 5050, 338350, 50, 50" "5050|338350|50|50"
+lang_run examples/lang/fib.lang
+out_is "fib.lang: the first twelve Fibonacci numbers" \
+      "0|1|1|2|3|5|8|13|21|34|55|89"
+lang_run examples/lang/primes.lang
+out_is "primes.lang: the primes below 50" \
+      "2|3|5|7|11|13|17|19|23|29|31|37|41|43|47"
+lang_run examples/lang/collatz.lang
+eq "collatz.lang: exits 0" "$?" "0"
+out_is "collatz.lang: 27 needs 111 steps" "111"
+
+section "7. exit status and arguments"
+
+printf 'exit 7;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"
+eq "exit 7 leaves the process at status 7" "$?" "7"
+printf 'let n = 3 * 4;\nexit n;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"
+eq "exit takes an expression" "$?" "12"
+printf 'print 1;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"
+eq "falling off the end exits 0" "$?" "0"
+
+section "8. malformed programs are rejected"
+
+bad() {  # <label> <source>
+    printf '%s\n' "$2" > "$TMP/bad.lang"
+    "$LD" "$TMP/lang.exe" < "$TMP/bad.lang" > "$TMP/bad.out" 2> "$TMP/bad.err"
+    rc=$?
+    if [ "$rc" -eq 2 ]; then ok "$1: exit 2"; else no "$1: exit 2" "got $rc"; fi
+    if [ -s "$TMP/bad.err" ]; then ok "$1: a message on stderr"; \
+        else no "$1: a message on stderr"; fi
+    eq "$1: nothing on stdout" "$(wc -c < "$TMP/bad.out" | tr -d ' ')" "0"
+}
+
+bad "missing semicolon" 'print 1'
+bad "missing closing brace" 'while 1 < 2 { print 1;'
+bad "missing value after =" 'let x = ;'
+bad "unbalanced paren" 'print (1 + 2;'
+bad "let without a name" 'let = 5;'
+bad "unknown statement" 'frobnicate 3;'
+bad "assignment to nothing" '= 5;'
+
+printf 'let x = 1;\ny = 2;\n' > "$TMP/bad.lang"
+"$LD" "$TMP/lang.exe" < "$TMP/bad.lang" > "$TMP/bad.asm" 2>/dev/null
+asm "$TMP/bad.asm" "$TMP/bad.exe" 2> "$TMP/bad.err"
+eq "an undeclared name is caught by the assembler, not the front end" "$?" "2"
+grep -q 'E_UNDEFINED_LABEL' "$TMP/bad.err" && \
+    ok "and it names the missing label" || no "and it names the missing label"
+
+section "9. determinism"
+
+"$LD" "$TMP/lang.exe" < examples/lang/primes.lang > "$TMP/d1.asm" 2>/dev/null
+"$LD" "$TMP/lang.exe" < examples/lang/primes.lang > "$TMP/d2.asm" 2>/dev/null
+cmp -s "$TMP/d1.asm" "$TMP/d2.asm" && ok "the same source gives the same assembly" \
+   || no "the same source gives the same assembly"
+asm "$TMP/d1.asm" "$TMP/d1.exe" 2>/dev/null
+asm "$TMP/d2.asm" "$TMP/d2.exe" 2>/dev/null
+cmp -s "$TMP/d1.exe" "$TMP/d2.exe" && ok "and the same executable" \
+   || no "and the same executable"
+
+printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

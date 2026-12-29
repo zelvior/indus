@@ -1228,7 +1228,14 @@ d35: lea edi, [ebx+k_idiv]
   je d36
   call ins_idiv
   jmp stmt_done
-d36: jmp err_unknown
+d36: lea edi, [ebx+k_cdq]
+  call name_is
+  cmp eax, 0
+  je d37
+  mov eax, 0x99
+  call eb
+  jmp stmt_done
+d37: jmp err_unknown
 
 # rmrr_dst: 0xc0 | r_dst<<3 | r_src  (imul puts the destination in reg)
 rmrr_dst:
@@ -2186,6 +2193,7 @@ k_shl: bytes "shl\0"
 k_shr: bytes "shr\0"
 k_movsx: bytes "movsx\0"
 k_idiv: bytes "idiv\0"
+k_cdq: bytes "cdq\0"
 k_zero: bytes "zero\0"
 n_ebx: bytes "ebx\0"
 n_import0: bytes "import0\0"

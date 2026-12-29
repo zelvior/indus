@@ -995,6 +995,10 @@ instr:
     call    streq
     test    eax, eax
     jnz     ins_idiv
+    mov     esi, OFFSET i_cdq
+    call    streq
+    test    eax, eax
+    jnz     ins_cdq
     jmp     err_unknown
 
 ins_pop:
@@ -1713,6 +1717,11 @@ ins_movsx:
     call    modrm00
     jmp     stmt_done
 
+ins_cdq:
+    mov     al, 0x99
+    call    eb
+    jmp     stmt_done
+
 ins_idiv:
     call    rd_reg
     cmp     eax, -1
@@ -2071,6 +2080,7 @@ i_shl:      .asciz "shl"
 i_shr:      .asciz "shr"
 i_movsx:    .asciz "movsx"
 i_idiv:     .asciz "idiv"
+i_cdq:      .asciz "cdq"
 i_zero:     .asciz "zero"
 
 n_import0:  .asciz "import0"

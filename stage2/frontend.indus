@@ -669,7 +669,7 @@ find_label:
 mnem_find:
   xor edx, edx
   lea edi, [ebx+mntab]
-1: cmp edx, 37
+1: cmp edx, 38
   jae 9f
   push edx
   push edi
@@ -907,6 +907,8 @@ mn_movsx: bytes "movsx\0\0\0"
   bytes "2\0\0\0"
 mn_idiv: bytes "idiv\0\0\0\0"
   bytes "1\0\0\0"
+mn_cdq: bytes "cdq\0\0\0\0\0"
+  bytes "0\0\0\0"
 k_unit: bytes "unit\0"
 k_entry: bytes "entry\0"
 k_text: bytes "text\0"

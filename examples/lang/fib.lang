@@ -1,0 +1,11 @@
+# fib.lang -- the first twelve Fibonacci numbers, one per line.
+let a = 0;
+let b = 1;
+let i = 0;
+while i < 12 {
+  print a;
+  let t = a + b;
+  a = b;
+  b = t;
+  i = i + 1;
+}
