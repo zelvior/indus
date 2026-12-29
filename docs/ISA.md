@@ -1,3 +1,5 @@
+<img src="../assets/indus-logo-black.svg" alt="Indus" width="88" align="right">
+
 # The Indus instruction set
 
 This is the reference for the instruction subset the toolchain encodes: what is in

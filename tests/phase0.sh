@@ -279,8 +279,8 @@ echo "        address-space floor measured above; XP budget is 1 GiB"
 # ------------------------------------------------ 11. no host-language source
 section "11. toolchain purity"
 
-HOSTSRC=$(find . -path ./.git -prune -o -type f \( -name '*.py' -o -name '*.rs' -o -name '*.c' -o -name '*.cpp' -o -name '*.go' -o -name '*.js' -o -name '*.ts' -o -name '*.java' \) -print 2>/dev/null | wc -l)
-eq "no Python/Rust/C/Go/JS sources in the tree" "$(printf '%s' "$HOSTSRC" | tr -d ' ')" "0"
+HOSTSRC=$(find . -path ./.git -prune -o -path ./bench -prune -o -type f \( -name '*.py' -o -name '*.rs' -o -name '*.c' -o -name '*.cpp' -o -name '*.go' -o -name '*.js' -o -name '*.ts' -o -name '*.java' \) -print 2>/dev/null | wc -l)
+eq "no Python/Rust/C/Go/JS sources in the toolchain (bench/ excluded)" "$(printf '%s' "$HOSTSRC" | tr -d ' ')" "0"
 
 if [ -f SHA256SUMS ]; then
     if sha256sum -c SHA256SUMS > /dev/null 2>&1; then

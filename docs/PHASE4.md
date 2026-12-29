@@ -1,3 +1,5 @@
+<img src="../assets/indus-logo-black.svg" alt="Indus" width="88" align="right">
+
 # Phase 4 — the compiler you deploy
 
 **Status: done.** The toolchain is one file. `bootstrap/indus.exe` is an 12 800-byte

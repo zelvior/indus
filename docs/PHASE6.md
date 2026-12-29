@@ -1,3 +1,5 @@
+<img src="../assets/indus-logo-black.svg" alt="Indus" width="96" align="right">
+
 # Phase 6 — Indus-0, the language
 
 Phase 5 is the removal of binutils from the bottom rung
@@ -6,8 +8,9 @@ promise in the README: a language you would actually write a program in,
 sitting on top of the assembler subset that Phases 1–4 made self-hosting.
 
 Indus-0 is deliberately small. It is the smallest language that can express real
-programs — loops, branches, arithmetic, signed numbers — and be compiled by a
-program written in the subset, on the same toolchain, with no new dependencies.
+programs — variables, loops, branches, signed arithmetic, arrays, functions and
+recursion — and be compiled by a program written in the subset, on the same
+toolchain, with no new dependencies.
 Nothing here is interpreted: the output is assembly, the assembly is a PE32, and
 the PE32 is what runs.
 
@@ -45,6 +48,22 @@ while i <= 100 {
 print total;
 ```
 
+```
+# fibrec.lang -- recursion and iteration, side by side.
+fn fib(n) {
+  if n < 2 {
+    return n;
+  }
+  return fib(n - 1) + fib(n - 2);
+}
+
+let i = 0;
+while i < 15 {
+  print fib(i);
+  i = i + 1;
+}
+```
+
 Statements:
 
 | form | meaning |
@@ -61,6 +80,9 @@ Statements:
 | `if <expr> { ... } else { ... }` | with an optional else block |
 | `while <expr> { ... }` | loop while the value is not zero |
 | `{ ... }` | a bare block is a statement |
+| `fn <name>(<a>, <b>) { ... }` | declare a function, top level only, up to 16 parameters |
+| `return <expr>;` | leave the function with that value |
+| `<name>(<a>, <b>)` | call a function; a call is an expression, so it nests |
 
 Expressions, loosest first:
 
@@ -69,8 +91,19 @@ Expressions, loosest first:
 | comparison | `< <= > >= == !=` | yields 0 or 1; non-associative |
 | additive | `+ -` | left associative |
 | multiplicative | `* / %` | left associative, binds tighter than `+ -` |
-| unary | `-` | `- -x` is legal |
+| logical | `&&` `||` | yields 0 or 1; both sides are always evaluated |
+| unary | `-` `!` | `- -x` is legal; `!x` is 1 when `x` is 0 |
 | primary | literal, name, `( ... )` | decimal literals only |
+
+A function is declared at the top level and may be called from anywhere in the
+program, including before its own definition and from inside itself, so
+recursion needs no forward declarations. Its parameters and its `let`
+variables are *locals*: they live in a fresh 256-byte frame on every call, so
+two calls to the same function cannot see each other's values, and a recursive
+call gets its own copy of `n`. `let` at the top level still declares a global,
+which every function can read and write — that is how a function gets at an
+array, because an array parameter is not a thing yet. Falling off the end of a
+function returns 0.
 
 A comparison is a *value*, not just a condition, so `print 1 < 2;` prints `1`
 and `x = a < b;` is legal. `/` truncates toward zero and `%` takes the sign of
@@ -96,9 +129,43 @@ binary operator evaluates the left operand, `push eax`, evaluates the right into
 operands in flight, so the depth of the expression stack *is* the nesting depth
 of the expression.
 
-Every variable is a static dword in the data section, addressed as
-`[ebx+v_<name>]` — the compiler never needs a stack frame, and the assembler
-resolves the name. `while` becomes a label pair:
+Where a variable lives is decided by the scope it was declared in, and one
+helper (`set_addr`) turns a name into the operand text the rest of the compiler
+emits:
+
+| declared | operand | resolved by |
+| --- | --- | --- |
+| top level | `[ebx+v_<name>]` | the assembler, as a label |
+| parameter `i` of a function with `n` parameters | `[ebp+8+4*(n-1-i)]` | the compiler, at the call site |
+| `let` inside a function | `[ebp-4-4k]` | the compiler, `k` counting from 0 |
+
+Parameters are pushed left to right, so after `call` the last argument is at
+`[ebp+8]` and the first at the top of the argument block. The caller does the
+cleaning up (`add esp, 4*n`). A function is emitted out of line, behind a
+jump, with the usual prologue and one shared epilogue:
+
+```
+  jmp Lskip
+p_fib:
+  push ebp
+  mov ebp, esp
+  sub esp, 256          # every frame is the same size
+  ...body...
+  mov eax, 0            # falling off the end returns 0
+Lret:
+  mov esp, ebp
+  pop ebp
+  ret
+Lskip:
+```
+
+`return` is a `jmp Lret` with the value in `eax`, which is why a `return`
+inside a loop or an `if` needs no unwinding: one epilogue, one target. Frames
+are 256 bytes and not a byte more — the compiler counts locals and parameters
+and refuses a function that would need more (`lang: function frame is full
+(240 bytes)`), so there is no stack probing and no runtime support at all.
+
+`while` becomes a label pair:
 
 ```
   gencmp                      # value in eax
@@ -122,6 +189,13 @@ L<true>:
   mov eax, 1
 L<done>:
 ```
+
+`&&` and `||` combine two of those values the same way — both operands are
+evaluated, the left in `eax`, the right in `ecx`, and a branch pair normalises
+the pair back to 0 or 1 (`je` twice for `&&`, `jne` twice for `||`). Nothing
+short-circuits, which is sound here because an expression cannot assign or call
+anything with a side effect that matters; a `&&` chain is therefore a chain of
+label pairs, not a jump over the right-hand side.
 
 An array is a block of zeroed data and `a[i]` is one instruction, because the
 subset has a scaled index:
@@ -173,17 +247,33 @@ is a consequence of Phase 7's `zero` directive and immediate stores.
 
 ## 5. Diagnostics
 
-The front end reports one thing — `lang: syntax error` or
-`lang: expected a value` on stderr, then exit 2 — which is deliberately the same
-contract the assembler has: message on stderr, nothing on stdout, non-zero exit.
-Everything below the syntax layer is *not* re-checked: using an undeclared
-variable emits `[ebx+v_<name>]` and lets the assembler fail with
-`E_UNDEFINED_LABEL`, which already has a line number and a fixture path. Two
-layers, two error styles, no duplicated symbol table.
+The front end reports three things — `lang: syntax error`, `lang: expected a
+value`, and the two size limits below — on stderr, then exit 2, which is
+deliberately the same contract the assembler has: message on stderr, nothing on
+stdout, non-zero exit. Everything below the syntax layer is *not* re-checked:
+using an undeclared variable emits `[ebx+v_<name>]` and lets the assembler fail
+with `E_UNDEFINED_LABEL`, which already has a line number and a fixture path.
+Two layers, two error styles, no duplicated symbol table. The same division of
+labour covers functions: the front end keeps no table of function names, so two
+definitions of the same name are emitted as two `p_<name>:` labels and the
+assembler refuses them with `E_DUP_LABEL` — and a local used outside the
+function that declared it is `v_<name>`, which does not exist.
 
-Verified refusals (`tests/phase6.sh` §8): a missing semicolon, an unclosed
+A function has two hard limits, and both are front-end errors with their own
+message because the assembler could not diagnose them:
+
+| limit | message | why |
+| --- | --- | --- |
+| 12 characters in a function name | `lang: function name is longer than 12` | the label is `p_<name>`, and the assembler caps a label at 15 |
+| 240 bytes of parameters and locals | `lang: function frame is full (240 bytes)` | every frame is a fixed 256 bytes, and 8 are taken by the saved `ebp` and the return address |
+
+Verified refusals (`tests/phase6.sh` §11): a missing semicolon, an unclosed
 brace, `let x = ;`, an unbalanced parenthesis, `let = 5;`, an unknown statement,
-`= 5;`, and an assignment to an undeclared name (through the assembler).
+`= 5;`, an unterminated string literal, `let a[] = 1;`, `return` outside a
+function, `fn` inside a function, seventeen parameters, a function name that is
+too long — each with exit 2, a message on stderr and nothing on stdout; plus an
+assignment to an undeclared name and a duplicate function name, both of which
+the assembler catches.
 
 ## 6. What is not there
 
@@ -191,22 +281,23 @@ Stated plainly, because the gap list is the roadmap:
 
 | missing | consequence | what it needs |
 | --- | --- | --- |
-| functions, parameters, `return` | no recursion; programs are one flat block | a calling convention and stack frames — the subset has `call`/`ret`/`push`/`pop`, so this is front-end work |
 | bounds checking, dynamic arrays | `a[i]` past the end corrupts memory silently | a length per array and a comparison per access |
-| string variables (only literals exist) | you cannot build a string | a heap or a fixed buffer type |
-| booleans, `&&` `||` `!` | combine comparisons with `if` nesting | three more operators at a level between comparison and additive; short-circuit needs label pairs |
+| string variables (only literals exist) | you cannot build a string | a heap, or a fixed buffer type and a length |
+| arrays as parameters | a function reaches an array through a global | a calling convention for pointers; the subset has the instructions |
+| short-circuit `&&` `||` | both sides are always evaluated | harmless today (an expression cannot assign), but a jump over the right operand is the honest fix |
+| fixed 256-byte frames | a function with more than about sixty locals is refused | compute the frame size at the end of the function, or `sub esp` per block |
+| block scoping | a `let` inside a block lives until the end of the *function* | a symbol table with depth; today a repeated `let` shadows the earlier one |
 | `for`, `else if`, `break`, `continue` | sugar only; all expressible today | — |
 | 8/16-bit types, unsigned, floats | everything is a 32-bit int | independently large |
-| scoping | every variable is global and `let` twice is one variable | a symbol table with depth, or accept it and document it |
+| no register allocation | every value goes through `eax`/`ecx` and the machine stack | a codegen rewrite, and the biggest single win (see `BENCHMARKS.md`) |
 | `imul reg,reg` | multiplication costs a loop | a second arity for `imul` in `mntab` |
 
-None of these is blocked by the assembler except the last two rows' second
-column; the subset now has every instruction a conventional code generator
-reaches for.
+None of these is blocked by the assembler; the subset now has every instruction
+a conventional code generator reaches for, frames included.
 
 ## 7. What the suite proves
 
-`sh tests/phase6.sh` — **98 checks**, all passing:
+`sh tests/phase6.sh` — **129 checks**, all passing:
 
 | claim | how |
 | --- | --- |
@@ -215,14 +306,18 @@ reaches for.
 | arithmetic is right | precedence, associativity, unary minus, `/` and `%` on negative operands, and `-2147483648` |
 | comparisons are values | all six operators, printed |
 | control flow is right | `while` (taken and skipped), `if`/`else`, `if` without `else`, two-level nesting, 0 as false, non-zero as true |
+| functions are right | a call and its return value, two arguments in the right order, arguments evaluated into the callee's parameters, three and sixteen parameters, twelve locals in one frame, a call nested in a call, a function with no `return` yielding 0, `return` from inside a loop, a call before the definition, two functions calling each other |
+| recursion is right | `fib(10)`/`fib(15)`, `fact(6)`, and 200 nested frames — each recursive call getting its own copy of the parameters |
+| logical operators are right | `&&`, `||`, `!`, and a combination of a comparison with a comparison |
+| a function can see a global | reads and writes a top-level variable, and a parameter of the same name shadows it without touching it |
 | strings are right | escapes, an escaped quote, the empty literal, `#`/`;` inside a literal, two literals in one program, a literal followed by a number |
 | arrays are right | zeroed start, independent elements, expressions as indices, a loop over an array, `a[i] = a[i] + 1`, and an indexed load inside an assignment to a different variable |
-| the examples are right | 5050 / 338350, the first twelve Fibonacci numbers, the primes below 50, 111 steps of Collatz, a hello programme, and a filled array printed backwards with its sum (285) |
+| the examples are right | 5050 / 338350, the first twelve Fibonacci numbers, the primes below 50, 111 steps of Collatz, a hello programme, a filled array printed backwards with its sum (285), recursive and iterative Fibonacci agreeing, and a bubble sort through helper functions (1 3 4 7 11 19 23 42 56 88) |
 | exit status | `exit 7` leaves status 7, an expression works, falling off the end is 0 |
-| bad source is refused | ten fixtures: exit 2, a message on stderr, nothing on stdout — and two of them check the message text |
+| bad source is refused | twelve fixtures: exit 2, a message on stderr, nothing on stdout — two of them check the message text, and two more check that the *assembler* refuses what the front end does not |
 | determinism | the same source gives byte-identical assembly and a byte-identical executable |
 
-The six programs in `examples/lang/` are the acceptance fixtures, and their
+The eight programs in `examples/lang/` are the acceptance fixtures, and their
 expected output is the arithmetic kind you can check by hand (or with a
 calculator), which is the point: the numbers are known before the compiler runs.
 

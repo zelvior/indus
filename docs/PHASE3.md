@@ -1,3 +1,5 @@
+<img src="../assets/indus-logo-black.svg" alt="Indus" width="88" align="right">
+
 # Phase 3 — the compiler, written in Indus
 
 **Status: done. The fixpoint holds.** `stage2/compiler.indus` — the whole toolchain
@@ -73,7 +75,7 @@ The passes mirror stage 1 exactly, which is what makes byte-identity achievable:
 | the bootstrap has converged | `stage1(src) == stage2(src)`, and `stage2(stage2(src)) == stage2(src)`, so every later stage is the same binary |
 | the emitted programs are real | stage 3's `hello.exe` is bit-identical to stage 1's and prints `hello from indus on pe32` when run |
 | the container is unchanged | every image either stage emits passes the same 15 loader rules Phase 0 applies to `seed.exe` |
-| no host language, no emulator | tree scan for `.py/.rs/.c/.cpp/.go/.js`; no `wine`, no `qemu`; `as`/`ld` appear only in stage 1's own build |
+| no host language, no emulator | tree scan for `.py/.rs/.c/.cpp/.go/.js` (outside `bench/`, the benchmark comparison set); no `wine`, no `qemu`; `as`/`ld` appear only in stage 1's own build |
 
 `sh tests/phase3.sh` runs all of it: 163 checks over 6 examples, 80 instruction
 forms, 14 diagnostic classes, the fixpoint, and an end-to-end self-hosted build.

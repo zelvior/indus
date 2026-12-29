@@ -56,8 +56,8 @@ section "1. the Indus-0 compiler is an ordinary Indus program"
 asm stage3/lang.indus "$TMP/lang.exe" 2> "$TMP/lang.err"
 eq "the shipped compiler assembles stage3/lang.indus (exit 0)" "$?" "0"
 eq "no diagnostics on stderr" "$(wc -c < "$TMP/lang.err" | tr -d ' ')" "0"
-eq "the compiler image is a PE32 of 37888 bytes" \
-   "$(stat -c %s "$TMP/lang.exe")" "37888"
+eq "the compiler image is a PE32 of 31744 bytes" \
+   "$(stat -c %s "$TMP/lang.exe")" "31744"
 eq "with the PE signature where the loader expects it" \
    "$(od -An -tx1 -j 64 -N 2 "$TMP/lang.exe" | tr -d ' \n')" "5045"
 "$LD" "$TMP/lang.exe" < /dev/null > "$TMP/empty.out" 2>/dev/null
@@ -201,7 +201,40 @@ lang_run "$TMP/a.lang"; out_is "a[i] = a[i] + 1, and two arrays stay separate" "
 printf 'let a[2];\nlet total = 0;\ntotal = total + a[1];\nprint total;\n' > "$TMP/a.lang"
 lang_run "$TMP/a.lang"; out_is "an indexed load does not clobber the assignment target" "0"
 
-section "8. the example programs"
+section "8. functions and stack frames"
+
+printf 'fn add(a, b) { return a + b; }\nprint add(2, 3);\nprint add(10, 20);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "two parameters, two results" "5|30"
+printf 'fn sub(a, b) { return a - b; }\nprint sub(10, 3);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "arguments keep their order" "7"
+printf 'fn f(x) { return x * x; }\nlet v = 7;\nprint f(v);\nprint f(f(2));\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "a call nests inside a call" "49|16"
+printf 'fn sumto(n) {\n  let s = 0;\n  let i = 1;\n  while i <= n { s = s + i; i = i + 1; }\n  return s;\n}\nprint sumto(10);\nprint sumto(100);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "locals live in the frame" "55|5050"
+printf 'fn fib(n) {\n  if n < 2 { return n; }\n  return fib(n - 1) + fib(n - 2);\n}\nprint fib(10);\nprint fib(15);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "recursion: fib(10) = 55, fib(15) = 610" "55|610"
+printf 'fn fact(n) { if n < 2 { return 1; } return n * fact(n - 1); }\nprint fact(6);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "recursion with a multiply: 6! = 720" "720"
+printf 'fn noop(x) { }\nprint noop(5);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "a function without return yields 0" "0"
+printf 'fn first_over(limit) {\n  let i = 0;\n  while i < 100 {\n    if i * i > limit { return i; }\n    i = i + 1;\n  }\n  return -1;\n}\nprint first_over(50);\nprint first_over(100000);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "return from inside a loop, and a later fallback" "8|-1"
+printf 'print later(4);\nfn later(x) { return x + 1; }\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "a call before the definition works" "5"
+printf 'fn a(x) { return b(x) + 1; }\nfn b(x) { return x * 2; }\nprint a(5);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "mutual reference between two functions" "11"
+printf 'fn keep(a, b, c) { return a + b * c; }\nprint keep(1, 2, 3);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "three parameters" "7"
+printf 'fn addk(x) { g = g + x; return g; }\nlet g = 10;\nprint addk(5);\nprint addk(5);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "a function can read and write a global" "15|20"
+printf 'fn deep(n) { if n == 0 { return 0; } return 1 + deep(n - 1); }\nprint deep(200);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "200 frames deep" "200"
+printf 'fn wide(x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16) { return x1 + x16; }\nprint wide(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 41);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "sixteen parameters" "42"
+printf 'fn locals12(a) {\n  let b = 1; let c = 2; let d = 3; let e = 4; let f = 5; let g = 6;\n  let h = 7; let i = 8; let j = 9; let k = 10; let l = 11; let m = 12;\n  return a + b + c + d + e + f + g + h + i + j + k + l + m;\n}\nprint locals12(0);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "twelve locals plus a parameter" "78"
+
+section "9. the example programs"
 
 lang_run examples/lang/sum.lang
 out_is "sum.lang: 5050, 338350, 50, 50" "5050|338350|50|50"
@@ -218,11 +251,16 @@ lang_run examples/lang/hello.lang
 eq "hello.lang: exits 0" "$?" "0"
 out_is "hello.lang: three lines of text" \
       "hello from indus-0|compiled by a compiler written in indus,|assembled by a compiler written in indus."
+lang_run examples/lang/fibrec.lang
+out_is "fibrec.lang: recursive and iterative agree" \
+      "0| 1| 1| 2| 3| 5| 8| 13| 21| 34| 55| 89| 144| 233| 377| |0| 1| 1| 2| 3| 5| 8| 13| 21| 34| 55| 89| 144| 233| 377| "
+lang_run examples/lang/sort.lang
+out_is "sort.lang: bubble sort via functions" "1| 3| 4| 7| 11| 19| 23| 42| 56| 88| "
 lang_run examples/lang/squares.lang
 out_is "squares.lang: the array backwards, then its sum" \
       "squares 9..0:|  81||  64||  49||  36||  25||  16||  9||  4||  1||  0||sum: 285|"
 
-section "9. exit status and arguments"
+section "10. exit status and arguments"
 
 printf 'exit 7;\n' > "$TMP/a.lang"
 lang_run "$TMP/a.lang"
@@ -234,7 +272,7 @@ printf 'print 1;\n' > "$TMP/a.lang"
 lang_run "$TMP/a.lang"
 eq "falling off the end exits 0" "$?" "0"
 
-section "10. malformed programs are rejected"
+section "11. malformed programs are rejected"
 
 bad() {  # <label> <source>
     printf '%s\n' "$2" > "$TMP/bad.lang"
@@ -262,6 +300,10 @@ eq "a missing value says so" "$(tr -d '\r' < "$TMP/msg")" "lang: expected a valu
 
 bad "unterminated string literal" 'print "abc;'
 bad "array declaration without a size" 'let a[] = 1;'
+bad "return outside a function" 'return 1;'
+bad "function inside a function" 'fn a() { fn b() { return 1; } return 0; }'
+bad "seventeen parameters" 'fn a(x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17) { return x17; }'
+bad "a function name longer than twelve characters" 'fn averylongfunction(x) { return x; }'
 
 printf 'let x = 1;\ny = 2;\n' > "$TMP/bad.lang"
 "$LD" "$TMP/lang.exe" < "$TMP/bad.lang" > "$TMP/bad.asm" 2>/dev/null
@@ -270,7 +312,14 @@ eq "an undeclared name is caught by the assembler, not the front end" "$?" "2"
 grep -q 'E_UNDEFINED_LABEL' "$TMP/bad.err" && \
     ok "and it names the missing label" || no "and it names the missing label"
 
-section "11. determinism"
+printf 'fn a() { return 1; }\nfn a() { return 2; }\nprint a();\n' > "$TMP/bad.lang"
+"$LD" "$TMP/lang.exe" < "$TMP/bad.lang" > "$TMP/dup.asm" 2>/dev/null
+asm "$TMP/dup.asm" "$TMP/dup.exe" 2> "$TMP/dup.err"
+eq "a duplicate function name is caught by the assembler" "$?" "2"
+grep -q 'E_DUP_LABEL' "$TMP/dup.err" && ok "and it is a duplicate label" \
+    || no "and it is a duplicate label"
+
+section "12. determinism"
 
 "$LD" "$TMP/lang.exe" < examples/lang/primes.lang > "$TMP/d1.asm" 2>/dev/null
 "$LD" "$TMP/lang.exe" < examples/lang/primes.lang > "$TMP/d2.asm" 2>/dev/null

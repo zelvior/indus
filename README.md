@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/indus-logo-white.svg">
+    <img src="assets/indus-logo-black.svg" alt="Indus" width="180">
+  </picture>
+</p>
+
 # Indus
 
 A general-purpose programming language for AI agents, built to compile straight to
@@ -12,13 +19,19 @@ reproduces stage 1's output — and its diagnostics — byte for byte. Compiling
 source with itself yields the *same 12 800-byte image*, so stage 3, stage 4 and
 every later stage are the same binary. Above it sits **Indus-0**
 (`stage3/lang.indus`), a compiler for a small but real language — integers,
-variables, arrays, string literals, expressions with precedence, `if`/`else`,
-`while`, signed division, `print` — written in the same subset and built by the same binary, so
+variables, arrays, string literals, expressions with precedence, `&&`/`||`/`!`,
+`if`/`else`, `while`, signed division, **functions with parameters, locals,
+`return` and recursion**, and `print` — written in the same subset and built by
+the same binary, so
 `examples/lang/primes.lang` is source code in a programming language, compiled by
 self-hosted Indus, running natively (`docs/PHASE6.md`).
-What does *not* exist yet: types and functions in the language, and the bottom
-rung of the build is still binutils. Since Phase 4 the subset itself has
-grown where it was thinnest: **37 mnemonics now**, up from 25 — signed branches
+What does *not* exist yet: types, and the bottom rung of the build is still
+binutils. The language runs **3–4× slower than `gcc -O2` and level with
+`gcc -O0`** on three integer benchmarks, which are measured in `BENCHMARKS.md`
+rather than asserted here (three programs, five implementations, one
+machine — and the numbers say exactly what the compiler does not do yet).
+
+Since Phase 4 the subset itself has grown where it was thinnest: **37 mnemonics now**, up from 25 — signed branches
 (`jl`/`jge`/`jle`/`jg`), bitwise `and`/`or`/`not`/`neg`, immediate shifts, and an
 immediate form for `xor`. Both stages and the verifier encode all of it, the
 fixpoint still holds, and `examples/bits.indus` exercises every addition. Memory
@@ -52,6 +65,12 @@ $ tests/pe_loader sum.exe
 338350
 50
 50
+
+$ tests/pe_loader lang.exe < examples/lang/fibrec.lang > fibrec.indus
+$ tests/pe_loader bootstrap/indus.exe < fibrec.indus > fibrec.exe
+$ tests/pe_loader fibrec.exe        # fib(0..14) recursively, then iteratively
+0 1 1 2 3 5 8 13 21 34 55 89 144 233 377
+0 1 1 2 3 5 8 13 21 34 55 89 144 233 377
 
 $ tests/pe_loader bootstrap/indus.exe < stage2/compiler.indus | cmp - bootstrap/indus.exe
 $ echo $?
@@ -141,7 +160,12 @@ bootstrap/indus.exe      the compiler as one 12 800-byte i386 PE32 binary (the t
 stage2/compiler.indus   the whole compiler, written in Indus (Phase 3)
 stage2/frontend.indus   the Phase 2 front end, written in Indus
 stage3/lang.indus       the Indus-0 compiler, written in Indus (Phase 6)
-examples/lang/*.lang    Indus-0 programs: hello, sum, fib, primes, collatz, squares
+examples/lang/*.lang    Indus-0 programs: hello, sum, fib, primes, collatz, squares,
+                        fibrec (recursion), sort (bubble sort through functions)
+assets/indus-logo*.svg  the logo: transparent, one path, light and dark variants
+assets/*.png            the same mark rasterised: 512, 128 and 64 px
+BENCHMARKS.md           Indus-0 against C, Python and Node, and why the gap is 3-4x
+bench/                  the benchmark programs (indus/, c/, python/, js/) and run.sh
 examples/hello.indus     prints a line, exits 0
 examples/sum.indus       loops 1..10, exits 55
 examples/upper.indus     uppercases stdin through ReadFile
@@ -155,13 +179,14 @@ docs/ISA.md              the instruction set: 37 mnemonics, the encoder contract
 docs/PHASE3.md          the Indus compiler, the fixpoint, and what it exposed
 docs/PHASE4.md          the deployed toolchain: one binary, self-regenerating, and its floor
 docs/PHASE6.md          Indus-0: the language, how it compiles, and what is missing
+docs/BRAND.md           the logo: files, usage rules, and how the SVG was traced
 docs/BOOTSTRAP.md        Phase 0 → 1 → 2 → 3 self-hosting plan
 docs/XP-CHECKLIST.md     how to confirm on a real XP SP3 machine
 tests/phase0.sh          110-check seed/container suite
 tests/phase1.sh          225-check compiler suite
 tests/phase3.sh          163-check self-hosting suite (byte identity + fixpoint)
 tests/phase4.sh          66-check deployment suite (shipped binary, no-binutils path)
-tests/phase6.sh          98-check language suite (Indus-0 programs, run end to end)
+tests/phase6.sh          129-check language suite (Indus-0 programs, run end to end)
 tests/pe_rules.sh        shared Windows-loader conformance predicates
 tests/pe_loader.s        PE loader harness source (i386 asm, test bench only)
 tests/pe_loader          harness binary (ELF32 i386, static, no libc)
@@ -181,7 +206,8 @@ sh tests/phase1.sh        # 225 checks: compiler, emitted binaries, error report
 sh tests/phase2.sh        # 103 checks: the Phase 2 front end, written in Indus
 sh tests/phase3.sh        # 163 checks: the compiler in Indus, byte identity, fixpoint
 sh tests/phase4.sh        # 66 checks: the shipped PE32 compiler, self-regeneration
-sh tests/phase6.sh        # 98 checks: Indus-0, compiled and run end to end
+sh tests/phase6.sh        # 129 checks: Indus-0, compiled and run end to end
+sh bench/run.sh           # the benchmarks in BENCHMARKS.md, from scratch
 sha256sum -c SHA256SUMS
 ```
 
@@ -222,12 +248,16 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   indexed load would have meant rewriting it twice.
 * **Phase 6 (started)** — the Indus language on the backend Phases 1–3 proved.
   **Indus-0 is done**: a compiler for integers, variables, expressions with
-  precedence, comparisons as values, `if`/`else`, `while`, signed `/` and `%`,
-  arrays, string literals, `print` and `exit`, written in the subset
-  (`stage3/lang.indus`) and verified by running six example programs end to end
-  (`docs/PHASE6.md`). Next in the language: functions and stack frames, then
-  `&&`/`||` and bounds checking — `docs/PHASE6.md` §6 lists each gap and what it
-  needs. Then peephole work on the encoder.
+  precedence, comparisons as values, `&&`/`||`/`!`, `if`/`else`, `while`, signed
+  `/` and `%`, arrays, string literals, **functions with parameters, locals,
+  `return` and recursion**, `print` and `exit`, written in the subset
+  (`stage3/lang.indus`) and verified by running eight example programs end to end
+  (`docs/PHASE6.md`). Next in the language: bounds checking and string variables
+  (`docs/PHASE6.md` §6 lists each gap and what it needs), then the backend work
+  that `BENCHMARKS.md` prices: a two-operand `imul` and a peephole pass, which
+  are the two cheapest wins between here and `gcc -O0`-beating code.
 
-No performance comparison to any existing language will be made until a native
-backend exists and is measured on the target hardware.
+`BENCHMARKS.md` compares Indus-0 against C (`-O0` and `-O2`), Python and Node on
+three integer programs, on the machine described there, with the method and the
+caveats stated in the same place. It is the only performance claim in this
+repository, and it is a measurement, not an estimate.

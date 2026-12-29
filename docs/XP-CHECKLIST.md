@@ -1,3 +1,5 @@
+<img src="../assets/indus-logo-black.svg" alt="Indus" width="88" align="right">
+
 # Closing the last gap: running `seed.exe` on real Windows XP
 
 Phase 0 was verified on a Linux x86 host with a hand-written PE loader — native

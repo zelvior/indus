@@ -1,3 +1,5 @@
+<img src="../assets/indus-logo-black.svg" alt="Indus" width="88" align="right">
+
 # Bootstrapping Indus — from 1 536 bytes to a self-hosted compiler
 
 The chain has one rule: **no host language, ever.** Not for the compiler, not for

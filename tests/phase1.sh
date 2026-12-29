@@ -439,8 +439,8 @@ section "9. purity and integrity"
 eq "compiler completes inside a 512 KiB address space" "$?" "0"
 eq "and the capped run still emits a valid 2048-byte image" \
    "$(stat -c %s "$TMP/mem.exe")" "2048"
-HOSTSRC=$(find . -path ./.git -prune -o -type f \( -name '*.py' -o -name '*.rs' -o -name '*.c' -o -name '*.cpp' -o -name '*.go' -o -name '*.js' \) -print 2>/dev/null | wc -l)
-eq "no Python/Rust/C/Go/JS sources in the tree" "$(printf '%s' "$HOSTSRC" | tr -d ' ')" "0"
+HOSTSRC=$(find . -path ./.git -prune -o -path ./bench -prune -o -type f \( -name '*.py' -o -name '*.rs' -o -name '*.c' -o -name '*.cpp' -o -name '*.go' -o -name '*.js' \) -print 2>/dev/null | wc -l)
+eq "no Python/Rust/C/Go/JS sources in the toolchain (bench/ excluded)" "$(printf '%s' "$HOSTSRC" | tr -d ' ')" "0"
 if sha256sum -c SHA256SUMS > /dev/null 2>&1; then
     ok "seed artifacts still match SHA256SUMS"
 else

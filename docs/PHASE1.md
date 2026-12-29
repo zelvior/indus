@@ -1,3 +1,5 @@
+<img src="../assets/indus-logo-black.svg" alt="Indus" width="88" align="right">
+
 # Phase 1 — stage-1 assembler
 
 Phase 1 delivers the first real Indus tool: a program that reads Indus source and
@@ -288,7 +290,7 @@ would assemble happily and crash on the target.
 | output is reproducible | same source twice → byte-identical; `TimeDateStamp` 0 |
 | failures are machine-readable and precise | 14 error classes, each asserted for code, line and envelope fields |
 | the compiler fits the XP budget | runs with a 512 KiB address-space cap, asserted by the suite |
-| no host language is involved | tree scan for `.py/.rs/.c/.cpp/.go/.js` returns nothing |
+| no host language is involved | tree scan for `.py/.rs/.c/.cpp/.go/.js` returns nothing outside `bench/`, which holds the other languages `BENCHMARKS.md` compares against and is never built by the toolchain |
 
 ## 6. What Phase 1 does not do — plainly
 

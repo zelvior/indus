@@ -1,3 +1,5 @@
+<img src="../assets/indus-logo-black.svg" alt="Indus" width="88" align="right">
+
 # Phase 2 — the front end, written in Indus
 
 Phase 1 turned text into PE32 executables, but the compiler itself was still
@@ -132,7 +134,7 @@ sh tests/phase2.sh                                             # 103 checks
 | the front end runs on target-class PE32 | every check above is an execution under `tests/pe_loader` |
 | verification agrees with the assembler | the examples are accepted by both, and the error fixtures are rejected by both with matching codes |
 | the verifier is not fragile at scale | it verifies its own 923-line source, and 250 numbered labels in one unit |
-| no host language crept in | `tests/phase1.sh`'s tree scan and `tests/phase2.sh`'s `stage2/` scan both return nothing |
+| no host language crept in | `tests/phase1.sh`'s tree scan (which skips `bench/`, the benchmark comparison set) and `tests/phase2.sh`'s `stage2/` scan both return nothing |
 
 ## 7. Notes carried forward
 

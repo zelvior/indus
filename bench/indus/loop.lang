@@ -1,0 +1,11 @@
+# bench/indus/loop.lang -- three million iterations of add, compare, branch.
+let i = 1;
+let s = 0;
+while i <= 20000000 {
+  s = s + i;
+  if s > 1000000000 {
+    s = s - 1000000000;
+  }
+  i = i + 1;
+}
+print s;

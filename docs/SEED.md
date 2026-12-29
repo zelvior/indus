@@ -1,3 +1,5 @@
+<img src="../assets/indus-logo-black.svg" alt="Indus" width="88" align="right">
+
 # Phase 0 — the Indus seed
 
 Phase 0 answers one question: **can this project produce a genuine i386 PE32
