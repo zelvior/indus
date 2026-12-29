@@ -56,8 +56,8 @@ section "1. the Indus-0 compiler is an ordinary Indus program"
 asm stage3/lang.indus "$TMP/lang.exe" 2> "$TMP/lang.err"
 eq "the shipped compiler assembles stage3/lang.indus (exit 0)" "$?" "0"
 eq "no diagnostics on stderr" "$(wc -c < "$TMP/lang.err" | tr -d ' ')" "0"
-eq "the compiler image is a PE32 of 32256 bytes" \
-   "$(stat -c %s "$TMP/lang.exe")" "32256"
+eq "the compiler image is a PE32 of 37888 bytes" \
+   "$(stat -c %s "$TMP/lang.exe")" "37888"
 eq "with the PE signature where the loader expects it" \
    "$(od -An -tx1 -j 64 -N 2 "$TMP/lang.exe" | tr -d ' \n')" "5045"
 "$LD" "$TMP/lang.exe" < /dev/null > "$TMP/empty.out" 2>/dev/null
@@ -166,7 +166,42 @@ lang_run "$TMP/a.lang"; out_is "0 is false" "2"
 printf 'if 7 { print 1; } else { print 2; }\n' > "$TMP/a.lang"
 lang_run "$TMP/a.lang"; out_is "any other value is true" "1"
 
-section "6. the example programs"
+section "6. strings"
+
+printf 'print "hi";\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "a literal prints as it is written (no newline added)" "hi"
+printf 'print "a\\r\\nb";\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "\\r and \\n are decoded by the assembler" "a|b"
+printf 'print "x\\ty";\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"
+eq "\\t is a tab" "$(od -An -c "$TMP/out" | tr -d ' \n')" 'x\ty' 
+printf 'print "q\\"q";\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "an escaped quote does not end the literal" 'q"q'
+printf 'print "";\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; eq "the empty literal prints nothing" "$(wc -c < "$TMP/out" | tr -d ' ')" "0"
+printf 'print "a#b;c";\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "# and ; inside a literal are text" "a#b;c"
+printf 'print "one";\nprint "two";\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "two literals are two data entries" "onetwo"
+printf 'let n = 7;\nprint "n=";\nprint n;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "a literal and a number can follow each other" "n=7"
+
+section "7. arrays"
+
+printf 'let a[3];\nprint a[0];\nprint a[2];\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "an array starts zeroed" "0|0"
+printf 'let a[3];\na[0] = 10;\na[1] = 20;\na[2] = 30;\nprint a[0]; print a[1]; print a[2];\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "elements keep their own values" "10|20|30"
+printf 'let a[4];\nlet i = 3;\nwhile i >= 0 { a[i] = i + 1; i = i - 1; }\nprint a[0]; print a[3];\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "any expression can be the index" "1|4"
+printf 'let a[5];\nlet i = 0;\nwhile i < 5 { a[i] = i; i = i + 1; }\nlet s = 0;\ni = 0;\nwhile i < 5 { s = s + a[i]; i = i + 1; }\nprint s;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "a loop over an array sums to 10" "10"
+printf 'let a[2];\na[0] = 5;\na[0] = a[0] + 1;\nprint a[0];\nlet b[2];\nb[0] = 9;\nprint b[0];\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "a[i] = a[i] + 1, and two arrays stay separate" "6|9"
+printf 'let a[2];\nlet total = 0;\ntotal = total + a[1];\nprint total;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "an indexed load does not clobber the assignment target" "0"
+
+section "8. the example programs"
 
 lang_run examples/lang/sum.lang
 out_is "sum.lang: 5050, 338350, 50, 50" "5050|338350|50|50"
@@ -179,8 +214,15 @@ out_is "primes.lang: the primes below 50" \
 lang_run examples/lang/collatz.lang
 eq "collatz.lang: exits 0" "$?" "0"
 out_is "collatz.lang: 27 needs 111 steps" "111"
+lang_run examples/lang/hello.lang
+eq "hello.lang: exits 0" "$?" "0"
+out_is "hello.lang: three lines of text" \
+      "hello from indus-0|compiled by a compiler written in indus,|assembled by a compiler written in indus."
+lang_run examples/lang/squares.lang
+out_is "squares.lang: the array backwards, then its sum" \
+      "squares 9..0:|  81||  64||  49||  36||  25||  16||  9||  4||  1||  0||sum: 285|"
 
-section "7. exit status and arguments"
+section "9. exit status and arguments"
 
 printf 'exit 7;\n' > "$TMP/a.lang"
 lang_run "$TMP/a.lang"
@@ -192,7 +234,7 @@ printf 'print 1;\n' > "$TMP/a.lang"
 lang_run "$TMP/a.lang"
 eq "falling off the end exits 0" "$?" "0"
 
-section "8. malformed programs are rejected"
+section "10. malformed programs are rejected"
 
 bad() {  # <label> <source>
     printf '%s\n' "$2" > "$TMP/bad.lang"
@@ -211,6 +253,15 @@ bad "unbalanced paren" 'print (1 + 2;'
 bad "let without a name" 'let = 5;'
 bad "unknown statement" 'frobnicate 3;'
 bad "assignment to nothing" '= 5;'
+printf 'print 5\n' > "$TMP/a.lang"
+"$LD" "$TMP/lang.exe" < "$TMP/a.lang" > /dev/null 2> "$TMP/msg"
+eq "a missing semicolon says so" "$(tr -d '\r' < "$TMP/msg")" "lang: syntax error"
+printf 'print ;\n' > "$TMP/a.lang"
+"$LD" "$TMP/lang.exe" < "$TMP/a.lang" > /dev/null 2> "$TMP/msg"
+eq "a missing value says so" "$(tr -d '\r' < "$TMP/msg")" "lang: expected a value"
+
+bad "unterminated string literal" 'print "abc;'
+bad "array declaration without a size" 'let a[] = 1;'
 
 printf 'let x = 1;\ny = 2;\n' > "$TMP/bad.lang"
 "$LD" "$TMP/lang.exe" < "$TMP/bad.lang" > "$TMP/bad.asm" 2>/dev/null
@@ -219,7 +270,7 @@ eq "an undeclared name is caught by the assembler, not the front end" "$?" "2"
 grep -q 'E_UNDEFINED_LABEL' "$TMP/bad.err" && \
     ok "and it names the missing label" || no "and it names the missing label"
 
-section "9. determinism"
+section "11. determinism"
 
 "$LD" "$TMP/lang.exe" < examples/lang/primes.lang > "$TMP/d1.asm" 2>/dev/null
 "$LD" "$TMP/lang.exe" < examples/lang/primes.lang > "$TMP/d2.asm" 2>/dev/null

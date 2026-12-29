@@ -12,12 +12,12 @@ reproduces stage 1's output — and its diagnostics — byte for byte. Compiling
 source with itself yields the *same 12 800-byte image*, so stage 3, stage 4 and
 every later stage are the same binary. Above it sits **Indus-0**
 (`stage3/lang.indus`), a compiler for a small but real language — integers,
-variables, expressions with precedence, `if`/`else`, `while`, signed division,
-`print` — written in the same subset and built by the same binary, so
+variables, arrays, string literals, expressions with precedence, `if`/`else`,
+`while`, signed division, `print` — written in the same subset and built by the same binary, so
 `examples/lang/primes.lang` is source code in a programming language, compiled by
 self-hosted Indus, running natively (`docs/PHASE6.md`).
-What does *not* exist yet: types, functions, arrays and strings in the language,
-and the bottom rung of the build is still binutils. Since Phase 4 the subset itself has
+What does *not* exist yet: types and functions in the language, and the bottom
+rung of the build is still binutils. Since Phase 4 the subset itself has
 grown where it was thinnest: **37 mnemonics now**, up from 25 — signed branches
 (`jl`/`jge`/`jle`/`jg`), bitwise `and`/`or`/`not`/`neg`, immediate shifts, and an
 immediate form for `xor`. Both stages and the verifier encode all of it, the
@@ -141,7 +141,7 @@ bootstrap/indus.exe      the compiler as one 12 800-byte i386 PE32 binary (the t
 stage2/compiler.indus   the whole compiler, written in Indus (Phase 3)
 stage2/frontend.indus   the Phase 2 front end, written in Indus
 stage3/lang.indus       the Indus-0 compiler, written in Indus (Phase 6)
-examples/lang/*.lang    Indus-0 programs: sum, fib, primes, collatz
+examples/lang/*.lang    Indus-0 programs: hello, sum, fib, primes, collatz, squares
 examples/hello.indus     prints a line, exits 0
 examples/sum.indus       loops 1..10, exits 55
 examples/upper.indus     uppercases stdin through ReadFile
@@ -161,7 +161,7 @@ tests/phase0.sh          110-check seed/container suite
 tests/phase1.sh          225-check compiler suite
 tests/phase3.sh          163-check self-hosting suite (byte identity + fixpoint)
 tests/phase4.sh          66-check deployment suite (shipped binary, no-binutils path)
-tests/phase6.sh          73-check language suite (Indus-0 programs, run end to end)
+tests/phase6.sh          98-check language suite (Indus-0 programs, run end to end)
 tests/pe_rules.sh        shared Windows-loader conformance predicates
 tests/pe_loader.s        PE loader harness source (i386 asm, test bench only)
 tests/pe_loader          harness binary (ELF32 i386, static, no libc)
@@ -181,7 +181,7 @@ sh tests/phase1.sh        # 225 checks: compiler, emitted binaries, error report
 sh tests/phase2.sh        # 103 checks: the Phase 2 front end, written in Indus
 sh tests/phase3.sh        # 163 checks: the compiler in Indus, byte identity, fixpoint
 sh tests/phase4.sh        # 66 checks: the shipped PE32 compiler, self-regeneration
-sh tests/phase6.sh        # 73 checks: Indus-0, compiled and run end to end
+sh tests/phase6.sh        # 98 checks: Indus-0, compiled and run end to end
 sha256sum -c SHA256SUMS
 ```
 
@@ -223,11 +223,11 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
 * **Phase 6 (started)** — the Indus language on the backend Phases 1–3 proved.
   **Indus-0 is done**: a compiler for integers, variables, expressions with
   precedence, comparisons as values, `if`/`else`, `while`, signed `/` and `%`,
-  `print` and `exit`, written in the subset (`stage3/lang.indus`, 1113 lines) and
-  verified by running four example programs end to end (`docs/PHASE6.md`). Next in
-  the language: functions and stack frames, arrays, strings, and `&&`/`||` —
-  `docs/PHASE6.md` §6 lists each gap and what it needs. Then peephole work on the
-  encoder.
+  arrays, string literals, `print` and `exit`, written in the subset
+  (`stage3/lang.indus`) and verified by running six example programs end to end
+  (`docs/PHASE6.md`). Next in the language: functions and stack frames, then
+  `&&`/`||` and bounds checking — `docs/PHASE6.md` §6 lists each gap and what it
+  needs. Then peephole work on the encoder.
 
 No performance comparison to any existing language will be made until a native
 backend exists and is measured on the target hardware.

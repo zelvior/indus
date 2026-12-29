@@ -50,6 +50,10 @@ Statements:
 | form | meaning |
 | --- | --- |
 | `let <name> = <expr>;` | declare a variable (32-bit signed integer) and initialise it |
+| `let <name>[<n>];` | declare an array of `n` integers, zeroed |
+| `<name>[<expr>]` | read an element |
+| `<name>[<expr>] = <expr>;` | write an element |
+| `print "<text>";` | write a string literal, escapes decoded, no newline added |
 | `<name> = <expr>;` | assign to a variable that was declared |
 | `print <expr>;` | write the value in decimal, then CRLF |
 | `exit <expr>;` | terminate with that status |
@@ -72,6 +76,12 @@ A comparison is a *value*, not just a condition, so `print 1 < 2;` prints `1`
 and `x = a < b;` is legal. `/` truncates toward zero and `%` takes the sign of
 the dividend, both because they are `idiv` (the arithmetic a C programmer
 expects, not a Python programmer's floor division).
+
+`print "text";` writes the literal exactly: it does *not* append a newline, so a
+line needs `\r\n` in the literal. The escapes are the assembler's (`\r`, `\n`,
+`\t`, `\0`, `\\`, `\"`), because the literal is copied verbatim into a `bytes`
+directive and the assembler decodes it — the compiler never counts a string's
+length, the runtime finds the terminating NUL.
 
 `#` starts a comment; it runs to the end of the line. A statement ends at `;`.
 Names are `[A-Za-z_][A-Za-z0-9_]*` and are limited to 14 characters (the
@@ -113,6 +123,22 @@ L<true>:
 L<done>:
 ```
 
+An array is a block of zeroed data and `a[i]` is one instruction, because the
+subset has a scaled index:
+
+```
+  {index} -> eax
+  lea esi, [ebx+v_a]
+  mov eax, [esi+eax*4]        # a[i] as a value
+  mov [esi+eax*4], ecx        # a[i] = value, with the index pushed meanwhile
+```
+
+A string literal is deferred: the code for `print "text"` is emitted where the
+statement is, but its `bytes` line belongs in the data section, so the compiler
+collects those lines in a buffer and splices them in after the variables, in
+front of `end`. The runtime finds the length by scanning for the NUL, which is
+why no length has to be computed at compile time.
+
 That is the whole of the code generator. Its correctness rests on two rules that
 the compiler follows everywhere, both learned the hard way:
 
@@ -134,6 +160,7 @@ compiler itself is written in:
   `-` first, then emits digits by dividing (`div`, unsigned, on the absolute
   value: that way `-2147483648` prints correctly, which a signed `idiv` would
   not), writing pointers backwards from the end of a 12-byte buffer.
+* `p_str0` — writes the NUL-terminated string at `edi`, length by scanning.
 * `p_mul` — `eax * ecx`, signed, by shift-and-add, because the subset has only
   three-operand `imul`. It costs a loop per multiply; a two-operand `imul`
   encoding (`0F AF /r`) is the obvious next addition, and would need the
@@ -165,8 +192,8 @@ Stated plainly, because the gap list is the roadmap:
 | missing | consequence | what it needs |
 | --- | --- | --- |
 | functions, parameters, `return` | no recursion; programs are one flat block | a calling convention and stack frames — the subset has `call`/`ret`/`push`/`pop`, so this is front-end work |
-| arrays | no `a[i]` — no `[]` at all | parse `ident[...]`, and the SIB scale that Phase 7 added |
-| strings and a way to print them | you cannot print a word, only a number | a `bytes` literal in the language plus a length-prefixed object, or a `print "..."` statement as a special case |
+| bounds checking, dynamic arrays | `a[i]` past the end corrupts memory silently | a length per array and a comparison per access |
+| string variables (only literals exist) | you cannot build a string | a heap or a fixed buffer type |
 | booleans, `&&` `||` `!` | combine comparisons with `if` nesting | three more operators at a level between comparison and additive; short-circuit needs label pairs |
 | `for`, `else if`, `break`, `continue` | sugar only; all expressible today | — |
 | 8/16-bit types, unsigned, floats | everything is a 32-bit int | independently large |
@@ -179,21 +206,23 @@ reaches for.
 
 ## 7. What the suite proves
 
-`sh tests/phase6.sh` — **73 checks**, all passing:
+`sh tests/phase6.sh` — **98 checks**, all passing:
 
 | claim | how |
 | --- | --- |
 | the compiler is a normal Indus program | assembled by the shipped binary; the image is a PE32 with the signature where the loader wants it |
-| stage 1 and stage 2 agree | both builds of `lang.exe` are byte-identical, and both emit the same assembly for all four examples |
+| stage 1 and stage 2 agree | both builds of `lang.exe` are byte-identical, and both emit the same assembly for every example |
 | arithmetic is right | precedence, associativity, unary minus, `/` and `%` on negative operands, and `-2147483648` |
 | comparisons are values | all six operators, printed |
 | control flow is right | `while` (taken and skipped), `if`/`else`, `if` without `else`, two-level nesting, 0 as false, non-zero as true |
-| the examples are right | 5050 / 338350, the first twelve Fibonacci numbers, the primes below 50, and 111 steps of Collatz for 27 |
+| strings are right | escapes, an escaped quote, the empty literal, `#`/`;` inside a literal, two literals in one program, a literal followed by a number |
+| arrays are right | zeroed start, independent elements, expressions as indices, a loop over an array, `a[i] = a[i] + 1`, and an indexed load inside an assignment to a different variable |
+| the examples are right | 5050 / 338350, the first twelve Fibonacci numbers, the primes below 50, 111 steps of Collatz, a hello programme, and a filled array printed backwards with its sum (285) |
 | exit status | `exit 7` leaves status 7, an expression works, falling off the end is 0 |
-| bad source is refused | eight fixtures: exit 2, a message on stderr, nothing on stdout |
+| bad source is refused | ten fixtures: exit 2, a message on stderr, nothing on stdout — and two of them check the message text |
 | determinism | the same source gives byte-identical assembly and a byte-identical executable |
 
-The four programs in `examples/lang/` are the acceptance fixtures, and their
+The six programs in `examples/lang/` are the acceptance fixtures, and their
 expected output is the arithmetic kind you can check by hand (or with a
 calculator), which is the point: the numbers are known before the compiler runs.
 
