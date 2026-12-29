@@ -1,0 +1,923 @@
+unit frontend
+entry start
+text
+start:
+  sub esp, 131136
+  mov ebp, esp
+  push -10
+  call import0
+  mov [ebx+h_in], eax
+  push -11
+  call import0
+  mov [ebx+h_out], eax
+  mov eax, 1
+  mov [ebx+lineno], eax
+
+readloop:
+  push 0
+  lea ecx, [ebx+got]
+  push ecx
+  mov eax, 131072
+  mov edx, [ebx+total]
+  sub eax, edx
+  push eax
+  mov edi, ebp
+  add edi, edx
+  push edi
+  mov eax, [ebx+h_in]
+  push eax
+  call import3
+  mov eax, [ebx+got]
+  cmp eax, 0
+  je readdone
+  mov edx, [ebx+total]
+  add edx, eax
+  mov [ebx+total], edx
+  cmp edx, 131072
+  jb readloop
+
+readdone:
+  mov eax, [ebx+total]
+  cmp eax, 131072
+  jne 1f
+  # the buffer filled up: one more byte means the source is too long
+  push 0
+  lea ecx, [ebx+got]
+  push ecx
+  push 1
+  lea edi, [ebx+tmpb]
+  push edi
+  mov eax, [ebx+h_in]
+  push eax
+  call import3
+  mov eax, [ebx+got]
+  cmp eax, 0
+  jne err_srcfull
+1:
+  mov edx, [ebx+total]
+  mov edi, ebp
+  add edi, edx
+  xor eax, eax
+  mov [edi], al
+
+  mov esi, ebp
+  mov eax, 1
+  mov [ebx+lineno], eax
+  call verify
+
+  lea ecx, [ebx+msg_ok]
+  call wr_str
+  mov eax, [ebx+lines]
+  call wr_num
+  lea ecx, [ebx+msg_statements]
+  call wr_str
+  mov eax, [ebx+statements]
+  call wr_num
+  lea ecx, [ebx+msg_labels]
+  call wr_str
+  mov eax, [ebx+labcount]
+  call wr_num
+  lea ecx, [ebx+msg_end]
+  call wr_str
+  push 0
+  call import2
+
+# ============================== the verifier =============================
+verify:
+vloop:
+  call skip_ws
+  movzx eax, [esi]
+  cmp eax, 0
+  je vdone
+  cmp eax, 10
+  je vnewline
+  cmp eax, 35
+  je vcomment
+  call rd_word
+  cmp eax, 0
+  je err_stmt
+  movzx eax, [esi]
+  cmp eax, 58
+  je vlabel
+  call do_statement
+  jmp vafter
+
+vlabel:
+  inc esi
+  call add_label
+  call bump_statements
+  call skip_ws
+  movzx eax, [esi]
+  cmp eax, 0
+  je vdone
+  cmp eax, 10
+  je vnewline
+  cmp eax, 35
+  je vcomment
+  call rd_word
+  cmp eax, 0
+  je err_stmt
+  call do_statement
+
+vafter:
+  call skip_ws
+  movzx eax, [esi]
+  cmp eax, 35
+  jne 1f
+  call skip_to_nl
+  movzx eax, [esi]
+1: cmp eax, 0
+  je vdone
+  cmp eax, 10
+  je vnewline
+  jmp err_stmt
+
+vnewline:
+  call bump_lineno
+  inc esi
+  jmp vloop
+
+vcomment:
+  call skip_to_nl
+  jmp vloop
+
+vdone:
+  mov eax, [ebx+lineno]
+  mov edx, [ebx+total]
+  mov ecx, ebp
+  add ecx, edx
+  dec ecx
+  movzx edx, [ecx]
+  cmp edx, 10
+  jne 1f
+  dec eax
+1: mov [ebx+lines], eax
+  mov [ebx+lineno], eax   # end-of-file errors report the last line
+  mov eax, [ebx+unitok]
+  cmp eax, 0
+  je err_unit
+  mov eax, [ebx+unitclosed]
+  cmp eax, 0
+  je err_finalend
+  mov eax, [ebx+entryset]
+  cmp eax, 0
+  je err_noentry
+  lea ecx, [ebx+entryname]
+  call copy_to_namebuf
+  call find_label
+  cmp eax, -1
+  je err_noentry
+  lea edi, [ebx+labsec]
+  add edi, eax
+  movzx ecx, [edi]
+  cmp ecx, 1
+  jne err_entrytext
+  ret
+
+# copy_to_namebuf: ecx = source (16 padded) -> namebuf
+copy_to_namebuf:
+  lea edi, [ebx+namebuf]
+  mov edx, 16
+1: mov al, [ecx]
+  mov [edi], al
+  inc ecx
+  inc edi
+  dec edx
+  jne 1b
+  ret
+
+# ---------------------------- statement kinds ----------------------------
+do_statement:
+  call bump_statements
+  lea ecx, [ebx+k_unit]
+  call name_is
+  cmp eax, 0
+  jne do_unit
+  lea ecx, [ebx+k_entry]
+  call name_is
+  cmp eax, 0
+  jne do_entry
+  lea ecx, [ebx+k_text]
+  call name_is
+  cmp eax, 0
+  jne do_text
+  lea ecx, [ebx+k_data]
+  call name_is
+  cmp eax, 0
+  jne do_data
+  lea ecx, [ebx+k_end]
+  call name_is
+  cmp eax, 0
+  jne do_end
+  mov eax, [ebx+sec]
+  cmp eax, 2
+  je do_datastmt
+  cmp eax, 1
+  je do_instr
+  jmp err_stmt
+
+do_unit:
+  mov eax, [ebx+sec]
+  cmp eax, 0
+  jne err_block
+  mov eax, [ebx+unitok]
+  cmp eax, 0
+  jne err_block
+  call need_word
+  mov eax, 1
+  mov [ebx+unitok], eax
+  ret
+
+do_entry:
+  mov eax, [ebx+unitok]
+  cmp eax, 0
+  je err_unit
+  call need_word
+  lea ecx, [ebx+namebuf]
+  lea edi, [ebx+entryname]
+  call copy16
+  mov eax, 1
+  mov [ebx+entryset], eax
+  ret
+
+do_text:
+  mov eax, [ebx+unitok]
+  cmp eax, 0
+  je err_unit
+  mov eax, [ebx+sec]
+  cmp eax, 0
+  jne err_block
+  mov eax, 1
+  mov [ebx+sec], eax
+  ret
+
+do_data:
+  mov eax, [ebx+unitok]
+  cmp eax, 0
+  je err_unit
+  mov eax, [ebx+sec]
+  cmp eax, 2
+  je err_block
+  mov eax, 2
+  mov [ebx+sec], eax
+  ret
+do_end:
+  mov eax, [ebx+sec]
+  cmp eax, 0
+  je 1f
+  xor eax, eax
+  mov [ebx+sec], eax
+  ret
+1: mov eax, [ebx+unitok]
+  cmp eax, 0
+  je err_block
+  mov eax, [ebx+unitclosed]
+  cmp eax, 0
+  jne err_block
+  mov eax, 1
+  mov [ebx+unitclosed], eax
+  ret
+
+do_datastmt:
+  lea ecx, [ebx+k_bytes]
+  call name_is
+  cmp eax, 0
+  jne do_bytes
+  lea ecx, [ebx+k_dword]
+  call name_is
+  cmp eax, 0
+  jne do_dataword
+  jmp err_stmt
+
+do_bytes:
+  call skip_ws
+  movzx eax, [esi]
+  cmp eax, 34
+  jne err_operand
+  inc esi
+1: movzx eax, [esi]
+  cmp eax, 0
+  je err_quote
+  cmp eax, 10
+  je err_quote
+  cmp eax, 92
+  je 3f
+  cmp eax, 34
+  je 2f
+  inc esi
+  jmp 1b
+3: # a backslash escapes the next character, so \" does not end the string
+  inc esi
+  movzx eax, [esi]
+  cmp eax, 0
+  je err_quote
+  cmp eax, 10
+  je err_quote
+  inc esi
+  jmp 1b
+2: inc esi
+  ret
+do_dataword:
+  call skip_ws
+  movzx eax, [esi]
+  cmp eax, 45
+  jne 1f
+  inc esi
+1: movzx eax, [esi]
+  cmp eax, 48
+  jb err_operand
+  cmp eax, 57
+  ja err_operand
+2: call skip_digits
+  ret
+do_instr:
+  call mnem_find
+  cmp eax, -1
+  je err_instr
+  imul eax, eax, 12
+  lea edi, [ebx+mntab]
+  add edi, eax
+  add edi, 8
+  movzx eax, [edi]
+  sub eax, 48
+  mov [ebx+arity], eax
+  call count_ops
+  mov ecx, [ebx+arity]
+  cmp eax, ecx
+  jne err_operand
+  ret
+
+# ------------------------------- scanners --------------------------------
+# incremented-in-place counters (stage 1 has no inc-memory form yet)
+bump_statements:
+  mov eax, [ebx+statements]
+  inc eax
+  mov [ebx+statements], eax
+  ret
+
+bump_lineno:
+  mov eax, [ebx+lineno]
+  inc eax
+  mov [ebx+lineno], eax
+  ret
+
+bump_labcount:
+  mov eax, [ebx+labcount]
+  inc eax
+  mov [ebx+labcount], eax
+  ret
+
+skip_ws:
+  movzx eax, [esi]
+  cmp eax, 32
+  je 1f
+  cmp eax, 9
+  je 1f
+  cmp eax, 13
+  je 1f
+  ret
+1: inc esi
+  jmp skip_ws
+
+skip_to_nl:
+  movzx eax, [esi]
+  cmp eax, 0
+  je 1f
+  cmp eax, 10
+  je 1f
+  inc esi
+  jmp skip_to_nl
+1: ret
+
+skip_digits:
+  movzx eax, [esi]
+  cmp eax, 48
+  jb 1f
+  cmp eax, 57
+  ja 1f
+  inc esi
+  jmp skip_digits
+1: ret
+
+# rd_word: [A-Za-z0-9_]+ into namebuf (NUL padded, 16 bytes); eax = length,
+#   the cursor stops at the first character that is not a word character
+rd_word:
+  lea edi, [ebx+namebuf]
+  xor eax, eax
+  mov ecx, 16
+1: mov [edi], al
+  inc edi
+  dec ecx
+  jne 1b
+  lea edi, [ebx+namebuf]
+  xor edx, edx
+2: movzx eax, [esi]
+  cmp eax, 95
+  je 3f
+  cmp eax, 48
+  jb 4f
+  cmp eax, 57
+  jbe 3f
+  cmp eax, 65
+  jb 4f
+  cmp eax, 90
+  jbe 3f
+  cmp eax, 97
+  jb 4f
+  cmp eax, 122
+  ja 4f
+3: cmp edx, 15
+  jae 5f
+  mov [edi], al
+  inc edi
+  inc edx
+5: inc esi
+  jmp 2b
+4: mov eax, edx
+  ret
+
+# need_word: read a word, which must be non-empty
+need_word:
+  call skip_ws
+  call rd_word
+  cmp eax, 0
+  je err_operand
+  ret
+
+# count_ops: number of comma-separated operands left on this line
+count_ops:
+  call skip_ws
+  movzx eax, [esi]
+  cmp eax, 0
+  je 9f
+  cmp eax, 10
+  je 9f
+  cmp eax, 35
+  je 9f
+  mov edx, 1
+1: movzx eax, [esi]
+  cmp eax, 0
+  je 8f
+  cmp eax, 10
+  je 8f
+  cmp eax, 35
+  je 8f
+  cmp eax, 44
+  jne 2f
+  inc edx
+2: inc esi
+  jmp 1b
+8: mov eax, edx
+  ret
+9: xor eax, eax
+  ret
+
+# ---------------------------- name comparisons ---------------------------
+# name_is: ecx = NUL-terminated candidate; eax = 1 when namebuf matches
+name_is:
+  lea edi, [ebx+namebuf]
+1: movzx eax, [ecx]
+  movzx edx, [edi]
+  cmp eax, edx
+  jne 2f
+  cmp eax, 0
+  je 3f
+  inc ecx
+  inc edi
+  jmp 1b
+2: xor eax, eax
+  ret
+3: mov eax, 1
+  ret
+
+# cmp8 / cmp16: edi -> padded name of that width; eax = 1 when it equals namebuf
+cmp8:
+  lea ecx, [ebx+namebuf]
+  mov eax, 8
+  mov [ebx+tmpa], eax
+1: movzx eax, [ecx]
+  movzx edx, [edi]
+  cmp eax, edx
+  jne 2f
+  inc ecx
+  inc edi
+  mov eax, [ebx+tmpa]
+  dec eax
+  mov [ebx+tmpa], eax
+  cmp eax, 0
+  jne 1b
+  mov eax, 1
+  ret
+2: xor eax, eax
+  ret
+
+cmp16:
+  lea ecx, [ebx+namebuf]
+  mov eax, 16
+  mov [ebx+tmpa], eax
+1: movzx eax, [ecx]
+  movzx edx, [edi]
+  cmp eax, edx
+  jne 2f
+  inc ecx
+  inc edi
+  mov eax, [ebx+tmpa]
+  dec eax
+  mov [ebx+tmpa], eax
+  cmp eax, 0
+  jne 1b
+  mov eax, 1
+  ret
+2: xor eax, eax
+  ret
+
+copy16:
+  mov edx, 16
+1: mov al, [ecx]
+  mov [edi], al
+  inc ecx
+  inc edi
+  dec edx
+  jne 1b
+  ret
+
+# --------------------------- numbered local labels ------------------------
+# "1:" .. "9:" are numbered per digit in source order, so the assembler names
+# them .L<digit>_<k> (k = the k-th definition of that digit). The verifier has
+# to apply the same rule, or the second "1:" in a file looks like a duplicate.
+local_label:
+  lea edi, [ebx+namebuf]
+  movzx eax, [edi]
+  cmp eax, 48
+  jb 9f
+  cmp eax, 57
+  ja 9f
+  inc edi
+  movzx edx, [edi]
+  cmp edx, 0
+  jne 9f
+  sub eax, 48
+  mov [ebx+tmpb], eax
+  imul eax, eax, 4
+  lea edi, [ebx+locnt]
+  add edi, eax
+  mov edx, [edi]
+  inc edx
+  mov [edi], edx
+  lea edi, [ebx+namebuf]
+  mov eax, 46
+  mov [edi], al
+  inc edi
+  mov eax, 76
+  mov [edi], al
+  inc edi
+  mov eax, [ebx+tmpb]
+  add eax, 48
+  mov [edi], al
+  inc edi
+  mov eax, 95
+  mov [edi], al
+  inc edi
+  call fmt_dec
+  xor eax, eax
+  mov [edi], al
+9: ret
+
+# fmt_dec: edx = value -> ASCII decimal at [edi], edi advanced
+fmt_dec:
+  mov [ebx+tmpa], edx
+  xor eax, eax
+  mov [ebx+tmpb], eax
+  mov ecx, 10
+1: xor edx, edx
+  mov eax, [ebx+tmpa]
+  div ecx
+  push edx
+  mov [ebx+tmpa], eax
+  mov edx, [ebx+tmpb]
+  inc edx
+  mov [ebx+tmpb], edx
+  cmp eax, 0
+  jne 1b
+2: pop edx
+  add edx, 48
+  mov [edi], dl
+  inc edi
+  mov eax, [ebx+tmpb]
+  dec eax
+  mov [ebx+tmpb], eax
+  cmp eax, 0
+  jne 2b
+  ret
+
+# ------------------------------ label table ------------------------------
+add_label:
+  call local_label
+  mov eax, [ebx+labcount]
+  cmp eax, 256
+  jae err_labfull
+  xor edx, edx
+  lea edi, [ebx+labtab]
+2: mov eax, [ebx+labcount]
+  cmp edx, eax
+  jae 3f
+  push edx
+  push edi
+  call cmp16
+  pop edi
+  pop edx
+  cmp eax, 0
+  jne err_dup
+  add edi, 16
+  inc edx
+  jmp 2b
+3: lea ecx, [ebx+namebuf]
+  call copy16
+  mov eax, [ebx+labcount]
+  lea edi, [ebx+labsec]
+  add edi, eax
+  mov ecx, [ebx+sec]
+  mov [edi], cl
+  call bump_labcount
+  ret
+
+find_label:
+  xor edx, edx
+  lea edi, [ebx+labtab]
+1: mov eax, [ebx+labcount]
+  cmp edx, eax
+  jae 9f
+  push edx
+  push edi
+  call cmp16
+  pop edi
+  pop edx
+  cmp eax, 0
+  jne 8f
+  add edi, 16
+  inc edx
+  jmp 1b
+8: mov eax, edx
+  ret
+9: mov eax, -1
+  ret
+# ---------------------------- mnemonic table -----------------------------
+mnem_find:
+  xor edx, edx
+  lea edi, [ebx+mntab]
+1: cmp edx, 25
+  jae 9f
+  push edx
+  push edi
+  call cmp8
+  pop edi
+  pop edx
+  cmp eax, 0
+  jne 8f
+  add edi, 12
+  inc edx
+  jmp 1b
+8: mov eax, edx
+  ret
+9: mov eax, -1
+  ret
+
+# -------------------------------- output ---------------------------------
+wr_str:
+  push ecx
+  call strlen
+  mov edx, eax
+  pop ecx
+  push 0
+  lea eax, [ebx+got]
+  push eax
+  push edx
+  push ecx
+  mov eax, [ebx+h_out]
+  push eax
+  call import1
+  ret
+
+strlen:
+  mov eax, 0
+1: movzx edx, [ecx]
+  cmp edx, 0
+  je 2f
+  inc ecx
+  inc eax
+  jmp 1b
+2: ret
+
+wr_num:
+  lea edi, [ebx+numbuf]
+  add edi, 12
+  mov ecx, 10
+1: xor edx, edx
+  div ecx
+  add edx, 48
+  dec edi
+  mov [edi], dl
+  cmp eax, 0
+  jne 1b
+  lea ecx, [ebx+numbuf]
+  add ecx, 12
+  sub ecx, edi
+  push 0
+  lea eax, [ebx+got]
+  push eax
+  push ecx
+  push edi
+  mov eax, [ebx+h_out]
+  push eax
+  call import1
+  ret
+
+# -------------------------------- errors ---------------------------------
+# each stub: ecx = code string, edx = expected string (both NUL-terminated)
+err_stmt:
+  lea ecx, [ebx+e_stmt]
+  lea edx, [ebx+x_stmt]
+  jmp err_take
+err_instr:
+  lea ecx, [ebx+e_instr]
+  lea edx, [ebx+x_mnemonic]
+  jmp err_take
+err_operand:
+  lea ecx, [ebx+e_operand]
+  lea edx, [ebx+x_operand]
+  jmp err_take
+err_block:
+  lea ecx, [ebx+e_block]
+  lea edx, [ebx+x_order]
+  jmp err_take
+err_dup:
+  lea ecx, [ebx+e_dup]
+  lea edx, [ebx+x_newlabel]
+  jmp err_take
+err_labfull:
+  lea ecx, [ebx+e_labfull]
+  lea edx, [ebx+x_labslot]
+  jmp err_take
+err_unit:
+  lea ecx, [ebx+e_unit]
+  lea edx, [ebx+x_unit]
+  jmp err_take
+err_noentry:
+  lea ecx, [ebx+e_noentry]
+  lea edx, [ebx+x_entrylabel]
+  jmp err_take
+err_entrytext:
+  lea ecx, [ebx+e_entrytext]
+  lea edx, [ebx+x_entrytext]
+  jmp err_take
+err_srcfull:
+  lea ecx, [ebx+e_src]
+  lea edx, [ebx+x_src]
+  jmp err_take
+err_finalend:
+  lea ecx, [ebx+e_block]
+  lea edx, [ebx+x_finalend]
+  jmp err_take
+err_quote:
+  lea ecx, [ebx+e_quote]
+  lea edx, [ebx+x_quote]
+
+# err_take: write the one-line JSON error and exit 2
+err_take:
+  mov [ebx+errcode], ecx
+  mov [ebx+errexp], edx
+  lea ecx, [ebx+json_a]
+  call wr_str
+  mov ecx, [ebx+errcode]
+  call wr_str
+  lea ecx, [ebx+json_b]
+  call wr_str
+  mov eax, [ebx+lineno]
+  call wr_num
+  lea ecx, [ebx+json_c]
+  call wr_str
+  mov ecx, [ebx+errexp]
+  call wr_str
+  lea ecx, [ebx+json_d]
+  call wr_str
+  lea ecx, [ebx+namebuf]
+  call wr_str
+  lea ecx, [ebx+json_e]
+  call wr_str
+  push 2
+  call import2
+data
+h_in: dword 0
+h_out: dword 0
+got: dword 0
+total: dword 0
+lines: dword 0
+statements: dword 0
+lineno: dword 0
+sec: dword 0
+unitok: dword 0
+unitclosed: dword 0
+entryset: dword 0
+labcount: dword 0
+arity: dword 0
+errcode: dword 0
+tmpa: dword 0
+tmpb: dword 0
+errexp: dword 0
+namebuf: bytes "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+entryname: bytes "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+numbuf: bytes "            "
+labsec: bytes "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+locnt: bytes "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+labtab: bytes "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+mntab:
+mn_push: bytes "push\0\0\0\0"
+  bytes "1\0\0\0"
+mn_pop: bytes "pop\0\0\0\0\0"
+  bytes "1\0\0\0"
+mn_mov: bytes "mov\0\0\0\0\0"
+  bytes "2\0\0\0"
+mn_lea: bytes "lea\0\0\0\0\0"
+  bytes "2\0\0\0"
+mn_call: bytes "call\0\0\0\0"
+  bytes "1\0\0\0"
+mn_ret: bytes "ret\0\0\0\0\0"
+  bytes "0\0\0\0"
+mn_nop: bytes "nop\0\0\0\0\0"
+  bytes "0\0\0\0"
+mn_xor: bytes "xor\0\0\0\0\0"
+  bytes "2\0\0\0"
+mn_add: bytes "add\0\0\0\0\0"
+  bytes "2\0\0\0"
+mn_sub: bytes "sub\0\0\0\0\0"
+  bytes "2\0\0\0"
+mn_cmp: bytes "cmp\0\0\0\0\0"
+  bytes "2\0\0\0"
+mn_inc: bytes "inc\0\0\0\0\0"
+  bytes "1\0\0\0"
+mn_imul: bytes "imul\0\0\0\0"
+  bytes "3\0\0\0"
+mn_jmp: bytes "jmp\0\0\0\0\0"
+  bytes "1\0\0\0"
+mn_jne: bytes "jne\0\0\0\0\0"
+  bytes "1\0\0\0"
+mn_je: bytes "je\0\0\0\0\0\0"
+  bytes "1\0\0\0"
+mn_jb: bytes "jb\0\0\0\0\0\0"
+  bytes "1\0\0\0"
+mn_jbe: bytes "jbe\0\0\0\0\0"
+  bytes "1\0\0\0"
+mn_ja: bytes "ja\0\0\0\0\0\0"
+  bytes "1\0\0\0"
+mn_jae: bytes "jae\0\0\0\0\0"
+  bytes "1\0\0\0"
+mn_div: bytes "div\0\0\0\0\0"
+  bytes "1\0\0\0"
+mn_test: bytes "test\0\0\0\0"
+  bytes "2\0\0\0"
+mn_dec: bytes "dec\0\0\0\0\0"
+  bytes "1\0\0\0"
+mn_movzx: bytes "movzx\0\0\0"
+  bytes "2\0\0\0"
+k_unit: bytes "unit\0"
+k_entry: bytes "entry\0"
+k_text: bytes "text\0"
+k_data: bytes "data\0"
+k_end: bytes "end\0"
+k_bytes: bytes "bytes\0"
+k_dword: bytes "dword\0"
+msg_ok: bytes "{\"status\":\"ok\",\"lines\":\0"
+msg_statements: bytes ",\"statements\":\0"
+msg_labels: bytes ",\"labels\":\0"
+msg_end: bytes "}\n\0"
+json_a: bytes "{\"code\":\"\0"
+json_b: bytes "\",\"line\":\0"
+json_c: bytes ",\"expected\":\"\0"
+json_d: bytes "\",\"actual\":\"\0"
+json_e: bytes "\",\"fix\":\"docs/PHASE2.md#error-codes\"}\n\0"
+e_stmt: bytes "E_UNKNOWN_STATEMENT\0"
+e_instr: bytes "E_UNKNOWN_INSTRUCTION\0"
+e_operand: bytes "E_OPERAND\0"
+e_block: bytes "E_BLOCK\0"
+e_dup: bytes "E_DUPLICATE_LABEL\0"
+e_labfull: bytes "E_LABEL_TABLE\0"
+e_unit: bytes "E_EXPECT_UNIT\0"
+e_noentry: bytes "E_NO_ENTRY\0"
+e_quote: bytes "E_UNTERMINATED_STRING\0"
+x_see: bytes "valid statement\0"
+x_stmt: bytes "known statement\0"
+x_mnemonic: bytes "known mnemonic\0"
+x_operand: bytes "operand count\0"
+x_order: bytes "unit/entry/text/data order\0"
+x_newlabel: bytes "unused label name\0"
+x_labslot: bytes "free label slot\0"
+x_unit: bytes "unit before sections\0"
+x_entrylabel: bytes "entry label defined\0"
+x_quote: bytes "closing quote\0"
+x_finalend: bytes "final end after the data section\0"
+e_src: bytes "E_SOURCE_FULL\0"
+x_src: bytes "source <= 131064 bytes\0"
+e_entrytext: bytes "E_ENTRY_TEXT\0"
+x_entrytext: bytes "entry label in the text section\0"
+end
+end

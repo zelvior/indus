@@ -21,6 +21,7 @@
 
     .set SYS_exit,   1
     .set SYS_read,   3
+    .set IMAGE_MAX, 65536
     .set SYS_write,  4
     .set SYS_open,   5
     .set SYS_mmap2,  192
@@ -50,15 +51,25 @@ _start:
     js      .Lnoopen
     movl    %eax, r_fd
 
-    /* ---- read(fd, buf, 4096) ---- */
+    /* ---- read the whole file into buf (up to IMAGE_MAX) ---- */
+    xorl    %ebp, %ebp                  /* bytes read so far */
+.Lrd_loop:
     movl    r_fd, %ebx
     movl    $buf, %ecx
-    movl    $4096, %edx
+    addl    %ebp, %ecx
+    movl    $IMAGE_MAX, %edx
+    subl    %ebp, %edx
+    jz      .Lrd_done
     movl    $SYS_read, %eax
     int     $0x80
     testl   %eax, %eax
+    jle     .Lrd_done
+    addl    %eax, %ebp
+    jmp     .Lrd_loop
+.Lrd_done:
+    testl   %ebp, %ebp
     jle     .Lbadpe
-    movl    %eax, r_flen
+    movl    %ebp, r_flen
 
     /* ---- close ---- */
     movl    r_fd, %ebx
@@ -395,4 +406,4 @@ r_exitcode:    .long 0
 
     .bss
     .align 16
-buf:    .space 4096
+buf:    .space IMAGE_MAX

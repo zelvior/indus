@@ -45,17 +45,18 @@ block the i386/XP goal.
 
 | Item | Value |
 |---|---|
-| `compiler/indus` | 18 324-byte stage-1 assembler — ELF32 i386, static, **no libc** |
-| source | `compiler/indus.s`, 34 498 bytes of i386 assembly |
+| `compiler/indus` | 18 752-byte stage-1 assembler — ELF32 i386, static, **no libc** |
+| source | `compiler/indus.s`, 37 543 bytes of i386 assembly |
 | input | Indus assembly subset on stdin (labels, 31 instruction forms, `bytes`/`dword`) |
-| output | i386 PE32 executable on stdout (1 536 B for small programs, more pages of `.text` as code grows), byte-reproducible |
+| output | i386 PE32 executable on stdout (1 536 B small, 2 048 B with data, more pages as code grows), byte-reproducible |
+| sections | `.text` RX at `0x1000`, `.idata` RW at `0x2000`, `.data` RW at `0x3000` (only when the program has data) |
 | container | `seed.exe`'s validated header + a 4-import `.idata`; entry point, section sizes and raw pointers computed per program |
 | imports | `GetStdHandle`, `WriteFile`, `ExitProcess`, `ReadFile` — the four a compiler needs |
-| limits | 4096 B of code, 64 labels, 128 fixups, 32 760 B of source |
-| errors | 9 codes, single-line JSON on stderr, exit 2, no partial output |
-| tests | `sh tests/phase1.sh` → **134 passed, 0 failed** |
-| memory | compiler completes with address space capped at **256 KiB**, asserted by the suite |
-Every executable stage 1 emits is put through the *same* 13 loader-conformance
+| limits | 16 KiB of code, 4 KiB of data, 256 labels, 512 fixups, 131 064 B of source |
+| errors | 12 codes, single-line JSON on stderr, exit 2, no partial output |
+| tests | `sh tests/phase1.sh` → **154 passed, 0 failed** |
+| memory | compiler completes with address space capped at **384 KiB**, asserted by the suite |
+Every executable stage 1 emits is put through the *same* 15 loader-conformance
 rules Phase 0 applies to `seed.exe` (`tests/pe_rules.sh`), so a container defect
 cannot hide in compiler output. Language reference, encoding table, limits and the
 list of things this rung cannot do: `docs/PHASE1.md`.
@@ -101,8 +102,8 @@ docs/SEED.md             what the seed proves, what it cannot do, exact environm
 docs/PHASE1.md           stage-1 language reference, encoding table, error codes
 docs/BOOTSTRAP.md        Phase 0 → 1 → 2 → 3 self-hosting plan
 docs/XP-CHECKLIST.md     how to confirm on a real XP SP3 machine
-tests/phase0.sh          108-check seed/container suite
-tests/phase1.sh          134-check compiler suite
+tests/phase0.sh          110-check seed/container suite
+tests/phase1.sh          154-check compiler suite
 tests/pe_rules.sh        shared Windows-loader conformance predicates
 tests/pe_loader.s        PE loader harness source (i386 asm, test bench only)
 tests/pe_loader          harness binary (ELF32 i386, static, no libc)
@@ -115,8 +116,9 @@ tests/pe_loader hello.exe                               # run it
 as --32 -o /tmp/indus.o compiler/indus.s && \
   ld -m elf_i386 -static -nostdlib -o compiler/indus /tmp/indus.o   # rebuild stage 1
 
-sh tests/phase0.sh        # 108 checks: seed, container gate, mutation harness
-sh tests/phase1.sh        # 134 checks: compiler, emitted binaries, error reports
+sh tests/phase0.sh        # 110 checks: seed, container gate, mutation harness
+sh tests/phase1.sh        # 154 checks: compiler, emitted binaries, error reports
+sh tests/phase2.sh        # 99 checks: the Phase 2 front end, written in Indus
 sha256sum -c SHA256SUMS
 ```
 
@@ -131,9 +133,12 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   two-pass label resolution, structured errors, and every emitted binary gated by
   the same loader rules as the seed. Written in i386 assembly (no host language),
   built with binutils; `docs/PHASE1.md`.
-* **Phase 2** — the Indus front end (lexer, parser, incremental verifier) written
-  **in Indus** and assembled by stage 1: types at function boundaries, one syntax
-  per construct, structured JSON errors at the failing line.
+* **Phase 2 (in progress, verifier green)** — the Indus front end written **in
+  Indus** and assembled by stage 1. `stage2/frontend.indus` (~900 lines) walks the
+  grammar, keeps the label table, checks instruction arity and data statements, and
+  answers with one line of JSON (`{"status":"ok","lines":N,"statements":M,"labels":K}`
+  or a structured error object at the failing line); it verifies its own source and
+  every example. Code generation from Indus is the remaining piece; `docs/PHASE2.md`.
 * **Phase 3** — self-hosting fixpoint: `sha256(stage2) == sha256(stage2')`, no host
   language and no binutils in the loop, `.indus` apps compiling directly to PE32,
   the compiler itself a PE32 binary that runs on XP.

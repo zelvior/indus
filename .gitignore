@@ -1,1 +1,6 @@
 *.o
+*.tmp
+*.tmp.hdr
+*.tmp.hdr2
+*.tmp.pairs
+*.tmp.hex

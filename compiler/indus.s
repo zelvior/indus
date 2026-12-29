@@ -64,10 +64,11 @@
     .set SYS_read,  3
     .set SYS_write, 4
 
-    .set MAXTEXT,   0x1000
-    .set MAXLABELS, 64
-    .set MAXFIXUPS, 128
-    .set MAXSRC,    0x8000
+    .set MAXTEXT,   0x4000
+    .set MAXLABELS, 256
+    .set MAXFIXUPS, 512
+    .set MAXDATA,   0x8000
+    .set MAXSRC,    0x20000
     .set OUTSIZE,   1536
 
     .section .text
@@ -232,6 +233,71 @@ err_srcfull:
 /* =============================== scanning ================================= */
 
 /* skip_blanks: advance cursor over spaces and tabs */
+/* fmt_dec: write eax as decimal at [edi], NUL-terminated; all regs preserved */
+fmt_dec:
+    pushad
+    mov     esi, OFFSET numscratch+8
+    mov     byte ptr [esi], 0
+    mov     ebx, 10
+1:  xor     edx, edx
+    div     ebx
+    add     dl, 48
+    dec     esi
+    mov     [esi], dl
+    test    eax, eax
+    jnz     1b
+2:  mov     al, [esi]
+    mov     [edi], al
+    inc     edi
+    inc     esi
+    test    al, al
+    jnz     2b
+    popad
+    ret
+
+/* fmt_local: namebuf <- ".L<digit>_<k>"  (eax = 0..9 digit, edi = k) */
+fmt_local:
+    pushad
+    mov     esi, OFFSET namebuf
+    mov     byte ptr [esi], 46
+    mov     byte ptr [esi+1], 76
+    add     al, 48
+    mov     [esi+2], al
+    mov     byte ptr [esi+3], 95
+    mov     eax, edi
+    lea     edi, [esi+4]
+    call    fmt_dec
+    popad
+    ret
+
+/* local_fix: numbered labels. "1:" .. "9:" are numbered per digit in source
+ * order, so their real name is .L<digit>_<k>. A reference "1f" means the next
+ * definition of 1, "1b" the most recent one. Anything else is left alone. */
+local_fix:
+    mov     esi, OFFSET namebuf
+    movzx   eax, byte ptr [esi]
+    cmp     al, 48
+    jb      9f
+    cmp     al, 57
+    ja      9f
+    movzx   edx, byte ptr [esi+1]
+    cmp     dl, 102
+    je      1f
+    cmp     dl, 98
+    je      2f
+    jmp     9f
+1:  sub     eax, 48
+    mov     edi, [localcnt+eax*4]
+    inc     edi
+    call    fmt_local
+    ret
+2:  sub     eax, 48
+    mov     edi, [localcnt+eax*4]
+    test    edi, edi
+    jz      9f
+    call    fmt_local
+9:  ret
+
 skip_blanks:
     mov     esi, [cursor]
 1:  mov     al, [esi]
@@ -346,7 +412,7 @@ rd_ident:
     mov     [cursor], esi
     mov     eax, ebx
     ret
-5:  inc     esi
+5:  jmp     err_longname
     jmp     1b
 
 /* rd_reg: eax = register index 0..7, or -1 (cursor restored when not a register) */
@@ -374,6 +440,29 @@ rd_reg:
 
 /* rd_num: eax = value of decimal / 0x hex literal, optional leading '-' */
 rd_num:
+    call    skip_blanks
+    mov     esi, [cursor]
+    /* a numeric operand must start with '-' or a digit: a bare word where a
+     * number belongs is a mistake, never a silent zero */
+    mov     al, [esi]
+    cmp     al, 45
+    je      9f
+    cmp     al, 48
+    jb      err_operand
+    cmp     al, 57
+    ja      err_operand
+9:  xor     ebx, ebx
+    cmp     byte ptr [esi], 45
+    jne     1f
+    mov     ebx, 1
+    inc     esi
+1:  mov     al, [esi]
+    cmp     al, 48
+    jne     2f
+    cmp     byte ptr [esi+1], 120
+    je      5f
+    cmp     byte ptr [esi+1], 88
+    je      5f
     call    skip_blanks
     mov     esi, [cursor]
     xor     ebx, ebx
@@ -466,6 +555,26 @@ ed:
     add     dword ptr [textlen], 4
     ret
 
+/* db: al = byte to append to databuf */
+db:
+    mov     edi, [datalen]
+    cmp     edi, MAXDATA
+    jae     err_datafull
+    add     edi, OFFSET databuf
+    mov     [edi], al
+    inc     dword ptr [datalen]
+    ret
+
+/* dd: eax = dword to append to databuf */
+dd:
+    mov     edi, [datalen]
+    cmp     edi, MAXDATA - 4
+    ja      err_datafull
+    add     edi, OFFSET databuf
+    mov     [edi], eax
+    add     dword ptr [datalen], 4
+    ret
+
 /* copy16: esi = source, edi = destination */
 copy16:
     mov     ecx, 16
@@ -473,28 +582,52 @@ copy16:
     rep     movsb
     ret
 
-/* lab_add: define namebuf at current textlen */
+/* lab_add: define namebuf at the current position of the open section.
+ * Table entry: name[16] + RVA(4) = 20 bytes. The stored RVA is final
+ * (0x1000 + textlen in .text, 0x3000 + datalen in .data), so `lea` fixups and
+ * jump targets need no per-section arithmetic. */
 lab_add:
+    /* a label may only be defined once */
+    pushad
+    xor     ebx, ebx
+1:  cmp     ebx, [nlabels]
+    jae     2f
+    imul    esi, ebx, 20
+    add     esi, OFFSET labels
+    call    streq
+    test    eax, eax
+    jnz     3f
+    inc     ebx
+    jmp     1b
+3:  popad
+    jmp     err_dup
+2:  popad
     mov     eax, [nlabels]
     cmp     eax, MAXLABELS
     jae     err_many
-    imul    edi, eax, 16
+    imul    edi, eax, 20
     add     edi, OFFSET labels
     mov     esi, OFFSET namebuf
     call    copy16
     mov     eax, [nlabels]
-    imul    eax, eax, 16
-    mov     edx, [textlen]
-    mov     [labels+eax+12], edx
+    imul    eax, eax, 20
+    cmp     dword ptr [sec], 2
+    jne     1f
+    mov     edx, [datalen]
+    add     edx, 0x3000
+    jmp     2f
+1:  mov     edx, [textlen]
+    add     edx, 0x1000
+2:  mov     [labels+eax+16], edx
     inc     dword ptr [nlabels]
     ret
 
-/* lab_find: namebuf -> eax = offset, or -1 */
+/* lab_find: namebuf -> eax = the label's RVA, or -1 */
 lab_find:
     xor     ebx, ebx
 1:  cmp     ebx, [nlabels]
     jae     2f
-    imul    esi, ebx, 16
+    imul    esi, ebx, 20
     add     esi, OFFSET labels
     push    esi
     call    streq
@@ -505,26 +638,27 @@ lab_find:
     jmp     1b
 2:  mov     eax, -1
     ret
-3:  imul    esi, ebx, 16
-    mov     eax, [labels+esi+12]
+3:  imul    esi, ebx, 20
+    mov     eax, [labels+esi+16]
     ret
 
 /* fix_add: ebx = kind (0 rel32, 1 absolute RVA), ecx = field offset, namebuf.
  * Records the current line too, so a reference that never resolves can be
  * reported at the line that made it rather than at the end of the file. */
 fix_add:
+    call    local_fix
     mov     eax, [nfixups]
     cmp     eax, MAXFIXUPS
     jae     err_many
-    imul    edi, eax, 24
+    imul    edi, eax, 28
     add     edi, OFFSET fixups
     mov     [edi], ecx
     mov     [edi+4], ebx
     mov     ecx, [lineno]
-    mov     [edi+20], ecx
+    mov     [edi+24], ecx
     push    edi
     add     edi, 8
-    mov     ecx, 12
+    mov     ecx, 16
     mov     esi, OFFSET namebuf
     cld
     rep     movsb
@@ -537,7 +671,7 @@ fix_apply:
     xor     ebp, ebp
 1:  cmp     ebp, [nfixups]
     jae     9f
-    imul    edi, ebp, 24
+    imul    edi, ebp, 28
     add     edi, OFFSET fixups
     push    edi
     lea     esi, [edi+8]
@@ -550,21 +684,27 @@ fix_apply:
     mov     ecx, [edi]
     mov     ebx, [edi+4]
     test    ebx, ebx
-    jnz     3f
+    jnz     5f
+    /* rel32: the target must be code, not data */
+    cmp     eax, 0x3000
+    jae     6f
+    sub     eax, 0x1000
     sub     eax, ecx
     sub     eax, 4
     jmp     4f
-3:  add     eax, 0x1000
+5:  /* absolute RVA (lea): the label's stored RVA is already final */
 4:  mov     edi, OFFSET textbuf
     add     edi, ecx
     mov     [edi], eax
     inc     ebp
     jmp     1b
-2:  mov     eax, [edi+20]
+6:  mov     eax, [edi+24]
+    mov     [lineno], eax
+    jmp     err_labsec
+2:  mov     eax, [edi+24]
     mov     [lineno], eax
     jmp     err_undef
 9:  ret
-
 /* ============================== assembling ================================ */
 
 assemble:
@@ -572,6 +712,7 @@ assemble:
     mov     dword ptr [lineno], 1
     mov     dword ptr [sec], 0
     mov     dword ptr [textlen], 0
+    mov     dword ptr [datalen], 0
     mov     dword ptr [nlabels], 0
     mov     dword ptr [nfixups], 0
     mov     dword ptr [entryset], 0
@@ -646,7 +787,20 @@ stmt:
     jmp     err_stmt
 
 do_label:
-    call    lab_add
+    /* a single digit defines a numbered local label: .L<digit>_<k> */
+    mov     esi, OFFSET namebuf
+    cmp     byte ptr [esi+1], 0
+    jne     1f
+    movzx   eax, byte ptr [esi]
+    cmp     al, 48
+    jb      1f
+    cmp     al, 57
+    ja      1f
+    sub     eax, 48
+    inc     dword ptr [localcnt+eax*4]
+    mov     edi, [localcnt+eax*4]
+    call    fmt_local
+1:  call    lab_add
     mov     esi, [cursor]
     inc     esi
     mov     [cursor], esi
@@ -654,7 +808,6 @@ do_label:
     test    eax, eax
     jnz     stmt_done
     jmp     stmt
-
 do_entry:
     call    rd_ident
     cmp     eax, 0
@@ -702,6 +855,10 @@ instr:
     call    streq
     test    eax, eax
     jnz     ins_call
+    mov     esi, OFFSET i_pop
+    call    streq
+    test    eax, eax
+    jnz     ins_pop
     mov     esi, OFFSET i_ret
     call    streq
     test    eax, eax
@@ -780,6 +937,14 @@ instr:
     jnz     ins_movzx
     jmp     err_unknown
 
+ins_pop:
+    call    rd_reg
+    cmp     eax, -1
+    je      err_operand
+    add     eax, 0x58
+    call    eb
+    jmp     stmt_done
+
 ins_ret:
     mov     al, 0xc3
     call    eb
@@ -850,6 +1015,19 @@ expect_lbracket:
     jne     err_operand
     inc     esi
     mov     [cursor], esi
+    mov     dword ptr [mem_disp], 0
+    call    rd_reg
+    cmp     eax, -1
+    je      err_operand
+    mov     [r_src], eax
+    call    close_bracket
+    ret
+    call    skip_blanks
+    mov     esi, [cursor]
+    cmp     byte ptr [esi], 91
+    jne     err_operand
+    inc     esi
+    mov     [cursor], esi
     call    rd_reg
     cmp     eax, -1
     je      err_operand
@@ -907,21 +1085,21 @@ mov_imm:
 mov_ld8:
     mov     [r_dst], eax
     call    skip_sep
-    call    expect_lbracket
     mov     al, 0x8a
     call    eb
+    call    mem_operand
     call    modrm00
     jmp     stmt_done
 
 mov_load:
     mov     al, 0x8b
     call    eb
-    call    expect_lbracket
+    call    mem_operand
     call    modrm00
     jmp     stmt_done
 
 mov_store:
-    call    expect_lbracket
+    call    mem_operand
     mov     eax, [r_src]
     mov     [mem_base], eax
     call    skip_sep
@@ -944,8 +1122,63 @@ mov_store:
     call    modrm00
     jmp     stmt_done
 
-/* modrm, mod=00: reg field = [r_dst], rm = [r_src] */
+/* mem_operand: parse "[<reg>]" or "[ebx+<label>]".
+ *   register base -> modrm00 path, r_src = base, mem_disp = 0
+ *   ebx+label     -> mod 10 disp32, mem_disp = 1, label kept in dispname */
+mem_operand:
+    call    skip_blanks
+    mov     esi, [cursor]
+    cmp     byte ptr [esi], 91
+    jne     err_operand
+    inc     esi
+    mov     [cursor], esi
+    mov     dword ptr [mem_disp], 0
+    mov     eax, [cursor]
+    mov     [savcur], eax
+    call    rd_ident
+    mov     esi, OFFSET n_ebx
+    call    streq
+    test    eax, eax
+    jz      mem_reg
+    call    skip_blanks
+    mov     esi, [cursor]
+    cmp     byte ptr [esi], 43
+    jne     mem_reg
+    inc     esi
+    mov     [cursor], esi
+    call    rd_ident
+    cmp     eax, 0
+    je      err_label
+    call    close_bracket
+    mov     esi, OFFSET namebuf
+    mov     edi, OFFSET dispname
+    call    copy16
+    mov     dword ptr [mem_disp], 1
+    ret
+mem_reg:
+    mov     eax, [savcur]
+    mov     [cursor], eax
+    call    rd_reg
+    cmp     eax, -1
+    je      err_operand
+    mov     [r_src], eax
+    call    close_bracket
+    ret
+
+close_bracket:
+    call    skip_blanks
+    mov     esi, [cursor]
+    cmp     byte ptr [esi], 93
+    jne     err_operand
+    inc     esi
+    mov     [cursor], esi
+    ret
+
+/* modrm for the operand mem_operand just parsed: reg = [r_dst],
+ * rm = [r_src] (mod 00) or ebx with a disp32 fixup (mod 10) */
 modrm00:
+    cmp     dword ptr [mem_disp], 0
+    jne     modrm_disp
     mov     eax, [r_src]
     cmp     eax, 4
     je      err_operand
@@ -955,6 +1188,20 @@ modrm00:
     shl     eax, 3
     or      eax, [r_src]
     call    eb
+    ret
+modrm_disp:
+    mov     eax, [r_dst]
+    shl     eax, 3
+    or      eax, 0x83
+    call    eb
+    mov     esi, OFFSET dispname
+    mov     edi, OFFSET namebuf
+    call    copy16
+    mov     ecx, [textlen]
+    mov     ebx, 1
+    call    fix_add
+    xor     eax, eax
+    call    ed
     ret
 
 ins_lea:
@@ -1268,7 +1515,7 @@ data_stmt:
 
 do_dword:
     call    rd_num
-    call    ed
+    call    dd
     jmp     stmt_done
 
 do_bytes:
@@ -1307,7 +1554,7 @@ do_bytes:
     jmp     5f
 8:  /* literal character after backslash */
 5:  mov     [tmpch], al
-    call    eb
+    call    db
     mov     al, [tmpch]
     inc     esi
     jmp     2b
@@ -1330,7 +1577,11 @@ emit_pe:
     mov     eax, [entryline]
     mov     [lineno], eax
     jmp     err_noentry
-1:  add     eax, 0x1000
+1:  /* the entry label must live in .text: 0x1000 .. 0x2FFF */
+    cmp     eax, 0x1000
+    jb      err_entrytext
+    cmp     eax, 0x3000
+    jae     err_entrytext
     mov     [entryrva], eax
 
     /* .text raw size: textlen rounded up to the 0x200 file alignment */
@@ -1340,8 +1591,16 @@ emit_pe:
     jnz     2f
     mov     eax, 0x200
 2:  mov     [textraw], eax
-    add     eax, 0x200
-    mov     [idataraw], eax
+
+    /* .data raw size: same rounding, zero when the program has no data */
+    mov     eax, [datalen]
+    test    eax, eax
+    jz      4f
+    add     eax, 0x1ff
+    and     eax, 0xfffffe00
+    jmp     5f
+4:  xor     eax, eax
+5:  mov     [dataraw], eax
 
     mov     esi, OFFSET pe_header
     mov     edi, OFFSET outbuf
@@ -1357,15 +1616,36 @@ emit_pe:
     mov     eax, [textraw]
     mov     [outbuf+0x148], eax         /* .text SizeOfRawData */
     mov     [outbuf+0x5c], eax          /* SizeOfCode */
-    mov     dword ptr [outbuf+0x60], 0x200   /* SizeOfInitializedData */
-    mov     eax, [idataraw]
-    mov     [outbuf+0x174], eax         /* .idata PointerToRawData */
     mov     dword ptr [outbuf+0x168], 0xa0   /* .idata VirtualSize */
     mov     dword ptr [outbuf+0xc0], 0x2000  /* import directory RVA */
     mov     dword ptr [outbuf+0xc4], 0xa0    /* import directory size */
     mov     dword ptr [outbuf+0x118], 0x203c /* IAT RVA */
     mov     dword ptr [outbuf+0x11c], 0x10   /* IAT size: 4 slots */
-
+    mov     eax, [textraw]
+    add     eax, 0x200
+    mov     [outbuf+0x174], eax         /* .idata PointerToRawData */
+    mov     ecx, [dataraw]
+    add     ecx, 0x200
+    mov     [outbuf+0x60], ecx          /* SizeOfInitializedData */
+    mov     ecx, [datalen]
+    mov     [outbuf+0x190], ecx         /* .data VirtualSize */
+    mov     ecx, [dataraw]
+    mov     [outbuf+0x198], ecx         /* .data SizeOfRawData */
+    mov     ecx, [textraw]
+    add     ecx, 0x400
+    mov     [outbuf+0x19c], ecx         /* .data PointerToRawData */
+    cmp     dword ptr [dataraw], 0
+    je      6f
+    mov     word ptr [outbuf+0x46], 3   # NumberOfSections
+    mov     eax, [datalen]
+    add     eax, 0x3000
+    add     eax, 0xfff
+    and     eax, 0xfffff000
+    mov     [outbuf+0x90], eax          # SizeOfImage
+    jmp     7f
+6:  mov     word ptr [outbuf+0x46], 2
+    mov     dword ptr [outbuf+0x90], 0x3000
+7:
     /* ---- header ---- */
     mov     ecx, OFFSET outbuf
     mov     edx, 512
@@ -1377,17 +1657,10 @@ emit_pe:
     mov     edx, [textlen]
     mov     ebx, 1
     call    wr
-
-    mov     eax, [textraw]
-    sub     eax, [textlen]
-    jz      3f
-    mov     edx, eax
-    mov     ecx, OFFSET zerobuf
-    mov     ebx, 1
-    call    wr
+    call    pad_text
 
     /* ---- .idata (0xA0 used, padded to the 0x200 raw unit) ---- */
-3:  mov     ecx, OFFSET pe_idata
+    mov     ecx, OFFSET pe_idata
     mov     edx, 0xa0
     mov     ebx, 1
     call    wr
@@ -1395,10 +1668,56 @@ emit_pe:
     mov     edx, 0x160
     mov     ebx, 1
     call    wr
-    ret
+
+    /* ---- .data (only when the program has any) ---- */
+    cmp     dword ptr [dataraw], 0
+    je      8f
+    mov     ecx, OFFSET databuf
+    mov     edx, [datalen]
+    mov     ebx, 1
+    call    wr
+    mov     eax, [dataraw]
+    sub     eax, [datalen]
+    jz      8f
+    mov     edx, eax
+    mov     ecx, OFFSET zerobuf
+    mov     ebx, 1
+    call    wr
+8:  ret
+
+/* pad_text: emit (textraw - textlen) zero bytes, at most 511 */
+pad_text:
+    mov     eax, [textraw]
+    sub     eax, [textlen]
+    jz      1f
+    mov     edx, eax
+    mov     ecx, OFFSET zerobuf
+    mov     ebx, 1
+    call    wr
+1:  ret
 
 /* =============================== errors =================================== */
 
+err_dup:
+    mov     esi, OFFSET e_dup
+    mov     edi, OFFSET x_dup
+    jmp     perr
+err_longname:
+    mov     esi, OFFSET e_longname
+    mov     edi, OFFSET x_15
+    jmp     perr
+err_datafull:
+    mov     esi, OFFSET e_datafull
+    mov     edi, OFFSET x_datacap
+    jmp     perr
+err_labsec:
+    mov     esi, OFFSET e_labsec
+    mov     edi, OFFSET x_textlab
+    jmp     perr
+err_entrytext:
+    mov     esi, OFFSET e_entrydata
+    mov     edi, OFFSET x_textlab
+    jmp     perr
 err_full:
     mov     esi, OFFSET e_full
     mov     edi, OFFSET x_cap
@@ -1453,6 +1772,7 @@ i_mov:      .asciz "mov"
 i_lea:      .asciz "lea"
 i_call:     .asciz "call"
 i_ret:      .asciz "ret"
+i_pop:      .asciz "pop"
 i_nop:      .asciz "nop"
 i_xor:      .asciz "xor"
 i_add:      .asciz "add"
@@ -1482,6 +1802,15 @@ regnames:   .ascii "eax\0ecx\0edx\0ebx\0esp\0ebp\0esi\0edi\0"
 regnames8:  .ascii "al\0\0cl\0\0dl\0\0bl\0\0"
 
 e_full:     .asciz "E_TEXT_FULL"
+e_datafull: .asciz "E_DATA_FULL"
+e_longname: .asciz "E_NAME_LONG"
+e_dup:      .asciz "E_DUP_LABEL"
+e_labsec:   .asciz "E_LABEL_SECTION"
+e_entrydata:.asciz "E_ENTRY_DATA"
+x_datacap:  .asciz "data capacity"
+x_15:       .asciz "name of 1-15 chars"
+x_dup:      .asciz "unique label"
+x_textlab:  .asciz "code label"
 e_srcfull:  .asciz "E_SOURCE_FULL"
 e_many:     .asciz "E_TABLE_FULL"
 e_operand:  .asciz "E_OPERAND"
@@ -1496,9 +1825,9 @@ x_label:    .asciz "label"
 x_stmt:     .asciz "statement"
 x_instr:    .asciz "instruction"
 x_quote:    .asciz "closing quote"
-x_srcmax:   .asciz "source <= 32760 bytes"
+x_srcmax:   .asciz "source <= 131064 bytes"
 x_cap:      .asciz "capacity"
-msg_srcfull: .asciz "input over 32760 bytes"
+msg_srcfull: .asciz "input over 131064 bytes"
 x_entry:    .asciz "entry label"
 
 json_a:     .asciz "{\"code\":\""
@@ -1522,6 +1851,8 @@ entryset:   .space 4
 entryrva:   .space 4
 textraw:    .space 4
 idataraw:   .space 4
+datalen:    .space 4
+dataraw:    .space 4
 entryline:  .space 4
 savcur:     .space 4
 errcode:    .space 4
@@ -1531,16 +1862,21 @@ r_dst:      .space 4
 r_src:      .space 4
 mem_base:   .space 4
 mem_op:     .space 4
+localcnt:   .space 40
+numscratch: .space 16
+mem_disp:   .space 4
+dispname:   .space 16
 r_imm:      .space 4
 r_op:       .space 4
 r_op2:      .space 4
 namebuf:    .space 32
 entryname:  .space 16
 numbuf:     .space 16
-labels:     .space 1024
-fixups:     .space 3072
-textbuf:    .space 4096
+labels:     .space 5120
+fixups:     .space 14336
+textbuf:    .space 16384
+databuf:    .space 32768
 outbuf:     .space 2048
-srcbuf:     .space 32768
+srcbuf:     .space 131072
 probe:      .space 4
 zerobuf:    .space 512

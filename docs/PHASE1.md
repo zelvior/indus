@@ -15,17 +15,17 @@ $ echo $?
 
 | Artifact | Size | Role |
 |---|---|---|
-| `compiler/indus.s` | 34 498 B | the whole stage-1 assembler, i386 assembly (1 546 lines) |
-| `compiler/indus` | 18 324 B | built binary — ELF32 i386, static, no libc, no shared libraries |
-| `compiler/pe_template.inc` | 10 371 B | generated from `seed.exe`: 512-byte header + 0xA0-byte `.idata` (4 imports) |
+| `compiler/indus.s` | 37 543 B | the whole stage-1 assembler, i386 assembly (1 649 lines) |
+| `compiler/indus` | 18 752 B | built binary — ELF32 i386, static, no libc, no shared libraries |
+| `compiler/pe_template.inc` | 10 443 B | generated from `seed.exe`: 512-byte header (with `.data` header patched in) + 0xA0-byte `.idata` (4 imports) |
 | `examples/hello.indus` | — | prints a line, exits 0 |
 | `examples/sum.indus` | — | loops 1..10, exits 55 |
 | `examples/upper.indus` | — | reads stdin with `ReadFile`, uppercases a–z, writes it back |
 | `examples/decimal.indus` | — | formats 1234 by repeated `div` into a buffer, byte stores |
 
-`sh tests/phase1.sh` → **134 passed, 0 failed**. Peak memory: the compiler completes
-with the address space capped at **256 KiB** (`ulimit -v 256`, asserted by the
-suite), i.e. four orders of magnitude inside the 1 GB XP budget.
+`sh tests/phase1.sh` → **154 passed, 0 failed**. Peak memory: the compiler completes
+with the address space capped at **384 KiB** (`ulimit -v 384`, asserted by the
+suite), i.e. three orders of magnitude inside the 1 GB XP budget.
 
 ---
 
@@ -84,6 +84,7 @@ Inside `data`, a line is `name: bytes "..."` or `name: dword <number>`.
 | Statement | Encoding | Notes |
 |---|---|---|
 | `push <reg>` | `50+rd` | |
+| `pop <reg>` | `58+rd` | |
 | `push <imm>` | `6A ib` / `68 id` | smallest form chosen automatically |
 | `mov <reg>, <reg>` | `89 /r` | |
 | `mov <reg>, <imm32>` | `B8+rd id` | |
@@ -91,6 +92,9 @@ Inside `data`, a line is `name: bytes "..."` or `name: dword <number>`.
 | `mov [<reg>], <reg>` | `89 /r` | store dword through a register |
 | `mov <reg8>, [<reg>]` | `8A /r` | `al cl dl bl`; load a byte |
 | `mov [<reg>], <reg8>` | `88 /r` | store a byte |
+| `mov <reg>, [ebx+<label>]` | `8B /r disp32` | load a dword from `.data` in one instruction |
+| `mov [ebx+<label>], <reg>` | `89 /r disp32` | store a dword to `.data` |
+| `mov <reg8>, [ebx+<label>]` / `mov [ebx+<label>], <reg8>` | `8A /r` / `88 /r` | byte forms of the two above |
 | `movzx <reg>, [<reg>]` | `0F B6 /r` | zero-extend a byte into a 32-bit register |
 | `lea <reg>, [ebx+<label>]` | `8D /r disp32` | `disp32` = label RVA, fixed up |
 | `call import0` | `FF 93 3C 20 00 00` | `GetStdHandle` via the IAT slot at `0x203C` |
@@ -115,25 +119,35 @@ Registers: `eax ecx edx ebx esp ebp esi edi` (x86 encoding order); byte register
 `al cl dl bl`. Numbers are decimal or `0x` hex, optionally negative (`push -11`).
 `[<reg>]` is one base register with no displacement; `esp` and `ebp` are refused as a
 base (`E_OPERAND`), because both need extra encoding bytes that this rung does not
-emit. Byte data is reached the same way: `lea edx, [ebx+buf]` then `mov al, [edx]`.
+emit. `[ebx+<label>]` is the one displacement form: `ebx` is `ImageBase` (the compiler
+emits a fixed prologue that loads it), so `[ebx+msg]` addresses `msg` directly, and the
+`disp32` is an absolute RVA fixed up once the label table is complete.
+
+Labels are 1–15 characters. Ordinary labels are defined once — a second definition
+is `E_DUP_LABEL` — but a **numbered local label** (`1:` … `9:`) may repeat: each digit
+counts its own definitions in source order, so `1:` is internally `.L1_1`, `.L1_2`, …,
+and a reference `1f` means the *next* definition of digit 1 while `1b` means the most
+recent one. That is what makes short local labels usable in a large hand-written
+program.
 
 ### Limits (enforced, reported as errors)
 
 | Limit | Value | Error |
 |---|---|---|
-| code + data bytes | 4096 (`.text` image) | `E_TEXT_FULL` |
-| labels | 64 | `E_TABLE_FULL` |
-| unresolved references | 128 | `E_TABLE_FULL` |
+| code bytes (`.text`) | 16 384 | `E_TEXT_FULL` |
+| data bytes (`.data`) | 32 768 | `E_DATA_FULL` |
+| labels (name 16 B + RVA 4 B each) | 256 | `E_TABLE_FULL` |
+| unresolved references (28 B each) | 512 | `E_TABLE_FULL` |
 | imports available | 4 (`import0..3`) | `E_UNDEFINED_LABEL` |
-| source size | 32 760 B (`MAXSRC` 0x8000 minus slack) | `E_SOURCE_FULL` |
+| source size | 131 064 B (`MAXSRC` 0x20000 minus slack) | `E_SOURCE_FULL` |
 
 ## 3. How the output is built
 
-The header is fixed; the rest is computed from the program. A program whose code
-fits in one 512-byte alignment unit still produces exactly **1536 bytes**, like
-`seed.exe`; a bigger program produces more pages of `.text` and the header fields
-follow it. The suite compiles a 1 212-byte program (2 560 bytes on disk) and
-asserts every field below.
+The header is fixed; the rest is computed from the program. A program with neither
+code nor data past one 512-byte page is 1536 bytes like `seed.exe`; a program with
+data gets a third section and is 2048 bytes; a program with more code gets more
+`.text` pages and the header fields follow it. The suite compiles a 1212-byte
+program (2560 bytes on disk) and asserts every field below.
 
 1. **Prologue**, always first (12 bytes), so user code can use `ebx` as the image
    base:
@@ -142,39 +156,45 @@ asserts every field below.
    5b                pop  ebx            ; ebx = image+5
    81 eb 05 10 00 00 sub  ebx, 0x1005    ; ebx = 0x00400000
    ```
-2. **User code and data** assembled into `.text`, starting at RVA `0x1000`.
+2. **Instructions** assembled into `.text` at RVA `0x1000`; **`bytes`/`dword`
+   data** into `.data` at RVA `0x3000`. Code is `RX`, data is `RW` and not
+   executable — the loader gate rejects any image where that is not true. This
+   matters on real Windows: an Indus program writes its buffers, and writing into
+   `.text` would fault on XP even though the test harness tolerates it.
 3. **Fixups**: forward references are recorded as `(offset, kind, name, line)`;
    after the last line, each is resolved (`rel32` for calls/jumps, absolute RVA for
-   `lea`) and patched into the section image.
-4. **Container**: `compiler/pe_template.inc` — `seed.exe`'s 512-byte header and the
-   regenerated `0xA0`-byte `.idata` (descriptor, ILT, IAT, hint/name table for four
-   `KERNEL32` imports), byte-for-byte.
+   `lea`) and patched into the section image. A jump or call aimed at a `.data`
+   label is refused with `E_LABEL_SECTION`, and an `entry` naming a data label with
+   `E_ENTRY_DATA`.
+4. **Container**: `compiler/pe_template.inc` — `seed.exe`'s 512-byte header, with
+   `NumberOfSections` and a `.data` section header patched in by the generator, plus
+   the regenerated `0xA0`-byte `.idata` (descriptor, ILT, IAT, hint/name table for
+   four `KERNEL32` imports), byte-for-byte.
 
 ### Sizing (all computed, nothing hard-coded)
 
 | Field | Value |
 |---|---|
-| `.text` VirtualSize | exact code+data length |
+| `.text` VirtualSize | exact code length |
 | `.text` SizeOfRawData | `align(textlen, 0x200)`, at least `0x200` |
 | `.text` PointerToRawData | `0x200` (right after the header) |
 | SizeOfCode | same as `.text` SizeOfRawData |
-| SizeOfInitializedData | `0x200` (the `.idata` alignment unit) |
 | `.idata` VirtualAddress / VirtualSize | `0x2000` / `0xA0` |
 | `.idata` PointerToRawData | `0x200 + textraw` |
-| AddressOfEntryPoint | `0x1000 + offset of the entry label` |
-| SizeOfImage | `0x3000` |
-| file size | `0x200 + textraw + 0x200` |
+| `.data` VirtualSize / SizeOfRawData | exact data length / `align(datalen, 0x200)` |
+| `.data` PointerToRawData | `0x400 + textraw` |
+| SizeOfInitializedData | `0x200 + dataraw` |
+| AddressOfEntryPoint | the entry label's own RVA |
+| NumberOfSections | `2` without data, `3` with |
+| SizeOfImage | `0x3000` without data, else `align(0x3000 + datalen, 0x1000)` |
+| file size | `0x200 + textraw + 0x200 + dataraw` |
 
 Reusing the proven container is deliberate: the header layout that Phase 0
-validated with 108 checks is the header layout every Indus executable gets, so a
-container defect cannot silently appear in a compiler-emitted binary. The template
-is regenerated from `seed.exe` by `tools/gen-pe-template.sh` (od + awk, with layout
-assertions on every `.idata` offset), and `tests/phase1.sh` fails if the committed
+validated is the header layout every Indus executable gets, so a container defect
+cannot silently appear in a compiler-emitted binary. The template is regenerated
+from `seed.exe` by `tools/gen-pe-template.sh` (od + awk, with assertions on every
+`.idata` and section-header offset), and `tests/phase1.sh` fails if the committed
 template drifts from the seed.
-
-Because `AddressOfEntryPoint` is where the `entry` label sits and the prologue is
-12 bytes first, a program whose first label is `start:` on the line right after the
-first statement gets entry `0x100C` — the test suite asserts exactly that.
 
 ## 4. Error report format
 
@@ -191,10 +211,15 @@ no partial executable is written to stdout. Every field is present:
 | `E_UNKNOWN_STATEMENT` | statement outside `text`/`data` | the statement |
 | `E_OPERAND` | wrong operand form (e.g. `mov eax` alone, `[esp]` as a base) | the statement |
 | `E_NO_ENTRY` | `entry` names a label that does not exist | the `entry` line |
+| `E_ENTRY_DATA` | `entry` names a `.data` label, so execution would start in data | the `entry` line |
 | `E_UNDEFINED_LABEL` | a reference never resolved | the line that made it |
+| `E_LABEL_SECTION` | a `jmp`/`call` target is a `.data` label | the line that made it |
 | `E_UNTERMINATED_STRING` | `bytes "` with no closing quote | the string's line |
-| `E_TEXT_FULL` | code + data exceeded 4096 bytes | the statement that overflowed |
-| `E_TABLE_FULL` | more than 64 labels or 128 references | the statement that overflowed |
+| `E_TEXT_FULL` | code exceeded 16 384 bytes | the statement that overflowed |
+| `E_DATA_FULL` | data exceeded 32 768 bytes | the statement that overflowed |
+| `E_TABLE_FULL` | more than 256 labels or 512 references | the statement that overflowed |
+| `E_NAME_LONG` | a label or reference name over 15 characters | the statement |
+| `E_DUP_LABEL` | the same label name defined twice | the second definition |
 | `E_SOURCE_FULL` | input larger than the compiler's source buffer | the first line that did not fit |
 
 Undefined-label and missing-entry reports point at the line the user wrote, not at
@@ -204,21 +229,24 @@ the `entry` statement records its own.
 `E_SOURCE_FULL` exists because the alternative is worse: an earlier build simply
 stopped reading at the buffer edge and compiled the prefix, which produced a binary
 that silently lacked the program's tail. Input that does not fit is now refused
-outright, with the line number where it ran out.
+outright, with the line number where it ran out. `E_LABEL_SECTION` and
+`E_ENTRY_DATA` exist for the same reason: a program that jumped into its own data
+would assemble happily and crash on the target.
 
 ## 5. What Phase 1 proves
 
 | Claim | Evidence |
 |---|---|
-| Indus source can become a PE32 executable | `hello.indus` → 1536-byte PE32 → runs |
-| the output is a *valid* Windows image, not just parseable | all 13 loader-conformance rules from `tests/pe_rules.sh` pass on every emitted binary, the same gate Phase 0 applies to the seed |
+| Indus source can become a PE32 executable | `hello.indus` → 2048-byte PE32 (3 sections) → runs |
+| the output is a *valid* Windows image, not just parseable | all 15 loader-conformance rules from `tests/pe_rules.sh` pass on every emitted binary, the same gate Phase 0 applies to the seed |
+| code is never writable and data is never executable | the gate fails any image whose section characteristics disagree; a program that writes a buffer therefore cannot work by accident on a writable `.text` |
 | control flow and fixups are correct | `sum.indus` loops 1..10 and exits 55, verified by exit code |
-| the container adapts to code that exceeds one page | a 1 212-byte program emits a 2 560-byte image with `SizeOfCode 0x600`, `.idata` at `0x800`, and still runs |
+| the container adapts to code that exceeds one page | a 1212-byte program emits a 2560-byte image with `SizeOfCode 0x600`, `.idata` at `0x800`, and still runs |
 | a program can read its input | `upper.indus` reads stdin through `ReadFile` one byte at a time and writes the uppercased result through `WriteFile` |
 | byte arithmetic and division work | `decimal.indus` divides 1234 down by 10, stores digits with `mov [edi], dl`, prints `1234` |
 | output is reproducible | same source twice → byte-identical; `TimeDateStamp` 0 |
-| failures are machine-readable and precise | 9 error classes, each asserted for code, line and envelope fields |
-| the compiler fits the XP budget | runs with a 256 KiB address-space cap, asserted by the suite |
+| failures are machine-readable and precise | 14 error classes, each asserted for code, line and envelope fields |
+| the compiler fits the XP budget | runs with a 384 KiB address-space cap, asserted by the suite |
 | no host language is involved | tree scan for `.py/.rs/.c/.cpp/.go/.js` returns nothing |
 
 ## 6. What Phase 1 does not do — plainly
@@ -228,9 +256,10 @@ outright, with the line number where it ran out.
   verification, no `if`/`while`, no string operations, no permissions model.
   Statements like `let x: int32 = 5` are not understood; that is Phase 2's front end
   and Phase 3's language.
-* **4096-byte code limit.** One `.text` section, no `.rdata`, no second data section.
-* **Four imports only**, fixed at link-of-the-template time; there is still no
-  general import-table generator (it is a fixed `.idata` blob with asserted offsets).
+* **16 KiB of code and 4 KiB of data per program.** One `.text` section, one `.data`
+  section, no `.rdata`, no `.bss` (uninitialised data would still be file bytes).
+* **Four imports only**, fixed in the template; there is still no general
+  import-table generator (it is a fixed `.idata` blob with asserted offsets).
 * **No relocations**: output loads at `0x400000` or not at all (`RELOCS_STRIPPED`),
   same as the seed.
 * **Compiler itself is a Linux ELF** for now (see §1); only its output is PE32.
@@ -263,16 +292,20 @@ objdump -p /tmp/hello.exe | sed -n '/Import Tables/,/^$/p'
 objdump -D -b pei-i386 -m i386 -M intel --start-address=0x401000 /tmp/hello.exe
 
 # full suites
-sh tests/phase0.sh     # 108 checks: the seed and the container gate
-sh tests/phase1.sh     # 134 checks: the compiler
+sh tests/phase0.sh     # 110 checks: the seed and the container gate
+sh tests/phase1.sh     # 154 checks: the compiler
+sh tests/phase2.sh     # 99 checks: the Phase 2 front end, written in Indus
 ```
 
-## 8. Next: Phase 2
+## 8. Phase 2
 
 Phase 2 writes the Indus front end — lexer, parser, incremental verifier with the
 structured error envelope — **in Indus**, and assembles it with stage 1. That is
 what turns the assembler subset into a language, and it is the first rung where
-Indus code (not assembly) is the input.
+Indus code (not assembly) is the input. That front end now exists and is green:
+`stage2/frontend.indus` verifies Indus programs and reports
+`{"status":"ok","lines":N,"statements":M,"labels":K}` or a one-line error object;
+see `docs/PHASE2.md`. Code generation from Indus is what remains before Phase 3.
 
 The groundwork for it is already in this rung, and it was added deliberately:
 `ReadFile` is imported (a compiler that cannot read its input cannot compile

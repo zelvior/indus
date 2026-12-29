@@ -68,7 +68,7 @@ section "2. stage 1 compiles examples/hello.indus"
 "$CC" < examples/hello.indus > "$TMP/hello.exe" 2> "$TMP/hello.err"
 eq "compiler exit code 0" "$?" "0"
 eq "no diagnostics on stderr" "$(wc -c < "$TMP/hello.err" | tr -d ' ')" "0"
-eq "output is 1536 bytes" "$(stat -c %s "$TMP/hello.exe")" "1536"
+eq "output is 2048 bytes (header + text + idata + data)" "$(stat -c %s "$TMP/hello.exe")" "2048"
 
 SEED="$TMP/hello.exe"
 
@@ -95,8 +95,15 @@ fi
 eq ".text SizeOfRawData = 0x200 (one alignment unit)" "$(le32 328)" "00000200"
 eq ".text PointerToRawData = 0x200 (after the header)" "$(le32 332)" "00000200"
 eq "SizeOfCode = 0x200"                               "$(le32 92)"  "00000200"
-eq "SizeOfInitializedData = 0x200"                    "$(le32 96)"  "00000200"
-eq "SizeOfImage covers header + text + idata"         "$(le32 144)" "00003000"
+eq "SizeOfInitializedData = idata + data (2 pages)"    "$(le32 96)"  "00000400"
+eq "NumberOfSections = 3 (text, idata, data)"         "$(le16 70)"  "0003"
+eq ".data VirtualSize = the program's data"           "$(le32 400)" "0000001e"
+eq ".data VirtualAddress = 0x3000"                    "$(le32 404)" "00003000"
+eq ".data SizeOfRawData = 0x200"                      "$(le32 408)" "00000200"
+eq ".data PointerToRawData = 0x600"                   "$(le32 412)" "00000600"
+eq ".data is writable and not executable"             "$(le32 428)" "c0000040"
+eq ".text stays read-only + executable"               "$(le32 348)" "60000020"
+eq "SizeOfImage covers header + text + idata + data"  "$(le32 144)" "00004000"
 eq ".idata VirtualSize = 0xA0"                        "$(le32 360)" "000000a0"
 eq ".idata SizeOfRawData = 0x200"                     "$(le32 368)" "00000200"
 eq ".idata PointerToRawData = 0x400"                  "$(le32 372)" "00000400"
@@ -260,24 +267,34 @@ end
 EOF
 expect_error "unterminated string" "$TMP/bad-string.indus" "E_UNTERMINATED_STRING" 7
 
+# Overflow trips where capacity runs out: prologue 12 B, MAXTEXT 0x4000, and the
+# fixture is `nop` (1 byte each) so the line number is exactly 5 + MAXTEXT - 12.
 {
     printf 'unit big\nentry start\ntext\nstart:\n'
     i=0
-    while [ "$i" -lt 4200 ]; do printf '  nop\n'; i=$((i + 1)); done
+    while [ "$i" -lt 16450 ]; do printf 'nop\n'; i=$((i + 1)); done
     printf 'end\nend\n'
 } > "$TMP/big.indus"
-# overflow trips where capacity runs out: prologue 12 bytes, MAXTEXT 0x1000
-expect_error "text section overflow" "$TMP/big.indus" "E_TEXT_FULL" $((5 + 4096 - 12))
+expect_error "text section overflow" "$TMP/big.indus" "E_TEXT_FULL" $((5 + 16384 - 12))
+
+# The data buffer has its own ceiling: one long `bytes` string packs one byte per
+# source byte, so a single line overruns MAXDATA 0x8000.
+BIGD=$(awk 'BEGIN { for (i = 0; i < 33000; i++) printf "a" }')
+{
+    printf 'unit big\nentry start\ntext\nstart:\n  ret\ndata\n'
+    printf 'blob: bytes "%s"\n' "$BIGD"
+    printf 'end\nend\n'
+} > "$TMP/bigdata.indus"
+expect_error "data section overflow" "$TMP/bigdata.indus" "E_DATA_FULL" 7
 
 # ------------------------------------------------------------- 8. boundaries
 section "9. purity and integrity"
 
-# memory budget: the tool must fit a 256 KiB address space on the target class
-( ulimit -v 256; "$CC" < examples/upper.indus > "$TMP/mem.exe" 2>/dev/null )
-eq "compiler completes inside a 256 KiB address space" "$?" "0"
-eq "and the capped run still emits a valid 1536-byte image" \
-   "$(stat -c %s "$TMP/mem.exe")" "1536"
-
+# memory budget: the tool must fit a 384 KiB address space on the target class
+( ulimit -v 384; "$CC" < examples/upper.indus > "$TMP/mem.exe" 2>/dev/null )
+eq "compiler completes inside a 384 KiB address space" "$?" "0"
+eq "and the capped run still emits a valid 2048-byte image" \
+   "$(stat -c %s "$TMP/mem.exe")" "2048"
 HOSTSRC=$(find . -path ./.git -prune -o -type f \( -name '*.py' -o -name '*.rs' -o -name '*.c' -o -name '*.cpp' -o -name '*.go' -o -name '*.js' \) -print 2>/dev/null | wc -l)
 eq "no Python/Rust/C/Go/JS sources in the tree" "$(printf '%s' "$HOSTSRC" | tr -d ' ')" "0"
 if sha256sum -c SHA256SUMS > /dev/null 2>&1; then

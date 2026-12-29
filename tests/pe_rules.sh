@@ -96,6 +96,33 @@ r_overlap() {
         awk 'NR > 1 && $1 < prev { bad = 1 } { prev = $2 } END { exit bad + 0 }'
 }
 
+# r_sec_bit <index> <bit> <want>: section <index>'s characteristics bit
+# (29 = execute, 30 = read, 31 = write). Bit tests stay inside $(( )) because
+# dash's `[` builtin rejects 0x80000000 as an operand.
+r_sec_bit() {
+    _ch=$(sec_fields "$1" | cut -d' ' -f5)
+    [ $(((_ch >> $2) & 1)) -eq "$3" ]
+}
+
+# code must never be writable, and no non-code section may be executable
+r_wx() {
+    [ "$(nsec)" -ge 2 ] || return 1
+    r_sec_bit 0 29 1 || return 1
+    r_sec_bit 0 31 0 || return 1
+    _i=1
+    while [ "$_i" -lt "$(nsec)" ]; do
+        r_sec_bit "$_i" 29 0 || return 1
+        _i=$((_i + 1))
+    done
+    return 0
+}
+
+# a .data section, when present, must be writable and readable
+r_data_rw() {
+    [ "$(nsec)" -ge 3 ] || return 0
+    r_sec_bit 2 31 1 && r_sec_bit 2 30 1
+}
+
 r_subsys()   { [ "$((0x$(le16 136)))" -lt 6 ]; }
 r_machine()  { [ "$(le16 68)" = "014c" ] && [ "$(le16 88)" = "010b" ]; }
 
@@ -114,6 +141,8 @@ run_all_rules() {
     check_rule "sections do not overlap in memory"                       r_overlap
     check_rule "subsystem version predates Vista (XP-compatible)"        r_subsys
     check_rule "PE32 magic matches the i386 machine type"                r_machine
+    check_rule "code is executable but not writable, data not executable" r_wx
+    check_rule ".data, when present, is writable and readable"            r_data_rw
 }
 
 check_rule() {  # <label> <predicate>
