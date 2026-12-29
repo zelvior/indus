@@ -66,15 +66,15 @@ and code, and accept a corpus of valid programs, on a 1 GB machine.
 Indus compiles itself. The fixpoint test is byte equality, and it passes:
 
 ```
-stage1  = ./compiler/indus < stage2/compiler.indus        # 11 264-byte PE32
-stage2  = tests/pe_loader stage1 < stage2/compiler.indus  # the same 11 264 bytes
+stage1  = ./compiler/indus < stage2/compiler.indus        # 11 776-byte PE32
+stage2  = tests/pe_loader stage1 < stage2/compiler.indus  # the same 11 776 bytes
 stage3  = tests/pe_loader stage2 < stage2/compiler.indus  # still the same bytes
 sha256(stage1) == sha256(stage2) == sha256(stage3)
-     52fb4011a74e234efb01bfc20a41893b6311e765e5ee71789b92ef74169514fd
+     66dc02c9330cd1333db16a621ee4c4f3186a3f3071badfb24f8bac2b915bb1f8
 ```
 
 Stage 2 also reproduces stage 1's output *and* its diagnostics byte for byte on the
-examples, on 34 instruction/operand forms and on 14 error classes, so the two are
+examples, on 50 instruction/operand forms and on 14 error classes, so the two are
 interchangeable compilers rather than merely similar ones. `sh tests/phase3.sh`
 asserts all of it, including an end-to-end self-hosted build (`stage 3` → `hello.exe`
 → runs). Details, and the bugs byte-identity exposed, are in `docs/PHASE3.md`.
@@ -86,7 +86,7 @@ i386 ELF assembled by binutils, because something has to assemble the first
 ## Phase 4 — the compiler you deploy (done)
 
 The ladder's output is committed as an artifact and tested as one:
-`bootstrap/indus.exe`, 11 264 bytes of i386 PE32, whose only imports are four
+`bootstrap/indus.exe`, 11 776 bytes of i386 PE32, whose only imports are four
 `KERNEL32` calls. Stage 1 produces it byte for byte from `stage2/compiler.indus`,
 it regenerates itself from that source, and it builds `hello.exe` with `as` and `ld`
 removed from `PATH`. Deploying Indus is copying one file:
@@ -95,7 +95,7 @@ removed from `PATH`. Deploying Indus is copying one file:
 indus.exe < hello.indus > hello.exe
 ```
 
-`sh tests/phase4.sh` (64 checks) asserts all of it. `docs/PHASE4.md` §3 states the
+`sh tests/phase4.sh` (65 checks) asserts all of it. `docs/PHASE4.md` §3 states the
 remaining dependency exactly -- one binutils step, needed only to rebuild
 `compiler/indus` from `compiler/indus.s` -- and §4 lists the three routes to remove
 it.

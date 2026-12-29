@@ -51,7 +51,7 @@ section "1. stage 1 assembles the Indus compiler"
 "$CC" < "$SRC" > "$CC1" 2> "$TMP/cc1.err"
 eq "stage 1 assembles stage2/compiler.indus (exit 0)" "$?" "0"
 eq "no diagnostics on stderr" "$(wc -c < "$TMP/cc1.err" | tr -d ' ')" "0"
-eq "stage 2 image is 11264 bytes" "$(stat -c %s "$CC1")" "11264"
+eq "stage 2 image is 11776 bytes" "$(stat -c %s "$CC1")" "11776"
 
 SEED="$CC1"
 eq "machine is i386 (0x014C)"       "$(le16 68)"  "014c"
@@ -96,7 +96,7 @@ same() {
     fi
 }
 
-for f in examples/hello.indus examples/sum.indus examples/upper.indus examples/decimal.indus; do
+for f in examples/hello.indus examples/sum.indus examples/upper.indus examples/decimal.indus examples/bits.indus; do
     same "$f" "$f: identical image and diagnostics"
 done
 
@@ -114,6 +114,9 @@ for form in \
     "xor eax,eax" "add eax,ebx" "add eax,1" "sub eax,32" "cmp eax,ebx" "cmp al,97" \
     "inc edi" "dec edi" "imul eax,ebx,4" "imul eax,ebx" "div ecx" "test eax,eax" \
     "jmp qq" "jne qq" "je qq" "jb qq" "jbe qq" "ja qq" "jae qq" \
+    "jl qq" "jge qq" "jle qq" "jg qq" \
+    "and eax,ebx" "and eax,255" "or eax,ebx" "or eax,-1" "xor eax,4095" \
+    "not eax" "neg edi" "shl eax,3" "shr ebx,2" \
     "call qq" "call import0" "call import1" "call import2" "call import3"
 do
     probe "$form"

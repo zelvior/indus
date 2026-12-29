@@ -936,6 +936,46 @@ instr:
     call    streq
     test    eax, eax
     jnz     ins_movzx
+    mov     esi, OFFSET i_jl
+    call    streq
+    test    eax, eax
+    jnz     ins_jl
+    mov     esi, OFFSET i_jge
+    call    streq
+    test    eax, eax
+    jnz     ins_jge
+    mov     esi, OFFSET i_jle
+    call    streq
+    test    eax, eax
+    jnz     ins_jle
+    mov     esi, OFFSET i_jg
+    call    streq
+    test    eax, eax
+    jnz     ins_jg
+    mov     esi, OFFSET i_and
+    call    streq
+    test    eax, eax
+    jnz     ins_and
+    mov     esi, OFFSET i_or
+    call    streq
+    test    eax, eax
+    jnz     ins_or
+    mov     esi, OFFSET i_not
+    call    streq
+    test    eax, eax
+    jnz     ins_not
+    mov     esi, OFFSET i_neg
+    call    streq
+    test    eax, eax
+    jnz     ins_neg
+    mov     esi, OFFSET i_shl
+    call    streq
+    test    eax, eax
+    jnz     ins_shl
+    mov     esi, OFFSET i_shr
+    call    streq
+    test    eax, eax
+    jnz     ins_shr
     jmp     err_unknown
 
 ins_pop:
@@ -1289,21 +1329,60 @@ ins_call:
     jmp     stmt_done
 
 ins_xor:
+    mov     dword ptr [r_op], 6
+    mov     dword ptr [r_op2], 0x31
+    jmp     ins_alu
+ins_and:
+    mov     dword ptr [r_op], 4
+    mov     dword ptr [r_op2], 0x21
+    jmp     ins_alu
+ins_or:
+    mov     dword ptr [r_op], 1
+    mov     dword ptr [r_op2], 0x09
+    jmp     ins_alu
+
+/* not / neg: F7 /2 and F7 /3, mod=11, one register operand */
+ins_not:
+    mov     dword ptr [r_op], 2
+    jmp     ins_unary
+ins_neg:
+    mov     dword ptr [r_op], 3
+ins_unary:
+    call    rd_reg
+    cmp     eax, -1
+    je      err_operand
+    mov     [r_dst], eax
+    mov     al, 0xf7
+    call    eb
+    mov     eax, [r_op]
+    shl     eax, 3
+    or      eax, [r_dst]
+    or      eax, 0xc0
+    call    eb
+    jmp     stmt_done
+
+/* shl / shr by an immediate count: C1 /4 ib and C1 /5 ib */
+ins_shl:
+    mov     dword ptr [r_op], 4
+    jmp     ins_shift
+ins_shr:
+    mov     dword ptr [r_op], 5
+ins_shift:
     call    rd_reg
     cmp     eax, -1
     je      err_operand
     mov     [r_dst], eax
     call    skip_sep
-    call    rd_reg
-    cmp     eax, -1
-    je      err_operand
-    mov     [r_src], eax
-    mov     al, 0x31
+    call    rd_num
+    mov     [r_imm], eax
+    mov     al, 0xc1
     call    eb
-    mov     eax, [r_src]
+    mov     eax, [r_op]
     shl     eax, 3
     or      eax, [r_dst]
     or      eax, 0xc0
+    call    eb
+    mov     eax, [r_imm]
     call    eb
     jmp     stmt_done
 
@@ -1433,6 +1512,18 @@ ins_ja:
     jmp     ins_jcc
 ins_jae:
     mov     dword ptr [r_op], 0x83
+    jmp     ins_jcc
+ins_jl:
+    mov     dword ptr [r_op], 0x8c
+    jmp     ins_jcc
+ins_jge:
+    mov     dword ptr [r_op], 0x8d
+    jmp     ins_jcc
+ins_jle:
+    mov     dword ptr [r_op], 0x8e
+    jmp     ins_jcc
+ins_jg:
+    mov     dword ptr [r_op], 0x8f
 ins_jcc:
     call    rd_ident
     cmp     eax, 0
@@ -1796,6 +1887,16 @@ i_div:      .asciz "div"
 i_test:     .asciz "test"
 i_movzx:    .asciz "movzx"
 i_dec:      .asciz "dec"
+i_jl:       .asciz "jl"
+i_jge:      .asciz "jge"
+i_jle:      .asciz "jle"
+i_jg:       .asciz "jg"
+i_and:      .asciz "and"
+i_or:       .asciz "or"
+i_not:      .asciz "not"
+i_neg:      .asciz "neg"
+i_shl:      .asciz "shl"
+i_shr:      .asciz "shr"
 
 n_import0:  .asciz "import0"
 n_import1:  .asciz "import1"

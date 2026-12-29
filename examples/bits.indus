@@ -1,0 +1,66 @@
+unit bits
+entry start
+text
+start:
+  xor eax, eax          # total = 0
+  mov edx, 8            # i = 8
+acc:
+  mov ecx, edx          # ecx = i
+  shl ecx, 3            #   i * 8
+  not ecx               #   -(i * 8) - 1
+  inc ecx               #   -(i * 8)
+  neg ecx               #   i * 8
+  shr ecx, 1            #   i * 4
+  add eax, ecx          #   total += i * 4
+  sub edx, 1
+  cmp edx, 0
+  jg acc                # while i > 0, signed
+  and eax, 0xffff       # keep the low 16 bits
+  neg eax               # total -> negative
+  cmp eax, 0
+  jl wasneg             # signed: it really is below zero
+  jmp print
+wasneg:
+  neg eax               # and back to positive
+print:
+  or eax, 0             # no-op, but exercises 'or' with an immediate
+  mov edi, eax          # keep the total across the handle call
+  push -11
+  call import0
+  mov esi, eax
+  mov eax, edi          # dividend
+  lea edi, [ebx+endbuf]
+  mov ecx, 10
+digits:
+  xor edx, edx
+  div ecx
+  add edx, 48
+  dec edi
+  mov [edi], dl
+  cmp eax, 0
+  jne digits
+  push 0
+  lea eax, [ebx+written]
+  push eax
+  lea ecx, [ebx+endbuf]
+  sub ecx, edi
+  push ecx
+  push edi
+  push esi
+  call import1
+  lea edi, [ebx+nl]
+  push 0
+  lea eax, [ebx+written]
+  push eax
+  push 2
+  push edi
+  push esi
+  call import1
+  push 0
+  call import2
+data
+endbuf: dword 0
+written: dword 0
+nl: bytes "\r\n"
+end
+end

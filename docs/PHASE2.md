@@ -105,7 +105,7 @@ Every error is one JSON object with `code`, `line`, `expected`, `actual` and a
 ```
 ./compiler/indus < stage2/frontend.indus > /tmp/frontend.exe   # stage 1 builds it
 tests/pe_loader /tmp/frontend.exe < examples/sum.indus         # run it
-sh tests/phase2.sh                                             # 99 checks
+sh tests/phase2.sh                                             # 101 checks
 ```
 
 `tests/phase2.sh` asserts, among other things:

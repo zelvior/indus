@@ -2,7 +2,7 @@
 # Indus Phase 4 acceptance suite: the compiler you actually deploy.
 #
 # What is under test
-#   bootstrap/indus.exe   the Indus compiler as one i386 PE32 binary (11 264 B),
+#   bootstrap/indus.exe   the Indus compiler as one i386 PE32 binary (11 776 B),
 #                         the exact image the ladder produces from
 #                         stage2/compiler.indus
 #
@@ -50,7 +50,7 @@ CC1="$TMP/cc1.exe"
 section "1. the shipped compiler is what the ladder produces"
 
 eq "bootstrap/indus.exe exists"           "$([ -f "$BOOT" ] && echo yes || echo no)" "yes"
-eq "it is an i386 PE32 image of 11264 B"  "$(stat -c %s "$BOOT")" "11264"
+eq "it is an i386 PE32 image of 11776 B"  "$(stat -c %s "$BOOT")" "11776"
 
 "$CC" < "$SRC" > "$CC1" 2> "$TMP/cc1.err"
 eq "stage 1 rebuilds it (exit 0)"         "$?" "0"
@@ -119,7 +119,7 @@ fi
 # ------------------------------------------------------ 3. it compiles programs
 section "3. the shipped compiler compiles real programs"
 
-for f in examples/hello.indus examples/sum.indus examples/upper.indus examples/decimal.indus; do
+for f in examples/hello.indus examples/sum.indus examples/upper.indus examples/decimal.indus examples/bits.indus; do
     _name=$(basename "$f" .indus)
     "$LOADER" "$BOOT" < "$f" > "$TMP/$_name.exe" 2> "$TMP/$_name.err"
     _rc=$?

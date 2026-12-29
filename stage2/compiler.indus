@@ -1110,7 +1110,83 @@ d23: lea edi, [ebx+k_dec]
   add eax, 0x48
   call eb
   jmp stmt_done
-d24: jmp err_unknown
+d24: lea edi, [ebx+k_jl]
+  call name_is
+  cmp eax, 0
+  je d25
+  mov eax, 0x8c
+  call ins_jcc
+  jmp stmt_done
+d25: lea edi, [ebx+k_jge]
+  call name_is
+  cmp eax, 0
+  je d26
+  mov eax, 0x8d
+  call ins_jcc
+  jmp stmt_done
+d26: lea edi, [ebx+k_jle]
+  call name_is
+  cmp eax, 0
+  je d27
+  mov eax, 0x8e
+  call ins_jcc
+  jmp stmt_done
+d27: lea edi, [ebx+k_jg]
+  call name_is
+  cmp eax, 0
+  je d28
+  mov eax, 0x8f
+  call ins_jcc
+  jmp stmt_done
+d28: lea edi, [ebx+k_and]
+  call name_is
+  cmp eax, 0
+  je d29
+  mov eax, 4
+  mov [ebx+r_op], eax
+  mov eax, 0x21
+  mov [ebx+r_op2], eax
+  call ins_alu
+  jmp stmt_done
+d29: lea edi, [ebx+k_or]
+  call name_is
+  cmp eax, 0
+  je d30
+  mov eax, 1
+  mov [ebx+r_op], eax
+  mov eax, 0x09
+  mov [ebx+r_op2], eax
+  call ins_alu
+  jmp stmt_done
+d30: lea edi, [ebx+k_not]
+  call name_is
+  cmp eax, 0
+  je d31
+  mov eax, 2
+  call ins_unary
+  jmp stmt_done
+d31: lea edi, [ebx+k_neg]
+  call name_is
+  cmp eax, 0
+  je d32
+  mov eax, 3
+  call ins_unary
+  jmp stmt_done
+d32: lea edi, [ebx+k_shl]
+  call name_is
+  cmp eax, 0
+  je d33
+  mov eax, 4
+  call ins_shift
+  jmp stmt_done
+d33: lea edi, [ebx+k_shr]
+  call name_is
+  cmp eax, 0
+  je d34
+  mov eax, 5
+  call ins_shift
+  jmp stmt_done
+d34: jmp err_unknown
 
 # rmrr_dst: 0xc0 | r_dst<<3 | r_src  (imul puts the destination in reg)
 rmrr_dst:
@@ -1132,19 +1208,41 @@ rmrr:
   call eb
   ret
 
+# xor shares the alu path so it also accepts an immediate: 31 /r or 81 /6 id
 ins_xor:
+  mov eax, 6
+  mov [ebx+r_op], eax
+  mov eax, 0x31
+  mov [ebx+r_op2], eax
+  jmp ins_alu
+
+# ins_unary: eax = group digit (2 not, 3 neg) -> F7 /digit, mod 11
+ins_unary:
+  mov [ebx+r_op], eax
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  mov [ebx+r_dst], eax
+  mov eax, 0xf7
+  call eb
+  call rmdigit
+  ret
+
+# ins_shift: eax = group digit (4 shl, 5 shr) -> C1 /digit ib
+ins_shift:
+  mov [ebx+r_op], eax
   call rd_reg
   cmp eax, -1
   je err_operand
   mov [ebx+r_dst], eax
   call skip_sep
-  call rd_reg
-  cmp eax, -1
-  je err_operand
-  mov [ebx+r_src], eax
-  mov eax, 0x31
+  call rd_num
+  mov [ebx+r_imm], eax
+  mov eax, 0xc1
   call eb
-  call rmrr
+  call rmdigit
+  mov eax, [ebx+r_imm]
+  call eb
   ret
 
 # ins_alu: r_op = group digit, r_op2 = reg,reg opcode
@@ -1874,6 +1972,16 @@ k_div: bytes "div\0"
 k_test: bytes "test\0"
 k_movzx: bytes "movzx\0"
 k_dec: bytes "dec\0"
+k_jl: bytes "jl\0"
+k_jge: bytes "jge\0"
+k_jle: bytes "jle\0"
+k_jg: bytes "jg\0"
+k_and: bytes "and\0"
+k_or: bytes "or\0"
+k_not: bytes "not\0"
+k_neg: bytes "neg\0"
+k_shl: bytes "shl\0"
+k_shr: bytes "shr\0"
 n_ebx: bytes "ebx\0"
 n_import0: bytes "import0\0"
 n_import1: bytes "import1\0"

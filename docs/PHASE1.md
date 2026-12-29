@@ -23,7 +23,7 @@ $ echo $?
 | `examples/upper.indus` | — | reads stdin with `ReadFile`, uppercases a–z, writes it back |
 | `examples/decimal.indus` | — | formats 1234 by repeated `div` into a buffer, byte stores |
 
-`sh tests/phase1.sh` → **155 passed, 0 failed**. Peak memory: the compiler completes
+`sh tests/phase1.sh` → **192 passed, 0 failed**. Peak memory: the compiler completes
 with the address space capped at **512 KiB** (`ulimit -v 512`, asserted by the
 suite), i.e. two orders of magnitude inside the 1 GB XP budget. The cap moved up
 from 384 KiB in Phase 3, when the label and fixup tables were widened to 1024 × 20 B
@@ -85,6 +85,10 @@ Inside `data`, a line is `name: bytes "..."` or `name: dword <number>`.
 
 ### Instructions stage 1 encodes
 
+The complete set is 35 mnemonics; `docs/ISA.md` gives the family breakdown, the
+encoder invariants (fixed-width immediates, `rel32`-only branches) and the list of
+what is still missing.
+
 | Statement | Encoding | Notes |
 |---|---|---|
 | `push <reg>` | `50+rd` | |
@@ -107,8 +111,13 @@ Inside `data`, a line is `name: bytes "..."` or `name: dword <number>`.
 | `call import3` | `FF 93 48 20 00 00` | `ReadFile` at `0x2048` |
 | `call <label>` | `E8 rel32` | rel32 fixed up |
 | `jmp <label>` | `E9 rel32` | |
-| `jne`/`je`/`jb`/`jbe`/`ja`/`jae <label>` | `0F 8x rel32` | |
-| `xor <reg>, <reg>` | `31 /r` | |
+| `jne`/`je`/`jb`/`jbe`/`ja`/`jae <label>` | `0F 8x rel32` | unsigned conditions, `CF`/`ZF` |
+| `jl`/`jge`/`jle`/`jg <label>` | `0F 8C`/`8D`/`8E`/`8F rel32` | signed conditions, `SF`/`OF` |
+| `xor <reg>, <reg>` / `<reg>, <imm32>` | `31 /r` / `81 /6 id` | |
+| `and <reg>, <reg>` / `<reg>, <imm32>` | `21 /r` / `81 /4 id` | |
+| `or <reg>, <reg>` / `<reg>, <imm32>` | `09 /r` / `81 /1 id` | |
+| `not <reg>` / `neg <reg>` | `F7 /2` / `F7 /3` | one register, mod 11 |
+| `shl <reg>, <imm8>` / `shr <reg>, <imm8>` | `C1 /4 ib` / `C1 /5 ib` | logical shifts; count is a literal |
 | `add <reg>, <reg>` / `<reg>, <imm32>` | `01 /r` / `81 /0 id` | |
 | `sub <reg>, <reg>` / `<reg>, <imm32>` | `29 /r` / `81 /5 id` | |
 | `cmp <reg>, <reg>` / `<reg>, <imm32>` | `39 /r` / `81 /7 id` | |
@@ -254,6 +263,7 @@ would assemble happily and crash on the target.
 | the container adapts to code that exceeds one page | a 1212-byte program emits a 2560-byte image with `SizeOfCode 0x600`, `.idata` at `0x800`, and still runs |
 | a program can read its input | `upper.indus` reads stdin through `ReadFile` one byte at a time and writes the uppercased result through `WriteFile` |
 | byte arithmetic and division work | `decimal.indus` divides 1234 down by 10, stores digits with `mov [edi], dl`, prints `1234` |
+| bit manipulation and signed control flow work | `bits.indus` builds 144 with `shl`/`shr`/`not`/`neg`/`and`/`or` across a `jg`-controlled loop and prints it; a signed-branch probe exits 7 only if `jl`/`jg`/`jle`/`jge` follow `SF`/`OF` and not `CF` |
 | output is reproducible | same source twice → byte-identical; `TimeDateStamp` 0 |
 | failures are machine-readable and precise | 14 error classes, each asserted for code, line and envelope fields |
 | the compiler fits the XP budget | runs with a 512 KiB address-space cap, asserted by the suite |
@@ -266,7 +276,7 @@ would assemble happily and crash on the target.
   verification, no `if`/`while`, no string operations, no permissions model.
   Statements like `let x: int32 = 5` are not understood; that is Phase 2's front end
   and Phase 3's language.
-* **16 KiB of code and 4 KiB of data per program.** One `.text` section, one `.data`
+* **16 KiB of code and 32 KiB of data per program.** One `.text` section, one `.data`
   section, no `.rdata`, no `.bss` (uninitialised data would still be file bytes).
 * **Four imports only**, fixed in the template; there is still no general
   import-table generator (it is a fixed `.idata` blob with asserted offsets).
@@ -275,8 +285,9 @@ would assemble happily and crash on the target.
 * **Compiler itself is a Linux ELF** for now (see §1); only its output is PE32.
 * **binutils is still required to build stage 1**; removing that is the Phase 3
   fixpoint, not something achieved here.
-* No shifts, no two-register `imul`, no `[reg+disp]` / `[reg+reg]` addressing, no
-  `esp`/`ebp` base registers, no `push`/`pop` of byte registers.
+* No `[reg+disp]` / `[reg+reg]` addressing, no `esp`/`ebp` base registers, no
+  `push`/`pop` of byte registers, no variable shift counts, no sign-extending load,
+  no signed `idiv`. `docs/ISA.md` §5 lists the remaining gaps and what each blocks.
 
 ## 7. Reproduce
 
@@ -304,7 +315,7 @@ objdump -D -b pei-i386 -m i386 -M intel --start-address=0x401000 /tmp/hello.exe
 # full suites
 sh tests/phase0.sh     # 110 checks: the seed and the container gate
 sh tests/phase1.sh     # 154 checks: the compiler
-sh tests/phase2.sh     # 99 checks: the Phase 2 front end, written in Indus
+sh tests/phase2.sh     # 101 checks: the Phase 2 front end, written in Indus
 ```
 
 ## 8. Phase 2

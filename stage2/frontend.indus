@@ -665,7 +665,7 @@ find_label:
 mnem_find:
   xor edx, edx
   lea edi, [ebx+mntab]
-1: cmp edx, 25
+1: cmp edx, 35
   jae 9f
   push edx
   push edi
@@ -878,6 +878,26 @@ mn_test: bytes "test\0\0\0\0"
 mn_dec: bytes "dec\0\0\0\0\0"
   bytes "1\0\0\0"
 mn_movzx: bytes "movzx\0\0\0"
+  bytes "2\0\0\0"
+mn_jl: bytes "jl\0\0\0\0\0\0"
+  bytes "1\0\0\0"
+mn_jge: bytes "jge\0\0\0\0\0"
+  bytes "1\0\0\0"
+mn_jle: bytes "jle\0\0\0\0\0"
+  bytes "1\0\0\0"
+mn_jg: bytes "jg\0\0\0\0\0\0"
+  bytes "1\0\0\0"
+mn_and: bytes "and\0\0\0\0\0"
+  bytes "2\0\0\0"
+mn_or: bytes "or\0\0\0\0\0\0"
+  bytes "2\0\0\0"
+mn_not: bytes "not\0\0\0\0\0"
+  bytes "1\0\0\0"
+mn_neg: bytes "neg\0\0\0\0\0"
+  bytes "1\0\0\0"
+mn_shl: bytes "shl\0\0\0\0\0"
+  bytes "2\0\0\0"
+mn_shr: bytes "shr\0\0\0\0\0"
   bytes "2\0\0\0"
 k_unit: bytes "unit\0"
 k_entry: bytes "entry\0"

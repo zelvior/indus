@@ -189,6 +189,76 @@ run_all_rules
 tests/pe_loader "$TMP/bulk.exe" > /dev/null 2>&1
 eq "bulk.exe runs (600 = 0x258, exit codes are 8-bit)" "$?" "88"
 
+# --------------------------------- 6c. bit manipulation and signed branches
+section "6c. and, or, not, neg, shl, shr, jl, jge, jle, jg"
+
+"$CC" < examples/bits.indus > "$TMP/bits.exe" 2>/dev/null
+eq "bits.indus compiles" "$?" "0"
+tests/pe_loader "$TMP/bits.exe" > "$TMP/bits.txt" 2>/dev/null
+eq "bits.exe prints 144 (8..1 halved and summed through not/neg/shl/shr)" \
+   "$(od -An -c "$TMP/bits.txt" | tr -s ' ')" " 1 4 4 \\r \\n"
+SEED="$TMP/bits.exe"
+run_all_rules
+
+# every signed branch, with immediates chosen so that a CF-based (unsigned)
+# encoding would take the wrong side: -1 < 1 and 1 > -1 by SF/OF, but
+# 0xffffffff is the largest and 1 the smallest by CF.
+cat > "$TMP/sgn.indus" <<'EOF'
+unit sgn
+entry start
+text
+start:
+  mov eax, -1
+  cmp eax, 1
+  jl 1f
+  push 10
+  call import2
+1: mov eax, 1
+  cmp eax, -1
+  jg 2f
+  push 20
+  call import2
+2: mov eax, -8
+  cmp eax, 3
+  jle 3f
+  push 30
+  call import2
+3: mov eax, 0
+  sub eax, 1
+  cmp eax, 0
+  jge failneg
+  mov eax, 0
+  cmp eax, 0
+  jge 4f
+  push 50
+  call import2
+4: push 7
+  call import2
+failneg:
+  push 40
+  call import2
+end
+end
+EOF
+"$CC" < "$TMP/sgn.indus" > "$TMP/sgn.exe" 2>/dev/null
+eq "signed-branch probe compiles" "$?" "0"
+tests/pe_loader "$TMP/sgn.exe" > /dev/null 2>&1
+eq "jl/jg/jle taken and jge both ways on negative values (exit 7)" "$?" "7"
+SEED="$TMP/sgn.exe"
+run_all_rules
+
+# the immediate forms are fixed-width: 81 /digit id, never 83 or the
+# accumulator shortcuts, so the encoding of an operand never depends on its value
+printf 'unit w\nentry start\ntext\nstart:\n  and eax,255\n  or ecx,-1\n  xor esi,4096\n  not eax\n  neg edi\n  shl eax,3\n  shr ebx,2\n  nop\nend\nend\n' > "$TMP/wide.indus"
+"$CC" < "$TMP/wide.indus" > "$TMP/wide.exe" 2>/dev/null
+eq "and/or/xor/not/neg/shl/shr compile" "$?" "0"
+eq "and/or/xor use 81 /digit id and not/neg F7 /2,/3" \
+   "$(od -An -tx1 -j 524 -N 22 "$TMP/wide.exe" | tr -d ' \n')" \
+   "81e0ff00000081c9ffffffff81f600100000f7d0f7df"
+eq "shl/shr use C1 /4 ib and C1 /5 ib" \
+   "$(od -An -tx1 -j 546 -N 6 "$TMP/wide.exe" | tr -d ' \n')" \
+   "c1e003c1eb02"
+
 # ------------------------------------------------------------ 7. determinism
 section "7. determinism"
 

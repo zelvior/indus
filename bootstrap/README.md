@@ -1,6 +1,6 @@
 # bootstrap/ — the compiler as a single PE32 binary
 
-`indus.exe` is the Indus compiler: an 11 264-byte i386 PE32 executable, the exact
+`indus.exe` is the Indus compiler: an 11 776-byte i386 PE32 executable, the exact
 image the bootstrap ladder produces from `stage2/compiler.indus`. It needs nothing
 but `KERNEL32.dll` (`GetStdHandle`, `WriteFile`, `ExitProcess`, `ReadFile`) — no CRT,
 no runtime library, no installer, no host language.
@@ -20,7 +20,7 @@ what it claims to be:
 | it is what the ladder produces | `./compiler/indus < stage2/compiler.indus` is byte-identical to this file |
 | it rebuilds itself from its own source | `tests/pe_loader indus.exe < stage2/compiler.indus` is byte-identical to this file |
 | the ladder below it is reproducible | `compiler/indus` rebuilds bit-identically from `compiler/indus.s` with `as`/`ld` |
-| it compiles real programs | the four examples come out byte-identical to stage 1's, and run |
+| it compiles real programs | all five examples come out byte-identical to stage 1's, and run |
 | it needs no assembler or linker | it builds `hello.exe` with no `as`/`ld` on `PATH` |
 
 Rebuild it with:
@@ -29,6 +29,6 @@ Rebuild it with:
 ./compiler/indus < stage2/compiler.indus > bootstrap/indus.exe
 ```
 
-Verify everything with `sh tests/phase4.sh`. The remaining non-Indus dependency in a
+Verify everything with `sh tests/phase4.sh` (65 checks). The remaining non-Indus dependency in a
 from-scratch rebuild — `compiler/indus` is still an ELF assembled by binutils, because
 something has to assemble the first `.indus` file — is scoped in `docs/PHASE4.md`.
