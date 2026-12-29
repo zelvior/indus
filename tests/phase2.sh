@@ -460,8 +460,10 @@ section "6. purity"
 
 eq "stage2 holds only Indus sources" \
    "$(find stage2 -type f ! -name '*.indus' | wc -l | tr -d ' ')" "0"
-eq "the front end is not a build artifact in git" \
-   "$(git ls-files stage2 | tr '\n' ' ')" "stage2/frontend.indus "
+# stage2/ holds sources only: the Phase 2 front end and, from Phase 3, the
+# compiler itself. Neither is a build artifact.
+eq "stage2 tracks exactly its two Indus sources" \
+   "$(git ls-files stage2 | tr '\n' ' ')" "stage2/compiler.indus stage2/frontend.indus "
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
