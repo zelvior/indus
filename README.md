@@ -4,11 +4,16 @@ A general-purpose programming language for AI agents, built to compile straight 
 native Windows executables — and to give i386 machines from the Windows XP era a
 reason to keep running.
 
-**Status: Phase 1 complete.** Indus source compiles to a working i386 PE32
-executable, and that executable runs. What does *not* exist yet: the Indus
-language itself — Phase 1 is an assembler-level subset (instructions and data, no
-types, no functions, no verifier). Every claim below is scoped to what has actually
-been run; `docs/SEED.md` §5 and `docs/XP-CHECKLIST.md` state exactly which
+**Status: Phase 3 complete — the compiler is written in Indus and the fixpoint
+holds.** Indus source compiles to a working i386 PE32 executable, the executable
+runs, and the compiler that does the compiling is itself Indus source
+(`stage2/compiler.indus`, 1917 lines) that reproduces stage 1's output — and its
+diagnostics — byte for byte. Compiling that source with itself yields the *same
+11 264-byte image*, so stage 3, stage 4 and every later stage are the same binary.
+What does *not* exist yet: the Indus language itself — what is self-hosted here is
+an assembler-level subset (instructions and data, no types, no functions), and the
+bottom rung of the build is still binutils. Every claim below is scoped to what has
+actually been run; `docs/SEED.md` §5 and `docs/XP-CHECKLIST.md` state exactly which
 environment was used.
 
 ```
@@ -17,6 +22,11 @@ $ tests/pe_loader hello.exe
 hello from indus on pe32
 $ echo $?
 0
+
+$ ./compiler/indus < stage2/compiler.indus > cc1.exe        # stage 1 builds stage 2
+$ tests/pe_loader cc1.exe < stage2/compiler.indus > cc2.exe # stage 2 builds stage 3
+$ cmp cc1.exe cc2.exe && echo fixpoint
+fixpoint
 ```
 ---
 
@@ -45,17 +55,17 @@ block the i386/XP goal.
 
 | Item | Value |
 |---|---|
-| `compiler/indus` | 18 752-byte stage-1 assembler — ELF32 i386, static, **no libc** |
-| source | `compiler/indus.s`, 37 543 bytes of i386 assembly |
+| `compiler/indus` | 19 292-byte stage-1 compiler — ELF32 i386, static, **no libc** |
+| source | `compiler/indus.s`, 43 721 bytes of i386 assembly (1887 lines) |
 | input | Indus assembly subset on stdin (labels, 31 instruction forms, `bytes`/`dword`) |
 | output | i386 PE32 executable on stdout (1 536 B small, 2 048 B with data, more pages as code grows), byte-reproducible |
-| sections | `.text` RX at `0x1000`, `.idata` RW at `0x2000`, `.data` RW at `0x3000` (only when the program has data) |
+| sections | `.text` RX at `0x10000`, `.idata` RW at `0x2000`, `.data` RW at `0x3000` (only when the program has data) |
 | container | `seed.exe`'s validated header + a 4-import `.idata`; entry point, section sizes and raw pointers computed per program |
 | imports | `GetStdHandle`, `WriteFile`, `ExitProcess`, `ReadFile` — the four a compiler needs |
-| limits | 16 KiB of code, 4 KiB of data, 256 labels, 512 fixups, 131 064 B of source |
+| limits | 16 KiB of code, 32 KiB of data, 1024 labels, 2048 fixups, 131 064 B of source |
 | errors | 12 codes, single-line JSON on stderr, exit 2, no partial output |
 | tests | `sh tests/phase1.sh` → **154 passed, 0 failed** |
-| memory | compiler completes with address space capped at **384 KiB**, asserted by the suite |
+| memory | compiler completes with address space capped at **512 KiB**, asserted by the suite |
 Every executable stage 1 emits is put through the *same* 15 loader-conformance
 rules Phase 0 applies to `seed.exe` (`tests/pe_rules.sh`), so a container defect
 cannot hide in compiler output. Language reference, encoding table, limits and the
@@ -72,8 +82,11 @@ Instead, `tests/pe_loader` — a 10 064-byte **ELF32 i386** program written in i
 assembly (binutils `as`/`ld`, no libc, raw syscalls) — performs the Windows loader's
 work: it validates `seed.exe`'s headers, maps `SizeOfImage` at `ImageBase`, copies
 sections to their RVAs, resolves the `kernel32` imports through stdcall thunks
-and jumps to `AddressOfEntryPoint`. The seed's own machine code then executes on the
-host CPU, byte for byte as shipped.
+and jumps to `AddressOfEntryPoint`. Its `GetStdHandle` maps the three Win32
+standard handles onto descriptors 0/1/2 and `WriteFile`/`ReadFile` use the handle
+they are given, so a compiler's image on stdout and its JSON diagnostics on stderr
+stay separable. The seed's own machine code then executes on the host CPU, byte for
+byte as shipped.
 
 That is **native execution of the real PE32 image**, not real Windows. It does not
 prove Windows-specific loader behaviour. To confirm on the real target, run
@@ -95,15 +108,19 @@ DISASSEMBLY.md           seed file map + annotated disassembly + ABI notes
 compiler/indus.s         stage-1 assembler (i386 assembly, no libc)
 compiler/indus           stage-1 binary, ELF32 i386 static
 compiler/pe_template.inc generated PE header + .idata blob taken from seed.exe
+stage2/compiler.indus   the whole compiler, written in Indus (Phase 3)
+stage2/frontend.indus   the Phase 2 front end, written in Indus
 examples/hello.indus     prints a line, exits 0
 examples/sum.indus       loops 1..10, exits 55
 tools/gen-pe-template.sh regenerates pe_template.inc from seed.exe (od + awk)
 docs/SEED.md             what the seed proves, what it cannot do, exact environment
 docs/PHASE1.md           stage-1 language reference, encoding table, error codes
+docs/PHASE3.md          the Indus compiler, the fixpoint, and what it exposed
 docs/BOOTSTRAP.md        Phase 0 → 1 → 2 → 3 self-hosting plan
 docs/XP-CHECKLIST.md     how to confirm on a real XP SP3 machine
 tests/phase0.sh          110-check seed/container suite
-tests/phase1.sh          154-check compiler suite
+tests/phase1.sh          155-check compiler suite
+tests/phase3.sh          113-check self-hosting suite (byte identity + fixpoint)
 tests/pe_rules.sh        shared Windows-loader conformance predicates
 tests/pe_loader.s        PE loader harness source (i386 asm, test bench only)
 tests/pe_loader          harness binary (ELF32 i386, static, no libc)
@@ -113,12 +130,15 @@ tests/pe_loader          harness binary (ELF32 i386, static, no libc)
 ```sh
 ./compiler/indus < examples/hello.indus > hello.exe     # compile Indus -> PE32
 tests/pe_loader hello.exe                               # run it
+./compiler/indus < stage2/compiler.indus > cc1.exe       # stage 2 (the compiler in Indus)
+tests/pe_loader cc1.exe < stage2/compiler.indus > cc2.exe && cmp cc1.exe cc2.exe   # fixpoint
 as --32 -o /tmp/indus.o compiler/indus.s && \
   ld -m elf_i386 -static -nostdlib -o compiler/indus /tmp/indus.o   # rebuild stage 1
 
 sh tests/phase0.sh        # 110 checks: seed, container gate, mutation harness
-sh tests/phase1.sh        # 154 checks: compiler, emitted binaries, error reports
+sh tests/phase1.sh        # 155 checks: compiler, emitted binaries, error reports
 sh tests/phase2.sh        # 99 checks: the Phase 2 front end, written in Indus
+sh tests/phase3.sh        # 113 checks: the compiler in Indus, byte identity, fixpoint
 sha256sum -c SHA256SUMS
 ```
 
@@ -133,15 +153,23 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   two-pass label resolution, structured errors, and every emitted binary gated by
   the same loader rules as the seed. Written in i386 assembly (no host language),
   built with binutils; `docs/PHASE1.md`.
-* **Phase 2 (in progress, verifier green)** — the Indus front end written **in
-  Indus** and assembled by stage 1. `stage2/frontend.indus` (~900 lines) walks the
-  grammar, keeps the label table, checks instruction arity and data statements, and
-  answers with one line of JSON (`{"status":"ok","lines":N,"statements":M,"labels":K}`
-  or a structured error object at the failing line); it verifies its own source and
-  every example. Code generation from Indus is the remaining piece; `docs/PHASE2.md`.
-* **Phase 3** — self-hosting fixpoint: `sha256(stage2) == sha256(stage2')`, no host
-  language and no binutils in the loop, `.indus` apps compiling directly to PE32,
-  the compiler itself a PE32 binary that runs on XP.
+* **Phase 2 (done)** — the Indus front end written **in Indus** and assembled by
+  stage 1. `stage2/frontend.indus` (~900 lines) walks the grammar, keeps the label
+  table, checks instruction arity and data statements, and answers with one line of
+  JSON (`{"status":"ok","lines":N,"statements":M,"labels":K}` or a structured error
+  object at the failing line); it verifies its own source and every example;
+  `docs/PHASE2.md`.
+* **Phase 3 (done)** — self-hosting fixpoint. `stage2/compiler.indus` is the whole
+  toolchain in Indus, compiled by stage 1 into an 11 264-byte PE32 image that runs
+  under the Phase 0 loader, reproduces stage 1 byte for byte (stdout *and* stderr),
+  and rebuilds its own source into the identical image:
+  `sha256(stage1) == sha256(stage2) == sha256(stage3)`. No host language is
+  involved and no emulator is needed; `docs/PHASE3.md`.
+* **Phase 4** — retire the bottom rung: `compiler/indus` is still an i386 ELF
+  assembled by binutils. A hand-authored PE32 bootstrap (the `seed.exe` route) or an
+  Indus-assembled stage 1 removes the last non-Indus step.
+* **Phase 5** — the Indus language proper (types, functions, expressions) on the
+  backend Phase 3 proved, then peephole work on the encoder.
 
 No performance comparison to any existing language will be made until a native
 backend exists and is measured on the target hardware.

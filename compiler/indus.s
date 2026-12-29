@@ -45,7 +45,7 @@
  *
  *     e8 00 00 00 00    call $+5
  *     5b                pop  ebx
- *     81 eb 05 10 00 00 sub  ebx, 0x1005      ; ebx = 0x00400000
+ *     81 eb 05 00 01 00 sub  ebx, 0x10005     ; ebx = 0x00400000
  *
  * The output container is Phase 0's proven one: seed.exe's 512-byte header and
  * 512-byte .idata blob are baked in (compiler/pe_template.inc), and only two
@@ -65,8 +65,8 @@
     .set SYS_write, 4
 
     .set MAXTEXT,   0x4000
-    .set MAXLABELS, 256
-    .set MAXFIXUPS, 512
+    .set MAXLABELS, 1024
+    .set MAXFIXUPS, 2048
     .set MAXDATA,   0x8000
     .set MAXSRC,    0x20000
     .set OUTSIZE,   1536
@@ -617,7 +617,7 @@ lab_add:
     add     edx, 0x3000
     jmp     2f
 1:  mov     edx, [textlen]
-    add     edx, 0x1000
+    add     edx, 0x10000
 2:  mov     [labels+eax+16], edx
     inc     dword ptr [nlabels]
     ret
@@ -685,10 +685,10 @@ fix_apply:
     mov     ebx, [edi+4]
     test    ebx, ebx
     jnz     5f
-    /* rel32: the target must be code, not data */
-    cmp     eax, 0x3000
-    jae     6f
-    sub     eax, 0x1000
+    /* rel32: the target must be code, not data (data lives below 0x10000) */
+    cmp     eax, 0x10000
+    jb      6f
+    sub     eax, 0x10000
     sub     eax, ecx
     sub     eax, 4
     jmp     4f
@@ -733,10 +733,11 @@ assemble:
     call    eb
     mov     al, 0x05
     call    eb
-    mov     al, 0x10
-    call    eb
     xor     eax, eax
     call    eb
+    mov     al, 1
+    call    eb
+    xor     eax, eax
     call    eb
 
 line_loop:
@@ -1393,9 +1394,9 @@ ins_imul:
     mov     [r_imm], eax
     mov     al, 0x69
     call    eb
-    mov     eax, [r_src]
+    mov     eax, [r_dst]
     shl     eax, 3
-    or      eax, [r_dst]
+    or      eax, [r_src]
     or      eax, 0xc0
     call    eb
     mov     eax, [r_imm]
@@ -1577,11 +1578,9 @@ emit_pe:
     mov     eax, [entryline]
     mov     [lineno], eax
     jmp     err_noentry
-1:  /* the entry label must live in .text: 0x1000 .. 0x2FFF */
-    cmp     eax, 0x1000
+1:  /* the entry label must live in .text, which starts at 0x10000 */
+    cmp     eax, 0x10000
     jb      err_entrytext
-    cmp     eax, 0x3000
-    jae     err_entrytext
     mov     [entryrva], eax
 
     /* .text raw size: textlen rounded up to the 0x200 file alignment */
@@ -1609,10 +1608,16 @@ emit_pe:
     rep     movsb
 
     /* ---- patch the header for this program ---- */
-    mov     eax, [entryrva]
-    mov     [outbuf+0x68], eax          /* AddressOfEntryPoint */
+    /* AddressOfEntryPoint is the start of .text, *not* the entry label's own
+       RVA: the 12-byte prologue is the first thing that must execute, because
+       every data reference is relative to the ebx it establishes. Windows
+       leaves the registers undefined at process entry, so a binary that
+       skipped the prologue would only work on a loader that happens to leave
+       ImageBase in ebx. The entry label itself is checked above. */
+    mov     dword ptr [outbuf+0x68], 0x10000
     mov     eax, [textlen]
     mov     [outbuf+0x140], eax         /* .text VirtualSize */
+    mov     dword ptr [outbuf+0x144], 0x10000 /* .text VirtualAddress */
     mov     eax, [textraw]
     mov     [outbuf+0x148], eax         /* .text SizeOfRawData */
     mov     [outbuf+0x5c], eax          /* SizeOfCode */
@@ -1637,15 +1642,15 @@ emit_pe:
     cmp     dword ptr [dataraw], 0
     je      6f
     mov     word ptr [outbuf+0x46], 3   # NumberOfSections
-    mov     eax, [datalen]
-    add     eax, 0x3000
+    jmp     7f
+6:  mov     word ptr [outbuf+0x46], 2
+    /* SizeOfImage: .text starts at 0x10000 and the data area (0x3000..0xB000
+       at the MAXDATA cap) always ends below it, so the image ends with .text. */
+7:  mov     eax, [textlen]
+    add     eax, 0x10000
     add     eax, 0xfff
     and     eax, 0xfffff000
     mov     [outbuf+0x90], eax          # SizeOfImage
-    jmp     7f
-6:  mov     word ptr [outbuf+0x46], 2
-    mov     dword ptr [outbuf+0x90], 0x3000
-7:
     /* ---- header ---- */
     mov     ecx, OFFSET outbuf
     mov     edx, 512
@@ -1872,8 +1877,8 @@ r_op2:      .space 4
 namebuf:    .space 32
 entryname:  .space 16
 numbuf:     .space 16
-labels:     .space 5120
-fixups:     .space 14336
+labels:     .space MAXLABELS*20
+fixups:     .space MAXFIXUPS*28
 textbuf:    .space 16384
 databuf:    .space 32768
 outbuf:     .space 2048

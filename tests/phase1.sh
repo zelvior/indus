@@ -82,8 +82,10 @@ eq "PE32 magic (not PE32+)"   "$(le16 88)" "010b"
 eq "ImageBase 0x00400000"     "$(le32 116)" "00400000"
 eq "subsystem 3 (console)"    "$(le16 156)" "0003"
 
-# entry must be 0x1000 + 12: the fixed prologue precedes the first statement
-eq "entry point = 0x100C (after the 12-byte prologue)" "$(le32 104)" "0000100c"
+# .text starts at RVA 0x10000 (above the data area, so text may grow freely) and
+# the fixed 12-byte prologue precedes the first statement
+eq ".text VirtualAddress = 0x10000"                   "$(le32 324)" "00010000"
+eq "entry point = 0x10000 (the prologue itself)" "$(le32 104)" "00010000"
 EQ_TEXT_VSIZE=$(le32 320)
 if [ "$((0x$EQ_TEXT_VSIZE))" -gt 12 ]; then
     ok ".text VirtualSize covers the prologue and the code"
@@ -103,7 +105,7 @@ eq ".data SizeOfRawData = 0x200"                      "$(le32 408)" "00000200"
 eq ".data PointerToRawData = 0x600"                   "$(le32 412)" "00000600"
 eq ".data is writable and not executable"             "$(le32 428)" "c0000040"
 eq ".text stays read-only + executable"               "$(le32 348)" "60000020"
-eq "SizeOfImage covers header + text + idata + data"  "$(le32 144)" "00004000"
+eq "SizeOfImage covers .text and the whole data area" "$(le32 144)" "00011000"
 eq ".idata VirtualSize = 0xA0"                        "$(le32 360)" "000000a0"
 eq ".idata SizeOfRawData = 0x200"                     "$(le32 368)" "00000200"
 eq ".idata PointerToRawData = 0x400"                  "$(le32 372)" "00000400"
@@ -290,9 +292,11 @@ expect_error "data section overflow" "$TMP/bigdata.indus" "E_DATA_FULL" 7
 # ------------------------------------------------------------- 8. boundaries
 section "9. purity and integrity"
 
-# memory budget: the tool must fit a 384 KiB address space on the target class
-( ulimit -v 384; "$CC" < examples/upper.indus > "$TMP/mem.exe" 2>/dev/null )
-eq "compiler completes inside a 384 KiB address space" "$?" "0"
+# memory budget: the tool must fit a 512 KiB address space on the target class.
+# (Phase 3 raised the label/fixup tables to 1024 x 20 B and 2048 x 28 B so that
+# stage 2's own 43 KiB source fits, which costs ~58 KiB of .bss.)
+( ulimit -v 512; "$CC" < examples/upper.indus > "$TMP/mem.exe" 2>/dev/null )
+eq "compiler completes inside a 512 KiB address space" "$?" "0"
 eq "and the capped run still emits a valid 2048-byte image" \
    "$(stat -c %s "$TMP/mem.exe")" "2048"
 HOSTSRC=$(find . -path ./.git -prune -o -type f \( -name '*.py' -o -name '*.rs' -o -name '*.c' -o -name '*.cpp' -o -name '*.go' -o -name '*.js' \) -print 2>/dev/null | wc -l)

@@ -61,19 +61,27 @@ envelope (`line`, `code`, `expected`, `actual`, `fix`) — never a vague message
 Gate: the verifier must reject a corpus of deliberate errors with the exact line
 and code, and accept a corpus of valid programs, on a 1 GB machine.
 
-## Phase 3 — self-hosting fixpoint
+## Phase 3 — self-hosting fixpoint (done)
 
-Indus compiles itself. The fixpoint test is byte equality:
+Indus compiles itself. The fixpoint test is byte equality, and it passes:
 
 ```
-stage2  = indus_compiler_v1 compiling (compiler.indus)
-stage2' = stage2 compiling (compiler.indus)
-assert sha256(stage2) == sha256(stage2')
+stage1  = ./compiler/indus < stage2/compiler.indus        # 11 264-byte PE32
+stage2  = tests/pe_loader stage1 < stage2/compiler.indus  # the same 11 264 bytes
+stage3  = tests/pe_loader stage2 < stage2/compiler.indus  # still the same bytes
+sha256(stage1) == sha256(stage2) == sha256(stage3)
+     52fb4011a74e234efb01bfc20a41893b6311e765e5ee71789b92ef74169514fd
 ```
 
-With no host language in the loop and no runtime library to link, a fixpoint here
-means the toolchain is genuinely self-contained: a folder on a USB stick that
-builds `.indus` → PE32 on an XP-class i386 machine with 1 GB of RAM.
+Stage 2 also reproduces stage 1's output *and* its diagnostics byte for byte on the
+examples, on 34 instruction/operand forms and on 14 error classes, so the two are
+interchangeable compilers rather than merely similar ones. `sh tests/phase3.sh`
+asserts all of it, including an end-to-end self-hosted build (`stage 3` → `hello.exe`
+→ runs). Details, and the bugs byte-identity exposed, are in `docs/PHASE3.md`.
+
+What this does *not* yet remove is the bottom rung: `compiler/indus` is still an
+i386 ELF assembled by binutils, because something has to assemble the first
+`.indus` file. That is Phase 4.
 
 ## Constraints that never relax
 

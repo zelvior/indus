@@ -101,8 +101,12 @@ does instead:
    **stdcall semantics**, and jumps to `AddressOfEntryPoint`.
 2. The seed's own i386 instructions — every byte in `.text` — then execute on the
    host CPU in 32-bit mode. The bytes executed are exactly `seed.exe`'s.
-3. `WriteFile` is satisfied by a thunk that writes to fd 1; `GetStdHandle` returns a
-   fake handle; `ExitProcess` exits the process.
+3. `GetStdHandle` maps its argument to the host descriptor (`STD_INPUT` −10 → 0,
+   `STD_OUTPUT` −11 → 1, `STD_ERROR` −12 → 2), `WriteFile`/`ReadFile` perform the
+   syscall on the handle they are given, and `ExitProcess` exits the process. The
+   mapping matters for compilers: diagnostics written to `STD_ERROR` must stay
+   separable from an image written to `STD_OUTPUT`, which is how the Phase 1/3
+   suites compare stdout and stderr independently.
 
 **What this is:** native execution of the real PE32 image, with the Windows loader's
 job (map sections, patch the IAT) performed by a hand-written loader, and three

@@ -15,17 +15,19 @@ $ echo $?
 
 | Artifact | Size | Role |
 |---|---|---|
-| `compiler/indus.s` | 37 543 B | the whole stage-1 assembler, i386 assembly (1 649 lines) |
-| `compiler/indus` | 18 752 B | built binary — ELF32 i386, static, no libc, no shared libraries |
+| `compiler/indus.s` | 43 721 B | the whole stage-1 assembler, i386 assembly (1 887 lines) |
+| `compiler/indus` | 19 292 B | built binary — ELF32 i386, static, no libc, no shared libraries |
 | `compiler/pe_template.inc` | 10 443 B | generated from `seed.exe`: 512-byte header (with `.data` header patched in) + 0xA0-byte `.idata` (4 imports) |
 | `examples/hello.indus` | — | prints a line, exits 0 |
 | `examples/sum.indus` | — | loops 1..10, exits 55 |
 | `examples/upper.indus` | — | reads stdin with `ReadFile`, uppercases a–z, writes it back |
 | `examples/decimal.indus` | — | formats 1234 by repeated `div` into a buffer, byte stores |
 
-`sh tests/phase1.sh` → **154 passed, 0 failed**. Peak memory: the compiler completes
-with the address space capped at **384 KiB** (`ulimit -v 384`, asserted by the
-suite), i.e. three orders of magnitude inside the 1 GB XP budget.
+`sh tests/phase1.sh` → **155 passed, 0 failed**. Peak memory: the compiler completes
+with the address space capped at **512 KiB** (`ulimit -v 512`, asserted by the
+suite), i.e. two orders of magnitude inside the 1 GB XP budget. The cap moved up
+from 384 KiB in Phase 3, when the label and fixup tables were widened to 1024 × 20 B
+and 2048 × 28 B so that stage 2's own 33 KiB source fits (`docs/PHASE3.md`).
 
 ---
 
@@ -68,7 +70,9 @@ formatting only — the parser never looks at column position. Comments start wi
 
 ```
 unit <name>            # unit header; the name is recorded and otherwise unused
-entry <label>          # entry point: must name a label defined in the program
+entry <label>          # user entry: must name a code label; the label marks where
+                       # user code starts, immediately after the 12-byte prologue
+                       # (the container's entry point is the prologue itself)
 text                   # start the code block
 data                   # start the data block (bytes / dword only)
 end                    # closes a block; a second end closes the unit
@@ -136,8 +140,8 @@ program.
 |---|---|---|
 | code bytes (`.text`) | 16 384 | `E_TEXT_FULL` |
 | data bytes (`.data`) | 32 768 | `E_DATA_FULL` |
-| labels (name 16 B + RVA 4 B each) | 256 | `E_TABLE_FULL` |
-| unresolved references (28 B each) | 512 | `E_TABLE_FULL` |
+| labels (name 16 B + RVA 4 B each) | 1024 | `E_TABLE_FULL` |
+| unresolved references (28 B each) | 2048 | `E_TABLE_FULL` |
 | imports available | 4 (`import0..3`) | `E_UNDEFINED_LABEL` |
 | source size | 131 064 B (`MAXSRC` 0x20000 minus slack) | `E_SOURCE_FULL` |
 
@@ -153,10 +157,15 @@ program (2560 bytes on disk) and asserts every field below.
    base:
    ```
    e8 00 00 00 00    call $+5
-   5b                pop  ebx            ; ebx = image+5
-   81 eb 05 10 00 00 sub  ebx, 0x1005    ; ebx = 0x00400000
+   5b                pop  ebx                   ; ebx = 0x0041000A, .text+5
+   81 eb 05 00 01 00 sub  ebx, 0x00010005      ; ebx = 0x00400000
    ```
-2. **Instructions** assembled into `.text` at RVA `0x1000`; **`bytes`/`dword`
+   `AddressOfEntryPoint` is `0x10000` — the *start of `.text`*, i.e. the prologue —
+   so the prologue always executes. This matters: Windows leaves the registers
+   undefined at process entry, so a binary entered at the first statement would be
+   relying on whatever a loader happened to leave in `ebx`. Phase 3 fixed exactly
+   that (`docs/PHASE3.md` §4).
+2. **Instructions** assembled into `.text` at RVA `0x10000`; **`bytes`/`dword`
    data** into `.data` at RVA `0x3000`. Code is `RX`, data is `RW` and not
    executable — the loader gate rejects any image where that is not true. This
    matters on real Windows: an Indus program writes its buffers, and writing into
@@ -175,6 +184,7 @@ program (2560 bytes on disk) and asserts every field below.
 
 | Field | Value |
 |---|---|
+| `.text` VirtualAddress | `0x10000` (above `.idata`/`.data`, so code may grow) |
 | `.text` VirtualSize | exact code length |
 | `.text` SizeOfRawData | `align(textlen, 0x200)`, at least `0x200` |
 | `.text` PointerToRawData | `0x200` (right after the header) |
@@ -184,9 +194,9 @@ program (2560 bytes on disk) and asserts every field below.
 | `.data` VirtualSize / SizeOfRawData | exact data length / `align(datalen, 0x200)` |
 | `.data` PointerToRawData | `0x400 + textraw` |
 | SizeOfInitializedData | `0x200 + dataraw` |
-| AddressOfEntryPoint | the entry label's own RVA |
+| AddressOfEntryPoint | `0x10000` — the prologue, always, whatever the entry label is |
 | NumberOfSections | `2` without data, `3` with |
-| SizeOfImage | `0x3000` without data, else `align(0x3000 + datalen, 0x1000)` |
+| SizeOfImage | `align(0x10000 + textlen, 0x1000)`; the data area ends below `0x10000` |
 | file size | `0x200 + textraw + 0x200 + dataraw` |
 
 Reusing the proven container is deliberate: the header layout that Phase 0
@@ -217,7 +227,7 @@ no partial executable is written to stdout. Every field is present:
 | `E_UNTERMINATED_STRING` | `bytes "` with no closing quote | the string's line |
 | `E_TEXT_FULL` | code exceeded 16 384 bytes | the statement that overflowed |
 | `E_DATA_FULL` | data exceeded 32 768 bytes | the statement that overflowed |
-| `E_TABLE_FULL` | more than 256 labels or 512 references | the statement that overflowed |
+| `E_TABLE_FULL` | more than 1024 labels or 2048 references | the statement that overflowed |
 | `E_NAME_LONG` | a label or reference name over 15 characters | the statement |
 | `E_DUP_LABEL` | the same label name defined twice | the second definition |
 | `E_SOURCE_FULL` | input larger than the compiler's source buffer | the first line that did not fit |
@@ -246,7 +256,7 @@ would assemble happily and crash on the target.
 | byte arithmetic and division work | `decimal.indus` divides 1234 down by 10, stores digits with `mov [edi], dl`, prints `1234` |
 | output is reproducible | same source twice → byte-identical; `TimeDateStamp` 0 |
 | failures are machine-readable and precise | 14 error classes, each asserted for code, line and envelope fields |
-| the compiler fits the XP budget | runs with a 384 KiB address-space cap, asserted by the suite |
+| the compiler fits the XP budget | runs with a 512 KiB address-space cap, asserted by the suite |
 | no host language is involved | tree scan for `.py/.rs/.c/.cpp/.go/.js` returns nothing |
 
 ## 6. What Phase 1 does not do — plainly

@@ -265,12 +265,26 @@ strcmp:
     ret
 
 /* ================= stdcall thunks ================= */
-/* GetStdHandle(nStdHandle) -> a fake handle; callee pops 4 bytes */
+/* GetStdHandle(nStdHandle) -> the matching host fd (0/1/2); callee pops 4 bytes.
+   STD_INPUT/-10 -> 0, STD_OUTPUT/-11 -> 1, STD_ERROR/-12 -> 2, anything else 1. */
 thunk_getsd:
+    movl    4(%esp), %eax
+    cmpl    $-10, %eax
+    jne     1f
+    xorl    %eax, %eax
+    ret     $4
+1:  cmpl    $-11, %eax
+    jne     2f
     movl    $1, %eax
     ret     $4
+2:  cmpl    $-12, %eax
+    jne     3f
+    movl    $2, %eax
+    ret     $4
+3:  movl    $1, %eax
+    ret     $4
 
-/* WriteFile(h, buf, len, pwritten, ovl) -> fd 1 write; callee pops 20 bytes
+/* WriteFile(h, buf, len, pwritten, ovl) -> write to fd h; callee pops 20 bytes
    Win32 requires ebx/esi/edi/ebp to survive a call, so preserve them. */
 thunk_write:
     pushl   %ebx
@@ -278,7 +292,7 @@ thunk_write:
     pushl   %edi
     movl    20(%esp), %ecx              /* buf   (ret,h,buf -> 12+4+4) */
     movl    24(%esp), %edx              /* len */
-    movl    $1, %ebx                    /* fd 1: the PE's handle is opaque */
+    movl    16(%esp), %ebx              /* fd = h (see thunk_getsd) */
     movl    $SYS_write, %eax
     int     $0x80
     movl    28(%esp), %ecx              /* pwritten */
@@ -291,14 +305,14 @@ thunk_write:
     popl    %ebx
     ret     $20
 
-/* ReadFile(h, buf, len, pread, ovl) -> fd 0 read; callee pops 20 bytes */
+/* ReadFile(h, buf, len, pread, ovl) -> read from fd h; callee pops 20 bytes */
 thunk_read:
     pushl   %ebx
     pushl   %esi
     pushl   %edi
     movl    20(%esp), %ecx              /* buf */
     movl    24(%esp), %edx              /* len */
-    xorl    %ebx, %ebx                  /* fd 0 */
+    movl    16(%esp), %ebx              /* fd = h */
     movl    $SYS_read, %eax
     int     $0x80
     testl   %eax, %eax
