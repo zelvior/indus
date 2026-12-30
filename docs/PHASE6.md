@@ -377,7 +377,7 @@ Stated plainly, because the gap list is the roadmap:
 | block scoping | a `let` inside a block lives until the end of the *function*, so a name used after its block is still visible | a symbol table with depth; today a `let` in the same scope is a duplicate, and one in a nested block is not |
 | `for`, `else if`, `break`, `continue` | sugar only; all expressible today | — |
 | 8/16-bit types, unsigned, floats | everything is a 32-bit int | independently large |
-| no register allocation | every value goes through `eax`/`ecx` and the machine stack | a codegen rewrite, and the biggest single win left (see `BENCHMARKS.md`); gates 4a–4e took the cheap wins below it |
+| no register allocation | every value goes through `eax`/`ecx`; a value that must survive another evaluation still goes on the machine stack, and nothing survives a statement boundary | a codegen rewrite, and the biggest single win left (see `BENCHMARKS.md`); gates 4a–4e took the cheap wins below it, and the leaf-operand change (`docs/PHASE7.md` §4.2) took the stack out of the leaf cases |
 | ~~`imul reg,reg`~~ | **closed in phase 7 gate 4a**: multiplication is one `imul eax, ecx` | — |
 | ~~two instructions per array access~~ | **closed in phase 7 gate 4e**: `[ebx+label+reg*4]`, one `mov` | — |
 | ~~redundant store→load~~ | **closed in phase 7 gate 4d**: a one-line-true peephole drops it | a wider window needs the register allocator to know what a call clobbers |

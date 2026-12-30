@@ -319,7 +319,8 @@ Two things gate 4 deliberately did **not** do, both recorded rather than glossed
 `loop` is the 4c number — its inner statement is a comparison and a branch, and
 the redundant 0/1 materialisation was most of its cost. `array` combines all five
 codegen gates. `fib` is call overhead, which none of them touched, and its 11 %
-is 4b's exact frames plus 4d.
+is 4b's exact frames plus 4d.  §4.2 adds one more change after those numbers were
+taken, so both sets are reported rather than one replacing the other.
 
 Against `gcc -O2` on the same machine the elf32 numbers are 4.3× (`fib`), 1.5×
 (`loop`) and 2.1× (`array`); against `gcc -O0` they are 0.95×, 0.75× and 1.6× —
@@ -327,13 +328,55 @@ level on `fib`, ahead on `loop`. Indus-0 is ahead of Node 22 on all three. Those
 are this machine's numbers on this run, not a general claim: the host is a
 2.60 GHz Xeon container, and nothing here was measured on Windows or XP.
 
-### 4.2 Sizes after gate 4
+### 4.2 The machine stack, for leaves only
+
+One more codegen change, after 4f, because the benchmark said where the money
+was.  Combining two values went through memory:
+
+```
+  mov eax, [ebx+v_s]        ; the left side
+  push eax
+  mov eax, [ebx+v_i]        ; the right side
+  mov ecx, eax
+  pop eax
+  add eax, ecx
+```
+
+Six instructions to add two integers.  When the right operand is a leaf — a
+literal or a plain variable — nothing in it needs `eax`, so it is built in `ecx`
+instead: `mov eax, [v_s]`, `mov ecx, [v_i]`, `add eax, ecx`.  Three instructions
+gone per operator, twelve per trip round `loop`'s body.
+
+The rule is deliberately narrow, and every exclusion is a correctness
+requirement rather than a missed optimisation:
+
+* **Leaves only.**  A leaf has no side effect, so building it after the left
+  side is complete is the same order the language defines; a call or an array
+  element on the right keeps the stack path, because both want `eax`.
+* **Two entry points.**  A right operand that is a whole term (`a + b * c`)
+  must keep its `*`, and a right operand that is a whole expression — the right
+  side of a comparison — must keep its `+` and `-`.  Consuming only the first
+  leaf of `j < n - 1 - i` would have compiled `j < n` and then tried to read
+  `- 1 - i` as a statement; that is exactly the bug the first draft had, and
+  `examples/lang/sort.lang` caught it (`E_SYNTAX` at line 22).
+* **No speculative emission.**  The leaf is parsed into `lnum` or `addrname`
+  and the following character is checked *before* anything is written, so
+  declining costs nothing and leaves no half-emitted line.
+
+Sizes and speeds: `lang.exe` 40 960 → 41 472 B, `stage3/lang.indus` 3 043 →
+3 188 lines.  Measured interleaved against the gate-4 compiler in one session,
+with `gcc -O2` as the control: `fib` 70.58 ms (was 90.95), `loop` 40.17 ms (was
+81.41), `array` 31.43 ms (was 55.57).  Indus-0 is now faster than `gcc -O0` on
+all three benchmarks; `BENCHMARKS.md` has the tables and the caveat about host
+drift.
+
+### 4.3 Sizes after gate 4
 
 | image | size | note |
 | --- | ---: | --- |
 | `bootstrap/indus.exe` | 14 848 B | +512: the new operand kind's encoder |
 | `bootstrap/indus` | 24 576 B | unchanged |
-| `lang.exe` (from `stage3/lang.indus`) | 40 960 B | +512: 4e's encoder |
+| `lang.exe` (from `stage3/lang.indus`) | 41 472 B | +512 for 4e's encoder, +512 for the leaf operand |
 
 Both shipped images still rebuild each other byte for byte, and each still
 rebuilds itself with `as` and `ld` removed from `PATH`.
@@ -357,7 +400,7 @@ bootstrap. So the gate shipped the honest part instead:
 * `tests/phase5.sh` (28 checks) pins the floor's hash, size and error-code count,
   proves the "above the floor, no assembler" property twice more, proves the
   floor still rebuilds bit-identically with binutils, and pins the census
-  (1 981 / 2 181 instruction lines, 29 mnemonics) so the blocker in
+  (1 981 / 2 278 instruction lines, 29 mnemonics) so the blocker in
   `docs/PHASE5.md` cannot stop being true quietly;
 * nothing named `seed2` exists in the tree, and the suite fails if one appears
   without the documents that would have to describe it.
@@ -374,10 +417,10 @@ The ladder is therefore: hand bytes → binutils → **everything above is Indus
 | `tests/phase3.sh` | 173 |
 | `tests/phase4.sh` | 67 |
 | `tests/phase5.sh` | 28 |
-| `tests/phase6.sh` | 253 |
+| `tests/phase6.sh` | 269 |
 | `tests/phase7.sh` | 60 |
 | `tests/elf_rules.sh` | 84 |
-| **total** | **1 248**, 0 failed |
+| **total** | **1 264**, 0 failed |
 
 Nothing in this document claims a result that a suite does not check, and nothing
 here says anything about real Windows or real XP: the pe32 side of every

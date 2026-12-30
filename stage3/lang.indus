@@ -1471,6 +1471,126 @@ gc_ret:
 gp_err:
   jmp err_expr
 
+# --------------------------------------------------- right operand in ecx ---
+# The right operand of a binary operator used to go through the machine stack:
+# `push eax`, evaluate the operand into eax, `mov ecx, eax`, `pop eax` -- four
+# instructions to combine two values, three of them bookkeeping.  When the
+# operand is a leaf (a literal, or a plain variable load) nothing in it needs
+# eax, so it can be built straight in ecx and three instructions per operator
+# disappear.  Evaluation order is untouched: the left side is already complete
+# in eax when this runs, and a leaf has no side effect that any order could
+# make observable -- which is exactly why only leaves are eligible.
+#
+# Returns 1 when it emitted the whole operand into ecx, 0 when the caller must
+# fall back to the stack.  On 0 nothing has been emitted: the text is parsed
+# first (into lnum or addrname), the following character is checked, and only
+# then is anything written.
+#
+# Declined, always to the stack path: a call or an array element (both want
+# eax), a name that is not a declared scalar, and a leaf that the caller's own
+# parser would have gone on eating.  That last one is why there are two entry
+# points.  leaf_ecx is for a right operand that is a term: `*`, `/` and `%`
+# still belong to it, so a leaf followed by one of those is declined.  leaf_ecc
+# is for a right operand that is a whole expression -- a comparison's right
+# side -- where `+` and `-` belong to it as well, which is what `j < n - 1 - i`
+# catches: consuming `n` there would leave `- 1 - i` to be read as a statement.
+leaf_ecx:
+  mov eax, 1
+  mov [ebx+lmode], eax
+  jmp le_start
+leaf_ecc:
+  mov eax, 2
+  mov [ebx+lmode], eax
+le_start:
+  mov eax, [ebx+pos]
+  mov [ebx+lpos], eax
+  mov eax, [ebx+lineno]
+  mov [ebx+lline], eax
+  mov eax, 0
+  mov [ebx+lneg], eax
+  call skipws
+  call peek
+  cmp eax, 45
+  jne le_sign
+  mov eax, 1
+  mov [ebx+lneg], eax
+  call adv
+  call skipws
+  call peek
+le_sign:
+  cmp eax, 48
+  jb le_name
+  cmp eax, 57
+  ja le_name
+  call readnum
+  mov [ebx+lnum], eax
+  mov eax, 0
+  mov [ebx+lkind], eax
+  jmp le_check
+le_name:
+  call readname
+  cmp eax, 0
+  je le_fail
+  call skipws
+  call peek
+  cmp eax, 40
+  je le_fail
+  cmp eax, 91
+  je le_fail
+  call lkvar
+  cmp eax, 0
+  jne le_fail
+  lea esi, [ebx+namebuf]
+  call set_addr
+  mov eax, 1
+  mov [ebx+lkind], eax
+le_check:
+  call skipws
+  call peek
+  cmp eax, 42
+  je le_fail
+  cmp eax, 47
+  je le_fail
+  cmp eax, 37
+  je le_fail
+  mov ecx, [ebx+lmode]
+  cmp ecx, 2
+  jne le_shape
+  cmp eax, 43
+  je le_fail
+  cmp eax, 45
+  je le_fail
+le_shape:
+  mov eax, [ebx+lkind]
+  cmp eax, 0
+  jne le_emit_name
+  mov eax, [ebx+lnum]
+  lea esi, [ebx+r_meci]
+  call elinen
+  jmp le_tail
+le_emit_name:
+  lea esi, [ebx+r_mecl]
+  call puts
+  call put_addr
+  lea esi, [ebx+r_rb]
+  call eline
+le_tail:
+  mov eax, [ebx+lneg]
+  cmp eax, 0
+  je le_yes
+  lea esi, [ebx+r_negecx]
+  call eline
+le_yes:
+  mov eax, 1
+  ret
+le_fail:
+  mov eax, [ebx+lpos]
+  mov [ebx+pos], eax
+  mov eax, [ebx+lline]
+  mov [ebx+lineno], eax
+  mov eax, 0
+  ret
+
 genterm:
   call genprim
 gt_loop:
@@ -1486,6 +1606,9 @@ gt_loop:
 gt_op:
   push eax
   call adv
+  call leaf_ecx
+  cmp eax, 0
+  jne gt_have
   lea esi, [ebx+r_push]
   call eline
   call genprim
@@ -1493,6 +1616,7 @@ gt_op:
   call eline
   lea esi, [ebx+r_pop]
   call eline
+gt_have:
   pop eax
   cmp eax, 42
   jne gt_div
@@ -1525,6 +1649,9 @@ ge_loop:
 ge_op:
   push eax
   call adv
+  call leaf_ecx
+  cmp eax, 0
+  jne ge_have
   lea esi, [ebx+r_push]
   call eline
   call genterm
@@ -1532,6 +1659,7 @@ ge_op:
   call eline
   lea esi, [ebx+r_pop]
   call eline
+ge_have:
   pop eax
   cmp eax, 43
   jne ge_sub
@@ -1778,6 +1906,9 @@ gencond_leaf:
   cmp ecx, 0
   je gcl_value
   push ecx
+  call leaf_ecc
+  cmp eax, 0
+  jne gcl_cmp
   lea esi, [ebx+r_push]
   call eline
   call genexpr
@@ -1785,6 +1916,7 @@ gencond_leaf:
   call eline
   lea esi, [ebx+r_pop]
   call eline
+gcl_cmp:
   lea esi, [ebx+r_cmp]
   call eline
   pop ecx
@@ -1851,6 +1983,9 @@ gencmp:
   cmp ecx, 0
   je gc_done
   push ecx
+  call leaf_ecc
+  cmp eax, 0
+  jne gc_cmp
   lea esi, [ebx+r_push]
   call eline
   call genexpr
@@ -1858,6 +1993,7 @@ gencmp:
   call eline
   lea esi, [ebx+r_pop]
   call eline
+gc_cmp:
   lea esi, [ebx+r_cmp]
   call eline
   lea esi, [ebx+r_zero]
@@ -2881,6 +3017,12 @@ op2: dword 0
 ltmp: dword 0
 ltmp2: dword 0
 savpos: dword 0
+lpos: dword 0
+lline: dword 0
+lneg: dword 0
+lkind: dword 0
+lnum: dword 0
+lmode: dword 0
 nbuf: zero 16
 namebuf: zero 16
 destbuf: zero 16
@@ -2988,6 +3130,9 @@ r_push0: bytes "  push 0\0"
 r_pop: bytes "  pop eax\0"
 r_mov_eax: bytes "  mov eax, \0"
 r_mov_ecx: bytes "  mov ecx, eax\0"
+r_meci: bytes "  mov ecx, \0"
+r_mecl: bytes "  mov ecx, [\0"
+r_negecx: bytes "  neg ecx\0"
 r_eax_edx: bytes "  mov eax, edx\0"
 r_add: bytes "  add eax, ecx\0"
 r_sub: bytes "  sub eax, ecx\0"

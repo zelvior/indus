@@ -56,8 +56,8 @@ section "1. the Indus-0 compiler is an ordinary Indus program"
 asm stage3/lang.indus "$TMP/lang.exe" 2> "$TMP/lang.err"
 eq "the shipped compiler assembles stage3/lang.indus (exit 0)" "$?" "0"
 eq "no diagnostics on stderr" "$(wc -c < "$TMP/lang.err" | tr -d ' ')" "0"
-eq "the compiler image is a PE32 of 40960 bytes" \
-   "$(stat -c %s "$TMP/lang.exe")" "40960"
+eq "the compiler image is a PE32 of 41472 bytes" \
+   "$(stat -c %s "$TMP/lang.exe")" "41472"
 eq "with the PE signature where the loader expects it" \
    "$(od -An -tx1 -j 64 -N 2 "$TMP/lang.exe" | tr -d ' \n')" "5045"
 "$LD" "$TMP/lang.exe" < /dev/null > "$TMP/empty.out" 2>/dev/null
@@ -449,8 +449,12 @@ out_is "a store/load-heavy program still computes the same answers" "1|3|6|10|15
 count_ins() {
     tr -d '\r' < "$1" | awk '/^p_mul:/ { exit } /^[a-zA-Z_0-9]+:$/ { next } /^[ \t]*$/ { next } { n++ } END { print n }'
 }
-eq "the fixture costs 66 instructions, down from 72 without the peephole" \
-   "$(count_ins "$TMP/heavy.asm")" "66"
+# 72 before gate 4, 66 once the peephole landed, 45 now that a leaf right
+# operand is built in ecx instead of over the machine stack.  Each of those is
+# a different change; the number here is the total, and the two sections below
+# are the ones that say which change did what.
+eq "the fixture costs 45 instructions, down from 72 before gate 4" \
+   "$(count_ins "$TMP/heavy.asm")" "45"
 eq "and no emitted store is followed by a load of the same slot" \
    "$(tr -d '\r' < "$TMP/heavy.asm" | awk '
         /^p_mul:/ { exit }
@@ -466,6 +470,100 @@ eq "and no emitted store is followed by a load of the same slot" \
           }
         }
         END { print n + 0 }')" "0"
+
+# --- a leaf right operand goes straight into ecx -------------------------
+# `push eax` / evaluate / `mov ecx, eax` / `pop eax` was how every binary
+# operator combined two values.  A literal or a plain variable needs nothing
+# from eax, so it is built in ecx instead and the three bookkeeping
+# instructions disappear.  What follows pins the shape, the cases that must
+# still use the stack, and the semantics that must not move.
+section "8c. the right operand of a binary operator skips the machine stack"
+
+printf 'fn sub1(n) { return n - 1; }\nprint sub1(41);\n' > "$TMP/leaf.lang"
+lang_run "$TMP/leaf.lang"
+out_is "a function computing n - 1 still returns 40" "40"
+"$LD" "$TMP/lang.exe" < "$TMP/leaf.lang" > "$TMP/leaf.asm" 2>/dev/null
+body() { tr -d '\r' < "$1" | awk '/^p_sub1:/ { on = 1 } on { print } /^L2:/ { exit }'; }
+eq "a literal right operand is one mov ecx" \
+   "$(body "$TMP/leaf.asm" | grep -c '^  mov ecx, 1$')" "1"
+eq "and the subtraction is one instruction" \
+   "$(body "$TMP/leaf.asm" | grep -c '^  sub eax, ecx$')" "1"
+eq "with no push eax left in the body" \
+   "$(body "$TMP/leaf.asm" | grep -c '^  push eax$')" "0"
+eq "and no pop eax" \
+   "$(body "$TMP/leaf.asm" | grep -c '^  pop eax$')" "0"
+
+printf 'let a = 5;\nlet b = 7;\nprint a + b;\n' > "$TMP/leaf.lang"
+lang_run "$TMP/leaf.lang"
+out_is "a variable right operand still adds up" "12"
+"$LD" "$TMP/lang.exe" < "$TMP/leaf.lang" > "$TMP/leaf.asm" 2>/dev/null
+eq "a variable right operand loads straight into ecx" \
+   "$(tr -d '\r' < "$TMP/leaf.asm" | grep -c '^  mov ecx, \[ebx+v_b\]$')" "1"
+
+# a right operand that is a whole term keeps its operators: `a + b * c` must
+# not become `(a + b) * c`, which is what consuming only `b` would have done
+printf 'let a = 2;\nlet b = 3;\nlet c = 4;\nprint a + b * c;\nprint a * b + c;\n' > "$TMP/leaf.lang"
+lang_run "$TMP/leaf.lang"
+out_is "a term on the right keeps its precedence" "14|10"
+"$LD" "$TMP/lang.exe" < "$TMP/leaf.lang" > "$TMP/leaf.asm" 2>/dev/null
+eq "and each outer + still saves eax across its term" \
+   "$(tr -d '\r' < "$TMP/leaf.asm" | grep -c '^  pop eax$')" "2"
+
+# two calls in one expression cannot both be in registers: the first result
+# has to survive the second call, and the machine stack is where it goes
+printf 'fn fib(n) { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }\nprint fib(10);\n' > "$TMP/leaf.lang"
+lang_run "$TMP/leaf.lang"
+out_is "fib(10) is still 55" "55"
+"$LD" "$TMP/lang.exe" < "$TMP/leaf.lang" > "$TMP/leaf.asm" 2>/dev/null
+fib_body() { tr -d '\r' < "$1" | awk '/^p_fib:/ { on = 1 } on { print } /^L2:/ { exit }'; }
+eq "with two calls, exactly one result is pushed" \
+   "$(fib_body "$TMP/leaf.asm" | grep -c '^  push eax$')" "3"
+eq "and popped once" "$(fib_body "$TMP/leaf.asm" | grep -c '^  pop eax$')" "1"
+# the comparison's 2 and both n - k arguments are literals, so all three are
+# built in ecx: only the two call results need the stack at all
+eq "while the comparison and both arguments are stack-free literals" \
+   "$(fib_body "$TMP/leaf.asm" | grep -c '^  mov ecx, [0-9]*$')" "3"
+
+# evaluation order is left to right, and a leaf on the right must not be read
+# before a call on the left has run
+cat > "$TMP/leaf.lang" <<'ORDER'
+let x = 1;
+fn bump(n) { x = x + 10; return n; }
+print bump(0) + x;
+print x;
+print x + bump(0);
+ORDER
+lang_run "$TMP/leaf.lang"
+out_is "the left side is still evaluated, and observed, first" "11|11|11"
+
+# a right operand that is not a leaf must take the old path and still be
+# right: an array element, a call, and a parenthesised expression
+cat > "$TMP/leaf.lang" <<'RHS'
+let a[3];
+a[0] = 5;
+fn f(n) { return n; }
+print a[0] + 7;
+print 2 < f(1);
+print (1 + 2) * 3;
+print a[0] - f(1);
+RHS
+lang_run "$TMP/leaf.lang"
+out_is "an element, a call or a parenthesis on the right stays correct" "12|0|9|4"
+
+# and the ordinary arithmetic has to keep working through all of it
+cat > "$TMP/leaf.lang" <<'ARITH'
+let y = 2;
+print 7 / 2;
+print 7 % 2;
+print -7 / 2;
+print 2 + 3 * 4;
+print y + -3;
+print 10 - 2 - 3;
+fn lim(n) { let i = 0; while i < n - 1 - 1 { i = i + 1; } return i; }
+print lim(5);
+ARITH
+lang_run "$TMP/leaf.lang"
+out_is "division, modulo, unary minus and left associativity" "3|1|-3|14|-1|5|3"
 
 # the peephole must not survive anything that could change eax
 printf 'let x = 1;\nprint x;\nprint x;\nif x == 1 { x = 2; }\nprint x;\nlet y = 3;\nprint y + y;\n' > "$TMP/p2.lang"

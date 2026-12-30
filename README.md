@@ -28,10 +28,10 @@ same subset and built by the same binary, so
 self-hosted Indus, running natively (`docs/PHASE6.md`).
 What does *not* exist yet: types, and the bottom rung of the build is still
 binutils (phase 7 gate 5 attempted to retire it and is blocked, with the exact
-reason and measurements in `docs/PHASE5.md`). The language is now **4.3× slower
-than `gcc -O2` on `fib`, 1.5× on `loop` and 2.1× on `array`, and level with
-`gcc -O0`** — measured on one machine, before and after the backend work, in
-`BENCHMARKS.md` rather than asserted here.
+reason and measurements in `docs/PHASE5.md`). The language is now **3.2× slower
+than `gcc -O2` on `fib`, 1.9× on `loop` and 2.0× on `array`, and faster than
+`gcc -O0` on all three** — measured on one machine, before and after each
+backend change, in `BENCHMARKS.md` rather than asserted here.
 
 Since Phase 4 the subset itself has grown where it was thinnest: **38 mnemonics now**, up from 25 — signed branches
 (`jl`/`jge`/`jle`/`jg`), bitwise `and`/`or`/`not`/`neg`, immediate shifts, an
@@ -268,9 +268,10 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   (`docs/PHASE6.md` §6 lists each gap and what it needs). The backend work
   `BENCHMARKS.md` priced — a two-operand `imul` and a peephole — landed in
   phase 7 gate 4, along with exact frames, direct conditional jumps with
-  short-circuit `&&`/`||` and one-instruction array access: `fib` −11 %,
-  `loop` −62 %, `array` −46 %, and Indus-0 is level with `gcc -O0` on two of
-  the three.
+  short-circuit `&&`/`||` and one-instruction array access, then took the
+  machine stack out of leaf operands: across both, `fib` −22 %, `loop` −51 %,
+  `array` −43 % against the gate-4 compiler, and Indus-0 is now faster than
+  `gcc -O0` on all three benchmarks.
 * **Phase 7 (started)** — the second container and everything that follows from
   it, in gates. Gate 1 added `int <imm>` and two-operand `imul` to all three
   implementations; gate 2 gave the assembler `target elf32` and a matching
@@ -284,9 +285,10 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   (`docs/PHASE7.md` §3). Gates 4 and 5 then measured the backend — imul, exact
   frames, short-circuiting conditions, a peephole and the
   `[ebx+label+reg*scale]` operand that makes an array access one instruction
-  (`docs/PHASE7.md` §4) — and attempted the bootstrap floor, which is blocked
+  (`docs/PHASE7.md` §4), the leaf-operand change that removed the machine stack
+  from `x + 1` and `x + y` (§4.2), and attempted the bootstrap floor, which is blocked
   and documented rather than faked (`docs/PHASE7.md` §5, `docs/PHASE5.md`).
-  Suites: 1 248 checks across nine files, 0 failed.
+  Suites: 1 264 checks across nine files, 0 failed.
 
 `BENCHMARKS.md` compares Indus-0 against C (`-O0` and `-O2`), Python and Node on
 three integer programs, on the machine described there, with the method and the
