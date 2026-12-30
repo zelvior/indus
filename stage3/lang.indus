@@ -188,6 +188,7 @@ reset_state:
   mov [ebx+framepos], 0
   mov [ebx+loccnt], 0
   mov [ebx+fnidx], 0
+  mov [ebx+peepok], 0
   ret
 
 # ---------------------------------------------------------------- output ---
@@ -213,8 +214,12 @@ fl_done:
   pop esi
   ret
 
-# putc writes the byte in dl.  Preserves esi, ebx.
+# putc writes the byte in dl.  Preserves esi, ebx.  Emitting anything means eax
+# may have moved on, so the peephole's claim about eax is dropped here, in one
+# place: puts, eline, elinen, nl, putnum and putlab all end up here, so every
+# emit path invalidates the claim without having to remember to.
 putc:
+  mov [ebx+peepok], 0
   mov eax, [ebx+dry]
   cmp eax, 0
   je pc_live
@@ -1286,11 +1291,17 @@ us_s_late:
 us_s_done:
   lea esi, [ebx+namebuf]
   call set_addr
+  call peep_hit
+  cmp eax, 0
+  jne gp_name_kept
   lea esi, [ebx+r_ldv]
   call puts
   call put_addr
   lea esi, [ebx+r_rb]
   call eline
+gp_name_kept:
+  lea esi, [ebx+namebuf]
+  call peep_set
   ret
 # a[i]: evaluate the index into eax, then load through [esi+eax*4].  An array is
 # a block of zeroed data, so ebx+v_<name> is its first element.
@@ -2015,6 +2026,8 @@ store:
   call put_addr
   lea esi, [ebx+r_stv2]
   call eline
+  lea esi, [ebx+destbuf]
+  call peep_set
   ret
 
 ps_print:
@@ -2577,6 +2590,38 @@ add_local:
 al_full:
   jmp err_locals
 
+# ------------------------------------------------------------- peephole -----
+# The emitter knows one true thing about eax: right after `mov [slot], eax` or
+# `mov eax, [slot]`, eax holds that slot.  So the next read of the same slot is
+# redundant and is not emitted, and the program is one instruction shorter with
+# the same meaning.  The claim is dropped by putc (any emitted byte) and by
+# reset_state, which covers calls, labels, jumps, returns, array stores and
+# every other emission without a special case per emitter.  Nothing here looks
+# further than the previous line, which is the whole argument for its safety.
+peep_hit:
+  mov eax, [ebx+peepok]
+  cmp eax, 0
+  je ph_no
+  lea esi, [ebx+peepaddr]
+  lea edi, [ebx+addrname]
+  call scmp
+  cmp eax, 0
+  je ph_no
+  mov eax, 1
+  ret
+ph_no:
+  mov eax, 0
+  ret
+
+peep_set:
+  push esi
+  lea edi, [ebx+peepaddr]
+  call scopy
+  mov eax, 1
+  mov [ebx+peepok], eax
+  pop esi
+  ret
+
 # scopy copies the C string at esi to edi.
 scopy:
 scp_loop:
@@ -2751,6 +2796,8 @@ h_err: dword 0
 wrote: dword 0
 lineno: dword 1
 dry: dword 0
+peepok: dword 0
+peepaddr: zero 16
 condlbl: dword 0
 condpol: dword 0
 condlbl2: dword 0

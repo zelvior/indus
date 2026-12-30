@@ -409,6 +409,58 @@ printf 'fn bad(n) { let a[2]; return a[n]; }\nprint bad(2);\n' > "$TMP/a.lang"
 lang_run "$TMP/a.lang"
 eq "a local array is still bounds checked" "$?" "3"
 
+# --- the peephole (gate 4d): a store followed by a load of the same slot
+section "8b. the emitter drops loads it has just made redundant"
+
+cat > "$TMP/heavy.lang" <<'HEAVY'
+let a = 0;
+let b = 0;
+let c = 0;
+a = 1;
+print a;
+b = a + 2;
+print b;
+c = b + 3;
+print c;
+a = c + 4;
+print a;
+b = a + 5;
+print b;
+c = b + 6;
+print c;
+print a + b + c;
+HEAVY
+lang_run "$TMP/heavy.lang"
+out_is "a store/load-heavy program still computes the same answers" "1|3|6|10|15|21|46"
+"$LD" "$TMP/lang.exe" < "$TMP/heavy.lang" > "$TMP/heavy.asm" 2>/dev/null
+
+# instructions, counting only the generated function body
+count_ins() {
+    tr -d '\r' < "$1" | awk '/^p_mul:/ { exit } /^[a-zA-Z_0-9]+:$/ { next } /^[ \t]*$/ { next } { n++ } END { print n }'
+}
+eq "the fixture costs 66 instructions, down from 72 without the peephole" \
+   "$(count_ins "$TMP/heavy.asm")" "66"
+eq "and no emitted store is followed by a load of the same slot" \
+   "$(tr -d '\r' < "$TMP/heavy.asm" | awk '
+        /^p_mul:/ { exit }
+        { line = $0
+          if (pset && line ~ /^  mov eax, \[/) {
+              t = line; sub(/^  mov eax, \[/, "", t); sub(/\]$/, "", t)
+              if (t == pslot) n++
+          }
+          pset = 0
+          if (line ~ /^  mov \[.*\], eax$/) {
+              t = line; sub(/^  mov \[/, "", t); sub(/\], eax$/, "", t)
+              pslot = t; pset = 1
+          }
+        }
+        END { print n + 0 }')" "0"
+
+# the peephole must not survive anything that could change eax
+printf 'let x = 1;\nprint x;\nprint x;\nif x == 1 { x = 2; }\nprint x;\nlet y = 3;\nprint y + y;\n' > "$TMP/p2.lang"
+lang_run "$TMP/p2.lang"
+out_is "a call, a label or a jump between them re-loads the slot" "1|1|2|6"
+
 section "9. the example programs"
 
 lang_run examples/lang/sum.lang
