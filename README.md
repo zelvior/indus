@@ -31,7 +31,7 @@ binutils. The language runs **3.6× slower than `gcc -O2` and within 1.5× of
 rather than asserted here (three programs, five implementations, one
 machine — and the numbers say exactly what the compiler does not do yet).
 
-Since Phase 4 the subset itself has grown where it was thinnest: **37 mnemonics now**, up from 25 — signed branches
+Since Phase 4 the subset itself has grown where it was thinnest: **38 mnemonics now**, up from 25 — signed branches
 (`jl`/`jge`/`jle`/`jg`), bitwise `and`/`or`/`not`/`neg`, immediate shifts, and an
 immediate form for `xor`. Both stages and the verifier encode all of it, the
 fixpoint still holds, and `examples/bits.indus` exercises every addition. Memory
@@ -175,7 +175,7 @@ examples/array.indus     fills and sums a dword array through [eax+ecx], prints 
 tools/gen-pe-template.sh regenerates pe_template.inc from seed.exe (od + awk)
 docs/SEED.md             what the seed proves, what it cannot do, exact environment
 docs/PHASE1.md           stage-1 language reference, encoding table, error codes
-docs/ISA.md              the instruction set: 37 mnemonics, the encoder contract, how to add one
+docs/ISA.md              the instruction set: 38 mnemonics, the encoder contract, how to add one
 docs/PHASE3.md          the Indus compiler, the fixpoint, and what it exposed
 docs/PHASE4.md          the deployed toolchain: one binary, self-regenerating, and its floor
 docs/PHASE6.md          Indus-0: the language, how it compiles, and what is missing

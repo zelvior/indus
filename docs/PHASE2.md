@@ -93,8 +93,19 @@ Every error is one JSON object with `code`, `line`, `expected`, `actual` and a
 | `E_DUPLICATE_LABEL` | the same label name defined twice |
 | `E_LABEL_TABLE` | more than 256 labels |
 | `E_UNKNOWN_STATEMENT` | a word that is neither a section keyword, `bytes`/`dword` in data, nor an instruction |
+
+The mnemonic table is a padded 8-byte name plus a packed descriptor: a
+**bitmask of permitted operand counts** (so `imul` accepts two or three),
+an immediate range in 0..255 for the one mnemonic that declares one, and a flag
+saying whether that range applies. When a range is declared the verifier parses
+the operand as a number -- decimal or `0x` hex, optionally negative -- and
+refuses anything outside it, which is the `E_RANGE` row above. The table holds
+exactly as many entries as the linear search scans; before Phase 7 it scanned
+one entry past the end into `k_unit`, which no test could see because no
+keyword is spelled like a mnemonic.
 | `E_UNKNOWN_INSTRUCTION` | a mnemonic outside the 25-entry table |
 | `E_OPERAND` | wrong operand count for the mnemonic, or a `dword` that is not a number |
+| `E_RANGE` | an immediate outside the range the mnemonic declares (`int 256`, `int -1`) |
 | `E_UNTERMINATED_STRING` | `bytes "` with no closing quote on the same line |
 | `E_SOURCE_FULL` | more than 131 072 bytes of input |
 

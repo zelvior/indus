@@ -1235,7 +1235,13 @@ d36: lea edi, [ebx+k_cdq]
   mov eax, 0x99
   call eb
   jmp stmt_done
-d37: jmp err_unknown
+d37: lea edi, [ebx+k_int]
+  call name_is
+  cmp eax, 0
+  je d38
+  call ins_int
+  jmp stmt_done
+d38: jmp err_unknown
 
 # rmrr_dst: 0xc0 | r_dst<<3 | r_src  (imul puts the destination in reg)
 rmrr_dst:
@@ -1374,6 +1380,10 @@ ins_cmp:
   call eb
   ret
 
+# imul has two forms.  Both start <reg>, <reg>; the statement ending after the
+# second operand selects the two-operand form (0F AF /r), and a third operand
+# selects 69 /r id.  The comma decides, so the grammar stays canonical: a
+# register name is never a number.
 ins_imul:
   call rd_reg
   cmp eax, -1
@@ -1384,6 +1394,16 @@ ins_imul:
   cmp eax, -1
   je err_operand
   mov [ebx+r_src], eax
+  call at_eol
+  cmp eax, 0
+  je ii_three
+  mov eax, 0x0f
+  call eb
+  mov eax, 0xaf
+  call eb
+  call rmrr_dst
+  ret
+ii_three:
   call skip_sep
   call rd_num
   mov [ebx+r_imm], eax
@@ -1392,6 +1412,21 @@ ins_imul:
   call rmrr_dst
   mov eax, [ebx+r_imm]
   call ed
+  ret
+
+# int <imm> -- CD ib, with the immediate range checked: 128 is int 0x80, the
+# Linux system call gate the ELF target needs.
+ins_int:
+  call rd_num
+  mov [ebx+r_imm], eax
+  cmp eax, 0
+  jl err_range
+  cmp eax, 255
+  ja err_range
+  mov eax, 0xcd
+  call eb
+  mov eax, [ebx+r_imm]
+  call eb
   ret
 
 ins_movsx:
@@ -2033,6 +2068,9 @@ emit_pe:
 err_operand: lea ecx, [ebx+e_operand]
   lea edi, [ebx+x_operand]
   jmp err_take
+err_range: lea ecx, [ebx+e_range]
+  lea edi, [ebx+x_range]
+  jmp err_take
 err_label: lea ecx, [ebx+e_operand]
   lea edi, [ebx+x_label]
   jmp err_take
@@ -2194,6 +2232,7 @@ k_shr: bytes "shr\0"
 k_movsx: bytes "movsx\0"
 k_idiv: bytes "idiv\0"
 k_cdq: bytes "cdq\0"
+k_int: bytes "int\0"
 k_zero: bytes "zero\0"
 n_ebx: bytes "ebx\0"
 n_import0: bytes "import0\0"
@@ -2202,6 +2241,7 @@ n_import2: bytes "import2\0"
 n_import3: bytes "import3\0"
 regnames: bytes "eax\0ecx\0edx\0ebx\0esp\0ebp\0esi\0edi\0"
 regnames8: bytes "al\0\0cl\0\0dl\0\0bl\0\0"
+e_range: bytes "E_RANGE\0"
 e_operand: bytes "E_OPERAND\0"
 e_stmt: bytes "E_UNKNOWN_STATEMENT\0"
 e_unknown: bytes "E_UNKNOWN_INSTRUCTION\0"
@@ -2215,6 +2255,7 @@ e_full: bytes "E_TEXT_FULL\0"
 e_datafull: bytes "E_DATA_FULL\0"
 e_many: bytes "E_TABLE_FULL\0"
 e_longname: bytes "E_NAME_LONG\0"
+x_range: bytes "an immediate in 0..255\0"
 x_operand: bytes "register or immediate\0"
 x_label: bytes "label\0"
 x_stmt: bytes "statement\0"

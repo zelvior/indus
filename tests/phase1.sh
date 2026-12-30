@@ -317,19 +317,8 @@ eq "and its raw data is all zeroes" \
    "$(od -An -tx1 -j 1536 -N 8 "$TMP/zero.exe" | tr -d ' \n')" "0000000000000000"
 
 # ------------------------------------------------------------ 7. determinism
-section "7. determinism"
 
-"$CC" < examples/hello.indus > "$TMP/hello2.exe" 2>/dev/null
-if cmp -s "$TMP/hello.exe" "$TMP/hello2.exe"; then
-    ok "same source -> byte-identical executable"
-else
-    no "same source -> byte-identical executable"
-fi
-eq "emitted TimeDateStamp is 0 (reproducible)" "$(le32 72)" "00000000"
-
-# ---------------------------------------------------------- 7. error reports
-section "8. structured errors (JSON on stderr, exit 2)"
-
+# expect_error <label> <source> <code> <line> -- asserted by section 6f and 8
 expect_error() {  # <label> <source-file> <code> <line>
     "$CC" < "$2" > "$TMP/e.out" 2> "$TMP/e.err"
     _rc=$?
@@ -349,6 +338,72 @@ expect_error() {  # <label> <source-file> <code> <line>
     fi
     eq "$1: no partial executable written" "$(wc -c < "$TMP/e.out" | tr -d ' ')" "0"
 }
+
+# ------------------------------------------- 6f. int and the two-operand imul
+section "6f. int <imm> and imul <reg>, <reg>"
+
+# Fixed encodings, byte for byte.  The first line is the regression fixture:
+# every form that existed before this gate is encoded exactly as it was, so the
+# new mnemonics cannot have moved an old opcode.
+printf 'unit w\nentry start\ntext\nstart:\n  and eax,255\n  or ecx,-1\n  xor esi,4096\n  not eax\n  neg edi\n  shl eax,3\n  shr ebx,2\n  nop\nend\nend\n' > "$TMP/reg.indus"
+"$CC" < "$TMP/reg.indus" > "$TMP/reg.exe" 2>/dev/null
+eq "old forms unchanged: and/or/xor/not/neg/shl/shr/nop" \
+   "$(od -An -tx1 -j 524 -N 29 "$TMP/reg.exe" | tr -d ' \n')" \
+   "81e0ff00000081c9ffffffff81f600100000f7d0f7dfc1e003c1eb0290"
+printf 'unit w\nentry start\ntext\nstart:\n  imul eax, ecx, 7\n  imul edx, ebx, -2\nend\nend\n' > "$TMP/reg2.indus"
+"$CC" < "$TMP/reg2.indus" > "$TMP/reg2.exe" 2>/dev/null
+eq "old form unchanged: imul reg, reg, imm is 69 /r id" \
+   "$(od -An -tx1 -j 524 -N 12 "$TMP/reg2.exe" | tr -d ' \n')" \
+   "69c10700000069d3feffffff"
+
+printf 'unit n\nentry start\ntext\nstart:\n  imul eax, ecx\n  imul edx, ebx\n  imul esi, esi\nend\nend\n' > "$TMP/new1.indus"
+"$CC" < "$TMP/new1.indus" > "$TMP/new1.exe" 2>/dev/null
+eq "imul reg, reg compiles" "$?" "0"
+eq "imul reg, reg is 0F AF /r with the destination in reg" \
+   "$(od -An -tx1 -j 524 -N 9 "$TMP/new1.exe" | tr -d ' \n')" \
+   "0fafc10fafd30faff6"
+printf 'unit n\nentry start\ntext\nstart:\n  int 0x80\n  int 128\n  int 0\n  int 255\nend\nend\n' > "$TMP/new2.indus"
+"$CC" < "$TMP/new2.indus" > "$TMP/new2.exe" 2>/dev/null
+eq "int <imm> compiles" "$?" "0"
+eq "int <imm> is CD ib, decimal and hex alike" \
+   "$(od -An -tx1 -j 524 -N 8 "$TMP/new2.exe" | tr -d ' \n')" \
+   "cd80cd80cd00cdff"
+
+# the two forms are told apart by the comma, so a register is never a number
+printf 'unit n\nentry start\ntext\nstart:\n  imul eax, 7\nend\nend\n' > "$TMP/bad1.indus"
+expect_error "imul reg, imm is not a form" "$TMP/bad1.indus" "E_OPERAND" 5
+printf 'unit n\nentry start\ntext\nstart:\n  int 256\nend\nend\n' > "$TMP/bad2.indus"
+expect_error "int 256 is out of range" "$TMP/bad2.indus" "E_RANGE" 5
+printf 'unit n\nentry start\ntext\nstart:\n  int -1\nend\nend\n' > "$TMP/bad3.indus"
+expect_error "int -1 is out of range" "$TMP/bad3.indus" "E_RANGE" 5
+printf 'unit n\nentry start\ntext\nstart:\n  int\nend\nend\n' > "$TMP/bad4.indus"
+expect_error "int without an immediate" "$TMP/bad4.indus" "E_OPERAND" 5
+printf 'unit n\nentry start\ntext\nstart:\n  imul eax\nend\nend\n' > "$TMP/bad5.indus"
+expect_error "imul with one operand" "$TMP/bad5.indus" "E_OPERAND" 5
+printf 'unit n\nentry start\ntext\nstart:\n  int 5, 6\nend\nend\n' > "$TMP/bad6.indus"
+expect_error "int takes exactly one operand" "$TMP/bad6.indus" "E_UNKNOWN_STATEMENT" 5
+
+# a program that actually executes one of them: int 3 is a debugger trap on
+# Windows, so use int 0x90-free arithmetic instead -- imul eax, eax squares a
+# value, which is observable.
+printf 'unit q\nentry start\ntext\nstart:\n  mov eax, 7\n  imul eax, eax\n  push eax\n  call import2\nend\nend\n' > "$TMP/sq.indus"
+"$CC" < "$TMP/sq.indus" > "$TMP/sq.exe" 2>/dev/null
+tests/pe_loader "$TMP/sq.exe" > /dev/null 2>&1
+eq "imul eax, eax squares 7 and exits 49" "$?" "49"
+
+section "7. determinism"
+
+"$CC" < examples/hello.indus > "$TMP/hello2.exe" 2>/dev/null
+if cmp -s "$TMP/hello.exe" "$TMP/hello2.exe"; then
+    ok "same source -> byte-identical executable"
+else
+    no "same source -> byte-identical executable"
+fi
+eq "emitted TimeDateStamp is 0 (reproducible)" "$(le32 72)" "00000000"
+
+# ---------------------------------------------------------- 7. error reports
+section "8. structured errors (JSON on stderr, exit 2)"
+
 
 cat > "$TMP/junk.indus" <<'EOF'
 unit junk

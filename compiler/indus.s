@@ -999,6 +999,10 @@ instr:
     call    streq
     test    eax, eax
     jnz     ins_cdq
+    mov     esi, OFFSET i_int
+    call    streq
+    test    eax, eax
+    jnz     ins_int
     jmp     err_unknown
 
 ins_pop:
@@ -1591,6 +1595,10 @@ ins_inc:
     call    eb
     jmp     stmt_done
 
+/* imul has two forms.  Both start <reg>, <reg>; the statement ending after the
+ * second operand selects the two-operand form (0F AF /r, r_dst = r_dst*r_src),
+ * and a third operand selects 69 /r id.  The comma is the only thing that
+ * decides, so the grammar stays canonical: a register is never a number. */
 ins_imul:
     call    rd_reg
     cmp     eax, -1
@@ -1601,6 +1609,9 @@ ins_imul:
     cmp     eax, -1
     je      err_operand
     mov     [r_src], eax
+    call    at_eol
+    test    eax, eax
+    jnz     ins_imul2
     call    skip_sep
     call    rd_num
     mov     [r_imm], eax
@@ -1613,6 +1624,34 @@ ins_imul:
     call    eb
     mov     eax, [r_imm]
     call    ed
+    jmp     stmt_done
+
+/* imul <reg>, <reg> -- 0F AF /r, the register form the code generators want */
+ins_imul2:
+    mov     al, 0x0f
+    call    eb
+    mov     al, 0xaf
+    call    eb
+    mov     eax, [r_dst]
+    shl     eax, 3
+    or      eax, [r_src]
+    or      eax, 0xc0
+    call    eb
+    jmp     stmt_done
+
+/* int <imm> -- CD ib.  The immediate is one byte, so it is range checked:
+ * 128 is int 0x80, the Linux system call gate the ELF target needs. */
+ins_int:
+    call    rd_num
+    mov     [r_imm], eax
+    cmp     eax, 0
+    jl      err_range
+    cmp     eax, 255
+    jg      err_range
+    mov     al, 0xcd
+    call    eb
+    mov     eax, [r_imm]
+    call    eb
     jmp     stmt_done
 
 ins_jmp:
@@ -2006,6 +2045,10 @@ err_operand:
     mov     esi, OFFSET e_operand
     mov     edi, OFFSET x_operand
     jmp     perr
+err_range:
+    mov     esi, OFFSET e_range
+    mov     edi, OFFSET x_range
+    jmp     perr
 err_label:
     mov     esi, OFFSET e_operand
     mov     edi, OFFSET x_label
@@ -2081,6 +2124,7 @@ i_shr:      .asciz "shr"
 i_movsx:    .asciz "movsx"
 i_idiv:     .asciz "idiv"
 i_cdq:      .asciz "cdq"
+i_int:      .asciz "int"
 i_zero:     .asciz "zero"
 
 n_import0:  .asciz "import0"
@@ -2104,6 +2148,7 @@ x_dup:      .asciz "unique label"
 x_textlab:  .asciz "code label"
 e_srcfull:  .asciz "E_SOURCE_FULL"
 e_many:     .asciz "E_TABLE_FULL"
+e_range:    .asciz "E_RANGE"
 e_operand:  .asciz "E_OPERAND"
 e_stmt:     .asciz "E_UNKNOWN_STATEMENT"
 e_unknown:  .asciz "E_UNKNOWN_INSTRUCTION"
@@ -2111,6 +2156,7 @@ e_quote:    .asciz "E_UNTERMINATED_STRING"
 e_undef:    .asciz "E_UNDEFINED_LABEL"
 e_noentry:  .asciz "E_NO_ENTRY"
 
+x_range:    .asciz "an immediate in 0..255"
 x_operand:  .asciz "register or immediate"
 x_label:    .asciz "label"
 x_stmt:     .asciz "statement"
