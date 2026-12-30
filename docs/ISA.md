@@ -106,7 +106,7 @@ on them.
 
 ## 3. What has been added, and why
 
-### 3.2 `int` and the two-operand `imul` (37 → 38, and a second form)
+### 3.2a `int` and the two-operand `imul` (37 → 38, and a second form)
 
 The assembler had no way to issue a software interrupt, and no multiply that
 did not go through the three-operand `imul`'s immediate. Both were added for
@@ -128,6 +128,15 @@ Neither addition changes an existing encoding, and `tests/phase1.sh` §6f states
 that as a byte fixture before it tests the new forms: the old twelve bytes of
 `and/or/xor/not/neg/shl/shr/nop` and the old `imul reg, reg, imm` are asserted
 verbatim.
+
+### 3.2b The `target` line, and the two containers' RVA bases
+
+`target pe32|elf32` is a *directive*, not an instruction: it changes nothing in
+the encoder and everything about where the bytes go. The two targets differ only
+in their RVA bases and their import mechanism (see `docs/PHASE7.md` §2), and no
+instruction gains a per-target form. The one visible consequence inside the set is
+that `call importN` is `FF 93 /r` (IAT) on pe32 and `E8 rel32` (shim label) on
+elf32 -- same source line, same semantics, different encodings by target.
 
 ### 3.1 Signed control flow and bit manipulation (25 → 35 mnemonics)
 

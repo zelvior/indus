@@ -79,7 +79,7 @@ readdone:
   mov [edi], al
   mov esi, ebp
   call assemble
-  call emit_pe
+  call emit_out
   push 0
   call import2
 
@@ -456,10 +456,10 @@ lab_add:
   cmp eax, 2
   jne 1f
   mov eax, [ebx+dtl]
-  add eax, 0x3000
+  add eax, [ebx+drva]
   jmp 2f
 1: mov eax, [ebx+txl]
-  add eax, 0x10000
+  add eax, [ebx+trva]
 2: add edi, 16
   mov [edi], eax
   mov ecx, [ebx+labcnt]
@@ -611,9 +611,15 @@ fix_apply:
   mov edx, [edi]
   cmp edx, 0
   jne 3f
-  cmp eax, 0x10000
-  jb 4f
-  sub eax, 0x10000
+  # rel32: the target must be inside .text. The RVA bases put the sections in
+  # opposite orders on the two targets (data 0x3000 below text 0x10000 on pe32,
+  # data 0x5000 above text 0x1000 on elf32), so this is a range check on the
+  # text-relative offset, not a comparison against the base.
+  mov edx, eax
+  sub edx, [ebx+trva]
+  cmp edx, 16384
+  jae 4f
+  mov eax, edx
   sub eax, ecx
   sub eax, 4
   jmp 3f
@@ -712,6 +718,13 @@ assemble:
   mov [ebx+nfix], eax
   mov [ebx+sec], eax
   mov [ebx+entryset], eax
+  mov [ebx+targetset], eax
+  mov [ebx+targetelf], eax
+  mov [ebx+postunit], eax
+  mov eax, 0x10000
+  mov [ebx+trva], eax
+  mov eax, 0x3000
+  mov [ebx+drva], eax
 
   # fixed prologue, identical in every image (12 bytes), at RVA 0x10000:
   #   call .+0 / pop ebx / sub ebx, 0x10005  ->  ebx = ImageBase
@@ -751,6 +764,10 @@ assemble_done:
   ret
 
 stmt:
+  mov eax, [ebx+postunit]
+  mov [ebx+was_post], eax
+  xor eax, eax
+  mov [ebx+postunit], eax
   call rd_ident
   cmp eax, 0
   je err_stmt
@@ -778,6 +795,10 @@ stmt:
   call name_is
   cmp eax, 0
   jne do_end
+  lea edi, [ebx+k_target]
+  call name_is
+  cmp eax, 0
+  jne do_target
   mov eax, [ebx+sec]
   cmp eax, 1
   je instr
@@ -817,6 +838,57 @@ do_unit:
   call rd_ident
   cmp eax, 0
   je err_label
+  mov eax, 1
+  mov [ebx+postunit], eax
+  jmp stmt_done
+
+# do_target: the optional `target pe32|elf32` line, allowed only as the first
+# statement after `unit` and only once. It picks the container and the two RVA
+# bases every label and fixup is expressed in:
+#
+#            text RVA   data RVA     container
+#   pe32      0x10000    0x3000      the Phase 0 PE image (the default)
+#   elf32     0x1000     0x5000      a static ELF32 EXEC at 0x08048000
+#
+# The bases differ because the containers place their segments differently. Both
+# keep data above the 16 KiB text cap and both leave ebx = image base as the one
+# base register: the prologue derives it from its own load address, so only the
+# immediate it subtracts changes (see emit_out).
+do_target:
+  mov eax, [ebx+targetset]
+  cmp eax, 0
+  je 1f
+  jmp err_targetdup
+1: mov eax, [ebx+was_post]
+  cmp eax, 0
+  jne 2f
+  jmp err_targetpos
+2: call skip_blanks
+  call rd_ident
+  cmp eax, 0
+  je err_targetunk
+  lea edi, [ebx+t_pe32]
+  call name_is
+  cmp eax, 0
+  je 3f
+  mov eax, 0x10000
+  mov [ebx+trva], eax
+  mov eax, 0x3000
+  mov [ebx+drva], eax
+  mov eax, 1
+  mov [ebx+targetset], eax
+  jmp stmt_done
+3: lea edi, [ebx+t_elf32]
+  call name_is
+  cmp eax, 0
+  je err_targetunk
+  mov eax, 0x1000
+  mov [ebx+trva], eax
+  mov eax, 0x5000
+  mov [ebx+drva], eax
+  mov eax, 1
+  mov [ebx+targetset], eax
+  mov [ebx+targetelf], eax
   jmp stmt_done
 
 do_entry:
@@ -1809,6 +1881,12 @@ ins_call:
   call rd_ident
   cmp eax, 0
   je err_label
+  # On pe32 the four import names are IAT slot indices; on elf32 they are
+  # ordinary labels -- elf_shims defines them at the end of .text -- so the call
+  # is a plain rel32 fixup, indistinguishable from any other call.
+  mov eax, [ebx+targetelf]
+  cmp eax, 0
+  jne call_generic
   lea edi, [ebx+n_import0]
   call name_is
   cmp eax, 0
@@ -1825,6 +1903,7 @@ ins_call:
   call name_is
   cmp eax, 0
   jne 5f
+call_generic:
   mov eax, 0xe8
   call eb
   xor eax, eax
@@ -1927,10 +2006,29 @@ decode_hex:
   jmp 1b
 9: ret
 
-# emit_pe: apply fixups, patch the container for this program, write it all
-emit_pe:
-  call fix_apply
+# emit_out: pick the container. Both targets share the fixups, the label table
+# and the code bytes; only the packaging and the prologue's immediate differ.
+emit_out:
+  # The prologue ends `sub ebx, imm32`, the distance from the load address to
+  # the image base: text base + 5. It is emitted before the target line is
+  # known, so the four bytes are patched here.
+  mov edi, [ebx+txp]
+  add edi, 8
+  mov eax, [ebx+trva]
+  add eax, 5
+  mov [edi], eax
+  mov eax, [ebx+targetelf]
+  cmp eax, 0
+  je 1f
+  call elf_shims
+1: call fix_apply
+  mov eax, [ebx+targetelf]
+  cmp eax, 0
+  jne emit_elf
+  jmp emit_pe
 
+# prep_entry: resolve the entry label, insist it is code, store its RVA
+prep_entry:
   lea ecx, [ebx+entryname]
   call copy16_in
   call lab_find
@@ -1939,9 +2037,16 @@ emit_pe:
   mov eax, [ebx+entryline]
   mov [ebx+lineno], eax
   jmp err_noentry
-1: cmp eax, 0x10000
-  jb err_entrydata
+1: mov edx, eax
+  sub edx, [ebx+trva]
+  cmp edx, 16384
+  jae err_entrydata
   mov [ebx+entryrva], eax
+  ret
+
+# emit_pe: patch the PE container for this program and write it all
+emit_pe:
+  call prep_entry
 
   mov eax, [ebx+txl]
   call align512
@@ -1966,13 +2071,13 @@ emit_pe:
   call decode_hex
 
   # entry point = the start of .text (the prologue), not the entry label's RVA
-  mov eax, 0x10000
+  mov eax, [ebx+trva]
   mov edx, 0x68
   call patch32
   mov eax, [ebx+txl]
   mov edx, 0x140
   call patch32
-  mov eax, 0x10000
+  mov eax, [ebx+trva]
   mov edx, 0x144
   call patch32
   mov eax, [ebx+textraw]
@@ -2023,7 +2128,7 @@ emit_pe:
 3: mov edx, 0x46
   call patch16
   mov eax, [ebx+txl]
-  add eax, 0x10000
+  add eax, [ebx+trva]
   call align4k
   mov edx, 0x90
   call patch32
@@ -2064,6 +2169,216 @@ emit_pe:
   call wr
 8: ret
 
+
+# ------------------------------------------------------------- ELF container
+# elf_shims: append the four import shims to .text, defining import0..import3 at
+# their start. Called before fix_apply, so `call importN` -- which records an
+# ordinary rel32 fixup on the elf32 target -- resolves to the shim.
+#
+# The shims are the whole Win32 surface the examples and the language runtime
+# use, reimplemented on int 0x80. The contract is the PE path's, unchanged:
+#
+#   import0  GetStdHandle(which)          -> handle (fd + 1), 0 otherwise
+#   import1  WriteFile(h,buf,n,pw,ov)     -> 1 on success, 0 on failure
+#   import2  ExitProcess(status)          -> does not return
+#   import3  ReadFile(h,buf,n,pr,ov)      -> 1 on success, 0 on failure
+#
+# stdcall, exactly like the IAT thunks: the callee pops the arguments (ret
+# imm16), so the calling code is byte for byte the same on both targets. ebx,
+# the image base, survives every shim; esi, edi and ebp are never touched; ecx
+# and edx are clobbered, as Win32 allows. The bytes live in elf_blob below, one
+# dword per line; docs/PHASE7.md carries the disassembly.
+elf_shims:
+  mov eax, 1
+  mov [ebx+sec], eax
+  xor eax, eax
+  mov [ebx+elfi], eax
+1: mov eax, [ebx+elfi]
+  imul eax, eax, 16
+  lea ecx, [ebx+elf_name0]
+  add ecx, eax
+  call copy16_in
+  call lab_add
+  mov eax, [ebx+elfi]
+  imul eax, eax, 4
+  lea ecx, [ebx+elf_cnt0]
+  add ecx, eax
+  mov edx, [ecx]
+  mov [ebx+elfn], edx
+  mov eax, [ebx+elfi]
+  imul eax, eax, 4
+  lea ecx, [ebx+elf_off0]
+  add ecx, eax
+  mov edx, [ecx]
+  mov [ebx+elfo], edx
+2: mov eax, [ebx+elfn]
+  cmp eax, 0
+  je 3f
+  mov eax, [ebx+elfo]
+  imul eax, eax, 4
+  lea ecx, [ebx+elf_blob0]
+  add ecx, eax
+  mov eax, [ecx]
+  call ed
+  mov eax, [ebx+elfo]
+  inc eax
+  mov [ebx+elfo], eax
+  mov eax, [ebx+elfn]
+  dec eax
+  mov [ebx+elfn], eax
+  jmp 2b
+3: mov eax, [ebx+elfi]
+  inc eax
+  mov [ebx+elfi], eax
+  cmp eax, 4
+  jb 1b
+  ret
+
+# wr_zero: edx = byte count -> that many zeros, in 512-byte chunks
+wr_zero:
+1: cmp edx, 0
+  jle 2f
+  push edx
+  cmp edx, 512
+  jbe 3f
+  mov edx, 512
+3: mov ecx, [ebx+zbp]
+  call wr
+  pop edx
+  sub edx, 512
+  jmp 1b
+2: ret
+
+# emit_elf: a static ELF32 little-endian i386 ET_EXEC.
+#
+#   file 0x0000  ehdr (52) + phdrs (32 each) + zeros to the text page
+#   file 0x1000  .text, padded up to a page
+#   file 0x1000+textraw  one zero guard page, then .data, padded to a page
+#
+#   PT_LOAD  R|X  offset 0                    vaddr 0x08048000  headers + text
+#   PT_LOAD  R|W  offset 0x1000+textraw       vaddr 0x0804C000..  guard + data
+#
+# The text page is what makes the internal RVAs (text 0x1000, data 0x5000) both
+# page-congruent, so one ebx -- the image base, computed by the prologue from its
+# own load address -- addresses both segments and every fixup, lea and call
+# displacement is identical to the pe32 build's.
+#
+# The data segment starts one page below the data base and that page is zeros:
+# the PE loader maps the whole image as one permissive reservation, so examples
+# that write just below their buffers run there, while a bare ELF would fault on
+# the unmapped page. The guard page makes the two targets agree. It is the one
+# deliberate asymmetry; real Windows would fault on that byte too, because the
+# page below .data belongs to a read-only section there.
+#
+# No PT_INTERP, no dynamic section, no symbol table, no timestamps: the file is a
+# pure function of its source.
+emit_elf:
+  call prep_entry
+
+  mov eax, [ebx+txl]
+  call align4k
+  cmp eax, 0
+  jne 1f
+  mov eax, 4096
+1: mov [ebx+textraw], eax
+
+  xor eax, eax
+  mov [ebx+dataraw], eax
+  mov ecx, [ebx+dtl]
+  cmp ecx, 0
+  je 2f
+  mov eax, ecx
+  call align4k
+  mov [ebx+dataraw], eax
+
+2: lea ecx, [ebx+elfhdrhex]
+  mov edi, [ebx+hbp]
+  mov edx, 0x74
+  call decode_hex
+
+  # e_entry = base + text rva
+  mov eax, [ebx+trva]
+  add eax, 0x08048000
+  mov edx, 0x18
+  call patch32
+
+  # e_phnum
+  mov eax, 1
+  mov ecx, [ebx+dataraw]
+  cmp ecx, 0
+  je 3f
+  mov eax, 2
+3: mov edx, 0x2c
+  call patch16
+
+  # phdr 1: filesz = memsz = 0x1000 + textraw
+  mov eax, [ebx+textraw]
+  add eax, 4096
+  mov edx, 0x44
+  call patch32
+  mov eax, [ebx+textraw]
+  add eax, 4096
+  mov edx, 0x48
+  call patch32
+
+  # phdr 2: offset = 0x1000 + textraw, vaddr = paddr = base + drva - 0x1000,
+  #         filesz = memsz = 0x1000 + dataraw. Built even when it is not
+  #         written, so the .data check does not have to straddle the patches.
+  mov eax, [ebx+textraw]
+  add eax, 4096
+  mov edx, 0x58
+  call patch32
+  mov eax, [ebx+drva]
+  add eax, 0x08048000
+  sub eax, 4096
+  mov edx, 0x5c
+  call patch32
+  mov eax, [ebx+drva]
+  add eax, 0x08048000
+  sub eax, 4096
+  mov edx, 0x60
+  call patch32
+  mov eax, [ebx+dataraw]
+  add eax, 4096
+  mov edx, 0x64
+  call patch32
+  mov eax, [ebx+dataraw]
+  add eax, 4096
+  mov edx, 0x68
+  call patch32
+
+  # headers, then zeros out to the text page
+  mov ecx, [ebx+hbp]
+  mov edx, 0x74
+  call wr
+  mov edx, 0x1000
+  sub edx, 0x74
+  call wr_zero
+
+  # .text and its page padding
+  mov ecx, [ebx+txp]
+  mov edx, [ebx+txl]
+  call wr
+  mov eax, [ebx+textraw]
+  sub eax, [ebx+txl]
+  mov edx, eax
+  call wr_zero
+
+  # the guard page, then .data and its padding, when the program has any
+  mov eax, [ebx+dataraw]
+  cmp eax, 0
+  je 9f
+  mov edx, 4096
+  call wr_zero
+  mov ecx, [ebx+dtp]
+  mov edx, [ebx+dtl]
+  call wr
+  mov eax, [ebx+dataraw]
+  sub eax, [ebx+dtl]
+  mov edx, eax
+  call wr_zero
+9: ret
+
 # ------------------------------------------------------------------- errors
 err_operand: lea ecx, [ebx+e_operand]
   lea edi, [ebx+x_operand]
@@ -2097,6 +2412,15 @@ err_longname: lea ecx, [ebx+e_longname]
   jmp err_take
 err_labsec: lea ecx, [ebx+e_labsec]
   lea edi, [ebx+x_textlab]
+  jmp err_take
+err_targetdup: lea ecx, [ebx+e_targetdup]
+  lea edi, [ebx+x_one_target]
+  jmp err_take
+err_targetpos: lea ecx, [ebx+e_targetpos]
+  lea edi, [ebx+x_after_unit]
+  jmp err_take
+err_targetunk: lea ecx, [ebx+e_targetunk]
+  lea edi, [ebx+x_pe_or_elf]
   jmp err_take
 err_entrydata: lea ecx, [ebx+e_entrydata]
   lea edi, [ebx+x_textlab]
@@ -2158,6 +2482,15 @@ sec: dword 0
 entryset: dword 0
 entryline: dword 0
 entryrva: dword 0
+trva: dword 0
+drva: dword 0
+targetset: dword 0
+targetelf: dword 0
+postunit: dword 0
+was_post: dword 0
+elfi: dword 0
+elfn: dword 0
+elfo: dword 0
 textraw: dword 0
 dataraw: dword 0
 r_dst: dword 0
@@ -2234,6 +2567,9 @@ k_idiv: bytes "idiv\0"
 k_cdq: bytes "cdq\0"
 k_int: bytes "int\0"
 k_zero: bytes "zero\0"
+k_target: bytes "target\0"
+t_pe32: bytes "pe32\0"
+t_elf32: bytes "elf32\0"
 n_ebx: bytes "ebx\0"
 n_import0: bytes "import0\0"
 n_import1: bytes "import1\0"
@@ -2248,6 +2584,9 @@ e_unknown: bytes "E_UNKNOWN_INSTRUCTION\0"
 e_quote: bytes "E_UNTERMINATED_STRING\0"
 e_undef: bytes "E_UNDEFINED_LABEL\0"
 e_noentry: bytes "E_NO_ENTRY\0"
+e_targetdup: bytes "E_TARGET_DUP\0"
+e_targetpos: bytes "E_TARGET_POS\0"
+e_targetunk: bytes "E_TARGET_UNKNOWN\0"
 e_dup: bytes "E_DUP_LABEL\0"
 e_labsec: bytes "E_LABEL_SECTION\0"
 e_entrydata: bytes "E_ENTRY_DATA\0"
@@ -2262,6 +2601,9 @@ x_stmt: bytes "statement\0"
 x_instr: bytes "instruction\0"
 x_quote: bytes "closing quote\0"
 x_entry: bytes "entry label\0"
+x_one_target: bytes "a single target line\0"
+x_after_unit: bytes "target directly after unit\0"
+x_pe_or_elf: bytes "pe32 or elf32\0"
 x_dup: bytes "unique label\0"
 x_15: bytes "name of 1-15 chars\0"
 x_textlab: bytes "code label\0"
@@ -2273,6 +2615,57 @@ json_b: bytes "\",\"line\":\0"
 json_c: bytes ",\"expected\":\"\0"
 json_d: bytes "\",\"actual\":\"\0"
 json_e: bytes "\",\"fix\":\"docs/PHASE1.md#error-codes\"}\n\0"
+elf_blob0: dword 0x0424448b
+elf_blob1: dword 0xe883d8f7
+elf_blob2: dword 0x01f88309
+elf_blob3: dword 0xf883087c
+elf_blob4: dword 0xc2037f03
+elf_blob5: dword 0xc0310004
+elf_blob6: dword 0x000004c2
+elf_blob7: dword 0x24448b53
+elf_blob8: dword 0x01e88308
+elf_blob9: dword 0x4c8bc389
+elf_blob10: dword 0x548b0c24
+elf_blob11: dword 0x04b81024
+elf_blob12: dword 0xcd000000
+elf_blob13: dword 0x244c8b80
+elf_blob14: dword 0x74c98514
+elf_blob15: dword 0x83018902
+elf_blob16: dword 0x097c00f8
+elf_blob17: dword 0x000001b8
+elf_blob18: dword 0x14c25b00
+elf_blob19: dword 0x5bc03100
+elf_blob20: dword 0x000014c2
+elf_blob21: dword 0x04245c8b
+elf_blob22: dword 0x000001b8
+elf_blob23: dword 0x0080cd00
+elf_blob24: dword 0x24448b53
+elf_blob25: dword 0x01e88308
+elf_blob26: dword 0x4c8bc389
+elf_blob27: dword 0x548b0c24
+elf_blob28: dword 0x03b81024
+elf_blob29: dword 0xcd000000
+elf_blob30: dword 0x244c8b80
+elf_blob31: dword 0x74c98514
+elf_blob32: dword 0x83018902
+elf_blob33: dword 0x097c00f8
+elf_blob34: dword 0x000001b8
+elf_blob35: dword 0x14c25b00
+elf_blob36: dword 0x5bc03100
+elf_blob37: dword 0x000014c2
+elf_off0: dword 0
+elf_off1: dword 7
+elf_off2: dword 21
+elf_off3: dword 24
+elf_cnt0: dword 7
+elf_cnt1: dword 14
+elf_cnt2: dword 3
+elf_cnt3: dword 14
+elf_name0: bytes "import0\0\0\0\0\0\0\0\0\0"
+elf_name1: bytes "import1\0\0\0\0\0\0\0\0\0"
+elf_name2: bytes "import2\0\0\0\0\0\0\0\0\0"
+elf_name3: bytes "import3\0\0\0\0\0\0\0\0\0"
+elfhdrhex: bytes "7f454c4601010100000000000000000002000300010000000000000034000000000000000000000034002000000000000000000001000000000000000080040800800408000000000000000005000000001000000100000000000000000000000000000000000000000000000600000000100000\0"
 hdrhex: bytes "4d5a90000300000004000000ffff0000b80000000000000040000000000000000000000000000000000000000000000000000000000000000000000040000000504500004c010300000000000000000000000000e00003010b0100000002000000020000000000000010000000100000002000000000400000100000000200000500010000000000050001000000000000300000000200000000000003000000000010000010000000001000001000000000000010000000000000000000000000200000800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000382000000c0000000000000000000000000000000000000000000000000000002e7465787400000020010000001000000002000000020000000000000000000000000000200000602e6964617461000090000000002000000002000000040000000000000000000000000000400000c02e6461746100000000000000003000000000000000000000000000000000000000000000400000c00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
 idatahex: bytes "282000000000000000000000502000003c20000000000000000000000000000000000000000000005e2000006e2000007c2000008a200000000000005e2000006e2000007c2000008a200000000000004b45524e454c33322e646c6c0000000047657453746448616e646c6500000000577269746546696c6500000000004578697450726f636573730000005265616446696c65000000000000000000000000"
 end

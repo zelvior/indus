@@ -189,6 +189,10 @@ copy_to_namebuf:
 # ---------------------------- statement kinds ----------------------------
 do_statement:
   call bump_statements
+  mov eax, [ebx+postunit]
+  mov [ebx+was_post], eax
+  xor eax, eax
+  mov [ebx+postunit], eax
   lea ecx, [ebx+k_unit]
   call name_is
   cmp eax, 0
@@ -209,6 +213,10 @@ do_statement:
   call name_is
   cmp eax, 0
   jne do_end
+  lea ecx, [ebx+k_target]
+  call name_is
+  cmp eax, 0
+  jne do_target
   mov eax, [ebx+sec]
   cmp eax, 2
   je do_datastmt
@@ -226,6 +234,35 @@ do_unit:
   call need_word
   mov eax, 1
   mov [ebx+unitok], eax
+  mov [ebx+postunit], eax
+  ret
+
+# do_target: the optional `target pe32|elf32` line. Accepted only as the first
+# statement after `unit`, and only once -- the encoders accept it in exactly the
+# same place, so a misplaced or repeated target is refused here and there.
+do_target:
+  mov eax, [ebx+unitok]
+  cmp eax, 0
+  je err_unit
+  mov eax, [ebx+targetset]
+  cmp eax, 0
+  je 1f
+  jmp err_targetdup
+1: mov eax, [ebx+was_post]
+  cmp eax, 0
+  jne 2f
+  jmp err_targetpos
+2: call need_word
+  lea ecx, [ebx+t_pe32]
+  call name_is
+  cmp eax, 0
+  jne 3f
+  lea ecx, [ebx+t_elf32]
+  call name_is
+  cmp eax, 0
+  je err_targetunk
+3: mov eax, 1
+  mov [ebx+targetset], eax
   ret
 
 do_entry:
@@ -871,6 +908,18 @@ err_range:
   lea ecx, [ebx+e_range]
   lea edx, [ebx+x_range]
   jmp err_take
+err_targetdup:
+  lea ecx, [ebx+e_targetdup]
+  lea edx, [ebx+x_one_target]
+  jmp err_take
+err_targetpos:
+  lea ecx, [ebx+e_targetpos]
+  lea edx, [ebx+x_after_unit]
+  jmp err_take
+err_targetunk:
+  lea ecx, [ebx+e_targetunk]
+  lea edx, [ebx+x_pe_or_elf]
+  jmp err_take
 err_block:
   lea ecx, [ebx+e_block]
   lea edx, [ebx+x_order]
@@ -943,6 +992,9 @@ sec: dword 0
 unitok: dword 0
 unitclosed: dword 0
 entryset: dword 0
+targetset: dword 0
+postunit: dword 0
+was_post: dword 0
 labcount: dword 0
 arity: dword 0
 mntmask: dword 0
@@ -1042,6 +1094,9 @@ k_entry: bytes "entry\0"
 k_text: bytes "text\0"
 k_data: bytes "data\0"
 k_end: bytes "end\0"
+k_target: bytes "target\0"
+t_pe32: bytes "pe32\0"
+t_elf32: bytes "elf32\0"
 k_bytes: bytes "bytes\0"
 k_dword: bytes "dword\0"
 k_zero: bytes "zero\0"
@@ -1059,6 +1114,9 @@ e_instr: bytes "E_UNKNOWN_INSTRUCTION\0"
 e_range: bytes "E_RANGE\0"
 e_operand: bytes "E_OPERAND\0"
 e_block: bytes "E_BLOCK\0"
+e_targetdup: bytes "E_TARGET_DUP\0"
+e_targetpos: bytes "E_TARGET_POS\0"
+e_targetunk: bytes "E_TARGET_UNKNOWN\0"
 e_dup: bytes "E_DUPLICATE_LABEL\0"
 e_labfull: bytes "E_LABEL_TABLE\0"
 e_unit: bytes "E_EXPECT_UNIT\0"
@@ -1070,6 +1128,9 @@ x_mnemonic: bytes "known mnemonic\0"
 x_operand: bytes "operand count\0"
 x_range: bytes "an immediate in 0..255\0"
 x_order: bytes "unit/entry/text/data order\0"
+x_one_target: bytes "a single target line\0"
+x_after_unit: bytes "target directly after unit\0"
+x_pe_or_elf: bytes "pe32 or elf32\0"
 x_newlabel: bytes "unused label name\0"
 x_labslot: bytes "free label slot\0"
 x_unit: bytes "unit before sections\0"

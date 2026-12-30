@@ -2,7 +2,7 @@
 # Indus Phase 4 acceptance suite: the compiler you actually deploy.
 #
 # What is under test
-#   bootstrap/indus.exe   the Indus compiler as one i386 PE32 binary (12 288 B),
+#   bootstrap/indus.exe   the Indus compiler as one i386 PE32 binary (14 336 B),
 #                         the exact image the ladder produces from
 #                         stage2/compiler.indus
 #
@@ -56,7 +56,7 @@ CC1="$TMP/cc1.exe"
 section "1. the shipped compiler is what the ladder produces"
 
 eq "bootstrap/indus.exe exists"           "$([ -f "$BOOT" ] && echo yes || echo no)" "yes"
-eq "it is an i386 PE32 image of 12800 B"  "$(stat -c %s "$BOOT")" "12800"
+eq "it is an i386 PE32 image of 14336 B"  "$(stat -c %s "$BOOT")" "14336"
 
 "$CC" < "$SRC" > "$CC1" 2> "$TMP/cc1.err"
 eq "stage 1 rebuilds it (exit 0)"         "$?" "0"
@@ -172,8 +172,8 @@ else
     printf '  SKIP  stage-1 rebuild (as/ld unavailable -- the shipped binary is unaffected)\n'
 fi
 
-eq "the shipped compiler is the only binary in bootstrap/" \
-   "$(find bootstrap -type f ! -name '*.md' | tr '\n' ' ')" "bootstrap/indus.exe "
+eq "the shipped compilers are exactly the two bootstrap images" \
+   "$(find bootstrap -type f ! -name '*.md' | sort | tr '\n' ' ')" "bootstrap/indus bootstrap/indus.exe "
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

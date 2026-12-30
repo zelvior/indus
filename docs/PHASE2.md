@@ -93,6 +93,9 @@ Every error is one JSON object with `code`, `line`, `expected`, `actual` and a
 | `E_DUPLICATE_LABEL` | the same label name defined twice |
 | `E_LABEL_TABLE` | more than 256 labels |
 | `E_UNKNOWN_STATEMENT` | a word that is neither a section keyword, `bytes`/`dword` in data, nor an instruction |
+| `E_TARGET_UNKNOWN` | `target` names something other than `pe32` or `elf32` |
+| `E_TARGET_DUP` | a second `target` line |
+| `E_TARGET_POS` | `target` anywhere but directly after `unit` |
 
 The mnemonic table is a padded 8-byte name plus a packed descriptor: a
 **bitmask of permitted operand counts** (so `imul` accepts two or three),

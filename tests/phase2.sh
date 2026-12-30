@@ -438,6 +438,123 @@ for probe in "int 256" "int -1" "imul eax"; do
     eq "and report the same code: $probe" "$b_code" "$a_code"
 done
 
+# ------------------------------------- 3c. the target directive, verifier side
+section "3c. target pe32|elf32: position, duplication, spelling"
+
+fixture "$TMP/v-tpe.indus" <<'EOF'
+unit v
+target pe32
+entry start
+text
+start:
+  ret
+end
+end
+EOF
+expect_ok "target pe32 verifies" "$TMP/v-tpe.indus" \
+    '{"status":"ok","lines":8,"statements":8,"labels":1}'
+
+fixture "$TMP/v-telf.indus" <<'EOF'
+unit v
+target elf32
+entry start
+text
+start:
+  ret
+end
+end
+EOF
+expect_ok "target elf32 verifies" "$TMP/v-telf.indus" \
+    '{"status":"ok","lines":8,"statements":8,"labels":1}'
+
+# a comment between unit and the target line does not count as a statement
+fixture "$TMP/v-tgap.indus" <<'EOF'
+unit v
+
+# a comment here is fine
+target elf32
+entry start
+text
+start:
+  ret
+end
+end
+EOF
+expect_ok "a comment between unit and target still verifies" "$TMP/v-tgap.indus" \
+    '{"status":"ok","lines":10,"statements":8,"labels":1}'
+
+fixture "$TMP/v-tbad.indus" <<'EOF'
+unit v
+target arm64
+entry start
+text
+start:
+  ret
+end
+end
+EOF
+expect_err "target arm64" "$TMP/v-tbad.indus" E_TARGET_UNKNOWN
+
+fixture "$TMP/v-tdup.indus" <<'EOF'
+unit v
+target pe32
+target elf32
+entry start
+text
+start:
+  ret
+end
+end
+EOF
+expect_err "two target lines" "$TMP/v-tdup.indus" E_TARGET_DUP
+
+fixture "$TMP/v-tpos.indus" <<'EOF'
+unit v
+entry start
+target elf32
+text
+start:
+  ret
+end
+end
+EOF
+expect_err "target after entry" "$TMP/v-tpos.indus" E_TARGET_POS
+
+fixture "$TMP/v-tsect.indus" <<'EOF'
+unit v
+text
+target elf32
+start:
+  ret
+end
+end
+EOF
+expect_err "target inside a section" "$TMP/v-tsect.indus" E_TARGET_POS
+
+# both encoders and the verifier must agree on which of these are legal
+for probe in "target pe32" "target elf32"; do
+    printf 'unit p\n%s\nentry start\ntext\nstart:\n  ret\nend\nend\n' "$probe" > "$TMP/p.indus"
+    "$CC" < "$TMP/p.indus" > /dev/null 2>&1
+    asm_rc=$?
+    verify "$TMP/p.indus"
+    ver_rc=$?
+    eq "encoder and verifier both accept: $probe" "$asm_rc$ver_rc" "00"
+done
+for probe in "target arm64" "target pe32
+target pe32" "entry start
+target elf32" "text
+target pe32"; do
+    printf 'unit p\n%s\nentry start\ntext\nstart:\n  ret\nend\nend\n' "$probe" > "$TMP/p.indus" 2>/dev/null
+    "$CC" < "$TMP/p.indus" > /dev/null 2> "$TMP/p.err"
+    asm_rc=$?
+    verify "$TMP/p.indus"
+    ver_rc=$?
+    a_code=$(sed -n 's/.*"code":"\([A-Z_]*\)".*/\1/p' "$TMP/p.err" 2>/dev/null)
+    b_code=$(sed -n 's/.*"code":"\([A-Z_]*\)".*/\1/p' "$TMP/v.out" 2>/dev/null)
+    eq "encoder and verifier both refuse: $(echo "$probe" | head -1)" "$asm_rc$ver_rc" "22"
+    eq "and report the same code: $(echo "$probe" | head -1)" "$b_code" "$a_code"
+done
+
 # ------------------------------------------------------------ 4. error reports
 section "4. grammar errors are reported with codes, lines and hints"
 

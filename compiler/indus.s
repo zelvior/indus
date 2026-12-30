@@ -69,6 +69,7 @@
     .set MAXFIXUPS, 2048
     .set MAXDATA,   0x8000
     .set MAXSRC,    0x20000
+    .set ELFBASE,   0x08048000
     .set OUTSIZE,   1536
 
     .section .text
@@ -77,7 +78,7 @@ _start:
     cld
     call    src_read
     call    assemble
-    call    emit_pe
+    call    emit_out
     xor     ebx, ebx
 do_exit:
     mov     eax, SYS_exit
@@ -614,10 +615,10 @@ lab_add:
     cmp     dword ptr [sec], 2
     jne     1f
     mov     edx, [datalen]
-    add     edx, 0x3000
+    add     edx, [drva]
     jmp     2f
 1:  mov     edx, [textlen]
-    add     edx, 0x10000
+    add     edx, [trva]
 2:  mov     [labels+eax+16], edx
     inc     dword ptr [nlabels]
     ret
@@ -685,10 +686,15 @@ fix_apply:
     mov     ebx, [edi+4]
     test    ebx, ebx
     jnz     5f
-    /* rel32: the target must be code, not data (data lives below 0x10000) */
-    cmp     eax, 0x10000
-    jb      6f
-    sub     eax, 0x10000
+    /* rel32: the target must be inside .text. The two RVAs bases put the
+       sections in opposite orders (pe32: data 0x3000 below text 0x10000;
+       elf32: data 0x5000 above text 0x1000), so the test is not a comparison
+       against a base but a range check: text-relative offset < MAXTEXT. */
+    mov     edx, eax
+    sub     edx, [trva]
+    cmp     edx, MAXTEXT
+    jae     6f
+    mov     eax, edx
     sub     eax, ecx
     sub     eax, 4
     jmp     4f
@@ -716,6 +722,12 @@ assemble:
     mov     dword ptr [nlabels], 0
     mov     dword ptr [nfixups], 0
     mov     dword ptr [entryset], 0
+    mov     dword ptr [trva], 0x10000
+    mov     dword ptr [drva], 0x3000
+    mov     dword ptr [targetset], 0
+    mov     dword ptr [targetelf], 0
+    mov     dword ptr [postunit], 0
+    mov     dword ptr [was_postunit], 0
 
     /* fixed prologue: establish ebx = ImageBase */
     mov     al, 0xe8
@@ -752,6 +764,9 @@ line_loop:
 1:  ret
 
 stmt:
+    mov     eax, [postunit]
+    mov     [was_postunit], eax
+    mov     dword ptr [postunit], 0
     call    rd_ident
     cmp     eax, 0
     je      err_stmt
@@ -780,6 +795,10 @@ stmt:
     call    streq
     test    eax, eax
     jnz     do_end
+    mov     esi, OFFSET k_target
+    call    streq
+    test    eax, eax
+    jnz     do_target
 
     cmp     dword ptr [sec], 1
     je      instr
@@ -814,6 +833,50 @@ do_unit:
     call    rd_ident
     cmp     eax, 0
     je      err_label
+    mov     dword ptr [postunit], 1
+    jmp     stmt_done
+
+/* do_target: the optional `target pe32|elf32` line, allowed only as the first
+ * statement after `unit` and only once. It selects the output container and
+ * the two RVA bases that every label and fixup is expressed in:
+ *
+ *            text RVA   data RVA     container
+ *   pe32      0x10000    0x3000      the Phase 0 PE image (the default)
+ *   elf32     0x1000     0x5000      a static ELF32 EXEC at 0x08048000
+ *
+ * The bases differ because the two containers place their segments
+ * differently: PE maps the headers at 0, so text starts one 64 KiB block up;
+ * ELF's first PT_LOAD holds the headers and the text, so text starts one page
+ * in. Both keep data above the 16 KiB text cap, and both leave ebx = image
+ * base as the single base register (the prologue computes it from the load
+ * address, so it needs no per-target change). */
+do_target:
+    cmp     dword ptr [targetset], 0
+    je      1f
+    jmp     err_targetdup
+1:  cmp     dword ptr [was_postunit], 0
+    jne     2f
+    jmp     err_targetpos
+2:  call    skip_blanks
+    call    rd_ident
+    cmp     eax, 0
+    je      err_targetunk
+    mov     esi, OFFSET t_pe32
+    call    streq
+    test    eax, eax
+    jz      3f
+    mov     dword ptr [trva], 0x10000
+    mov     dword ptr [drva], 0x3000
+    mov     dword ptr [targetset], 1
+    jmp     stmt_done
+3:  mov     esi, OFFSET t_elf32
+    call    streq
+    test    eax, eax
+    jz      err_targetunk
+    mov     dword ptr [trva], 0x1000
+    mov     dword ptr [drva], 0x5000
+    mov     dword ptr [targetset], 1
+    mov     dword ptr [targetelf], 1
     jmp     stmt_done
 do_entry:
     call    rd_ident
@@ -1391,6 +1454,11 @@ ins_call:
     call    rd_ident
     cmp     eax, 0
     je      err_label
+    /* On pe32 the four import names are IAT slot indices; on elf32 they are
+       ordinary labels -- elf_shims defines them at the end of .text -- so the
+       call is a plain rel32 fixup, indistinguishable from any other call. */
+    cmp     dword ptr [targetelf], 0
+    jne     call_generic
     mov     esi, OFFSET n_import0
     call    streq
     test    eax, eax
@@ -1407,6 +1475,7 @@ ins_call:
     call    streq
     test    eax, eax
     jnz     5f
+call_generic:
     mov     al, 0xe8
     call    eb
     mov     ecx, [textlen]
@@ -1875,9 +1944,28 @@ do_bytes:
 
 /* ============================== output ==================================== */
 
-emit_pe:
-    call    fix_apply
+emit_out:
+    /* The import shims have to exist before fix_apply, because `call importN`
+       on the elf32 target records an ordinary rel32 fixup to a label named
+       importN -- the shim itself. (On pe32 those calls go straight through the
+       IAT and no label is involved.) */
+    /* The prologue ends with `sub ebx, imm32`, where the immediate is the
+       distance from the load address to the image base: text base + 5 for the
+       prologue's own `call $+5` displacement. It is emitted before the target
+       line is known, so the four bytes are patched here. */
+    mov     eax, [trva]
+    add     eax, 5
+    mov     [textbuf+8], eax
+    cmp     dword ptr [targetelf], 0
+    je      1f
+    call    elf_shims
+1:  call    fix_apply
+    cmp     dword ptr [targetelf], 0
+    jne     emit_elf
+    jmp     emit_pe
 
+/* prep_entry: resolve the entry label, insist it is code, store its RVA */
+prep_entry:
     mov     esi, OFFSET entryname
     mov     edi, OFFSET namebuf
     call    copy16
@@ -1888,10 +1976,16 @@ emit_pe:
     mov     eax, [entryline]
     mov     [lineno], eax
     jmp     err_noentry
-1:  /* the entry label must live in .text, which starts at 0x10000 */
-    cmp     eax, 0x10000
-    jb      err_entrytext
+1:  /* the entry label must live in .text: text-relative offset < MAXTEXT */
+    mov     edx, eax
+    sub     edx, [trva]
+    cmp     edx, MAXTEXT
+    jae     err_entrytext
     mov     [entryrva], eax
+    ret
+
+emit_pe:
+    call    prep_entry
 
     /* .text raw size: textlen rounded up to the 0x200 file alignment */
     mov     eax, [textlen]
@@ -2011,6 +2105,195 @@ pad_text:
     call    wr
 1:  ret
 
+/* ============================ ELF writer ================================== */
+
+/* elf_shims: append the four import shims to .text, defining import0..import3
+ * at their start. Called before fix_apply, so `call importN` (which records an
+ * ordinary rel32 fixup on the elf32 target) resolves to the shim.
+ *
+ * The shims are the whole Win32 surface the examples and the language runtime
+ * use, reimplemented on int 0x80. Contract, unchanged from the PE path:
+ *
+ *   import0  GetStdHandle(which)          -> handle (fd + 1), 0 otherwise
+ *   import1  WriteFile(h,buf,n,pw,ov)     -> 1 on success, 0 on failure
+ *   import2  ExitProcess(status)          -> does not return
+ *   import3  ReadFile(h,buf,n,pr,ov)      -> 1 on success, 0 on failure
+ *
+ * stdcall, exactly like the IAT thunks: the callee pops the arguments, so the
+ * calling code is byte-for-byte the same on both targets. ebx (the image base
+ * the prologue establishes) is preserved across every shim; esi, edi and ebp
+ * are never touched; ecx and edx are clobbered, as Win32 allows. */
+elf_shims:
+    mov     dword ptr [sec], 1
+    mov     dword ptr [elfi], 0
+1:  mov     eax, [elfi]
+    shl     eax, 4
+    add     eax, OFFSET elf_name0
+    mov     esi, eax
+    mov     edi, OFFSET namebuf
+    call    copy16
+    call    lab_add
+    mov     eax, [elfi]
+    mov     ecx, [elf_cnt+eax*4]
+    mov     edx, [elf_off+eax*4]
+2:  test    ecx, ecx
+    jz      3f
+    mov     eax, [elf_blob+edx*4]
+    push    ecx
+    push    edx
+    call    ed
+    pop     edx
+    pop     ecx
+    inc     edx
+    dec     ecx
+    jmp     2b
+3:  inc     dword ptr [elfi]
+    cmp     dword ptr [elfi], 4
+    jb      1b
+    ret
+
+/* wr_zero: edx = byte count -> write that many zeros, in 512-byte chunks */
+wr_zero:
+    mov     ebx, 1
+1:  cmp     edx, 0
+    jle     2f
+    push    edx
+    cmp     edx, 512
+    jbe     3f
+    mov     edx, 512
+3:  mov     ecx, OFFSET zerobuf
+    call    wr
+    pop     edx
+    sub     edx, 512
+    jmp     1b
+2:  ret
+
+/* emit_elf: a static ELF32 little-endian i386 ET_EXEC.
+ *
+ *   file 0x0000  ehdr (52) + phdrs (32 each) + zeros to the text page
+ *   file 0x1000  .text, padded up to a page
+ *   file 0x1000+textraw  .data, padded up to a page
+ *
+ *   PT_LOAD  R|X  offset 0                  vaddr 0x08048000  headers + text
+ *   PT_LOAD  R|W  offset 0x1000+textraw     vaddr 0x0804D000  data only
+ *
+ * The text page and the data page are what make the internal RVAs (text 0x1000,
+ * data 0x5000) both page-congruent, so one ebx -- the image base, computed by
+ * the prologue from its own load address -- addresses both segments and every
+ * fixup, lea and call displacement is identical to the pe32 build's.
+ *
+ * No PT_INTERP, no dynamic section, no symbol table, no timestamps: the file is
+ * a pure function of its source. */
+emit_elf:
+    call    prep_entry
+
+    /* text: round up to the 0x1000 page */
+    mov     eax, [textlen]
+    add     eax, 0xfff
+    and     eax, 0xfffff000
+    jnz     1f
+    mov     eax, 0x1000
+1:  mov     [textraw], eax
+
+    /* data: page-rounded, zero when the program has none */
+    mov     eax, [datalen]
+    test    eax, eax
+    jz      2f
+    add     eax, 0xfff
+    and     eax, 0xfffff000
+    jmp     3f
+2:  xor     eax, eax
+3:  mov     [dataraw], eax
+
+    /* ---- the header: 0x74 bytes, built in outbuf ---- */
+    mov     edi, OFFSET outbuf
+    xor     eax, eax
+    mov     ecx, 29
+    cld
+    rep     stosd
+    mov     dword ptr [outbuf+0x00], 0x464c457f  /* 7f E L F */
+    mov     dword ptr [outbuf+0x04], 0x00010101  /* class32, LSB, version 1 */
+    mov     dword ptr [outbuf+0x10], 0x00030002  /* ET_EXEC, EM_386 */
+    mov     dword ptr [outbuf+0x14], 1           /* e_version */
+    mov     eax, [trva]
+    add     eax, ELFBASE
+    mov     [outbuf+0x18], eax                   /* e_entry = base + text rva */
+    mov     dword ptr [outbuf+0x1c], 0x34        /* e_phoff = 52 */
+    mov     dword ptr [outbuf+0x28], 0x00200034  /* e_ehsize 52, e_phentsize 32 */
+    mov     eax, 1
+    cmp     dword ptr [dataraw], 0
+    je      4f
+    mov     eax, 2
+4:  mov     [outbuf+0x2c], eax                   /* e_phnum (shentsize 0) */
+
+    /* ---- phdr 1: PT_LOAD R|X, headers + text ---- */
+    mov     dword ptr [outbuf+0x34], 1           /* PT_LOAD */
+    mov     dword ptr [outbuf+0x38], 0           /* p_offset */
+    mov     dword ptr [outbuf+0x3c], ELFBASE     /* p_vaddr */
+    mov     dword ptr [outbuf+0x40], ELFBASE     /* p_paddr */
+    mov     eax, [textraw]
+    add     eax, 0x1000
+    mov     [outbuf+0x44], eax                   /* p_filesz */
+    mov     [outbuf+0x48], eax                   /* p_memsz */
+    mov     dword ptr [outbuf+0x4c], 5           /* R|X */
+    mov     dword ptr [outbuf+0x50], 0x1000      /* p_align */
+
+    /* ---- phdr 2: PT_LOAD R|W, data (built even when it is not written) ----
+     * The segment starts one page *below* the data base and that page is a
+     * page of zeros: the PE loader maps the whole image as one permissive
+     * reservation, so examples/upper.indus and examples/bits.indus -- which
+     * write just below their buffers -- run there, while a bare ELF would
+     * fault on the unmapped page. The guard page makes the two targets agree.
+     * It is the one deliberate asymmetry; real Windows would fault on that
+     * byte too, because .idata's page is read-only there. */
+    mov     dword ptr [outbuf+0x54], 1
+    mov     eax, [textraw]
+    add     eax, 0x1000
+    mov     [outbuf+0x58], eax                   /* p_offset: the guard page */
+    mov     eax, [drva]
+    add     eax, ELFBASE
+    sub     eax, 0x1000
+    mov     [outbuf+0x5c], eax                   /* p_vaddr */
+    mov     [outbuf+0x60], eax                   /* p_paddr */
+    mov     eax, [dataraw]
+    add     eax, 0x1000
+    mov     [outbuf+0x64], eax                   /* p_filesz */
+    mov     [outbuf+0x68], eax                   /* p_memsz */
+    mov     dword ptr [outbuf+0x6c], 6           /* R|W */
+    mov     dword ptr [outbuf+0x70], 0x1000      /* p_align */
+
+    /* ---- headers, then zeros out to the text page ---- */
+    mov     ecx, OFFSET outbuf
+    mov     edx, 0x74
+    mov     ebx, 1
+    call    wr
+    mov     edx, 0x1000
+    sub     edx, 0x74
+    call    wr_zero
+
+    /* ---- .text and its page padding ---- */
+    mov     ecx, OFFSET textbuf
+    mov     edx, [textlen]
+    mov     ebx, 1
+    call    wr
+    mov     edx, [textraw]
+    sub     edx, [textlen]
+    call    wr_zero
+
+    /* ---- .data and its padding, when the program has any ---- */
+    cmp     dword ptr [dataraw], 0
+    je      9f
+    mov     edx, 0x1000
+    call    wr_zero
+    mov     ecx, OFFSET databuf
+    mov     edx, [datalen]
+    mov     ebx, 1
+    call    wr
+    mov     edx, [dataraw]
+    sub     edx, [datalen]
+    call    wr_zero
+9:  ret
+
 /* =============================== errors =================================== */
 
 err_dup:
@@ -2069,6 +2352,18 @@ err_undef:
     mov     esi, OFFSET e_undef
     mov     edi, OFFSET x_label
     jmp     perr
+err_targetdup:
+    mov     esi, OFFSET e_targetdup
+    mov     edi, OFFSET x_one_target
+    jmp     perr
+err_targetpos:
+    mov     esi, OFFSET e_targetpos
+    mov     edi, OFFSET x_after_unit
+    jmp     perr
+err_targetunk:
+    mov     esi, OFFSET e_targetunk
+    mov     edi, OFFSET x_pe_or_elf
+    jmp     perr
 err_noentry:
     mov     esi, OFFSET e_noentry
     mov     edi, OFFSET x_entry
@@ -2082,6 +2377,9 @@ k_entry:    .asciz "entry"
 k_text:     .asciz "text"
 k_data:     .asciz "data"
 k_end:      .asciz "end"
+k_target:   .asciz "target"
+t_pe32:     .asciz "pe32"
+t_elf32:    .asciz "elf32"
 k_bytes:    .asciz "bytes"
 k_dword:    .asciz "dword"
 k_zero:     .asciz "zero"
@@ -2127,6 +2425,28 @@ i_cdq:      .asciz "cdq"
 i_int:      .asciz "int"
 i_zero:     .asciz "zero"
 
+/* The four ELF import shims, as a dword blob (see docs/PHASE7.md for the
+ * disassembly). Each shim is padded to a dword boundary, so the four labels sit
+ * at these blob offsets: import0 (GetStdHandle, 27 bytes) at 0, import1
+ * (WriteFile, 55) at 28, import2 (ExitProcess, 11) at 84 and import3 (ReadFile,
+ * 55) at 96. elf_off/elf_cnt below are in dwords, in name order; the blob
+ * itself keeps the order the shims were authored in (import3 before import2),
+ * which is why the offsets are not monotonic in the table. */
+elf_blob:
+    .long   0x0424448b, 0xe883d8f7, 0x01f88309, 0xf883087c, 0xc2037f03, 0xc0310004
+    .long   0x000004c2, 0x24448b53, 0x01e88308, 0x4c8bc389, 0x548b0c24, 0x04b81024
+    .long   0xcd000000, 0x244c8b80, 0x74c98514, 0x83018902, 0x097c00f8, 0x000001b8
+    .long   0x14c25b00, 0x5bc03100, 0x000014c2, 0x04245c8b, 0x000001b8, 0x0080cd00
+    .long   0x24448b53, 0x01e88308, 0x4c8bc389, 0x548b0c24, 0x03b81024, 0xcd000000
+    .long   0x244c8b80, 0x74c98514, 0x83018902, 0x097c00f8, 0x000001b8, 0x14c25b00
+    .long   0x5bc03100, 0x000014c2
+elf_off:    .long  0, 7, 21, 24
+elf_cnt:    .long  7, 14, 3, 14
+elf_name0:  .ascii "import0\0\0\0\0\0\0\0\0\0"
+elf_name1:  .ascii "import1\0\0\0\0\0\0\0\0\0"
+elf_name2:  .ascii "import2\0\0\0\0\0\0\0\0\0"
+elf_name3:  .ascii "import3\0\0\0\0\0\0\0\0\0"
+
 n_import0:  .asciz "import0"
 n_import1:  .asciz "import1"
 n_import2:  .asciz "import2"
@@ -2155,6 +2475,9 @@ e_unknown:  .asciz "E_UNKNOWN_INSTRUCTION"
 e_quote:    .asciz "E_UNTERMINATED_STRING"
 e_undef:    .asciz "E_UNDEFINED_LABEL"
 e_noentry:  .asciz "E_NO_ENTRY"
+e_targetdup: .asciz "E_TARGET_DUP"
+e_targetpos: .asciz "E_TARGET_POS"
+e_targetunk: .asciz "E_TARGET_UNKNOWN"
 
 x_range:    .asciz "an immediate in 0..255"
 x_operand:  .asciz "register or immediate"
@@ -2166,6 +2489,9 @@ x_srcmax:   .asciz "source <= 131064 bytes"
 x_cap:      .asciz "capacity"
 msg_srcfull: .asciz "input over 131064 bytes"
 x_entry:    .asciz "entry label"
+x_one_target: .asciz "a single target line"
+x_after_unit: .asciz "target directly after unit"
+x_pe_or_elf:  .asciz "pe32 or elf32"
 
 json_a:     .asciz "{\"code\":\""
 json_b:     .asciz "\",\"line\":"
@@ -2220,3 +2546,12 @@ outbuf:     .space 2048
 srcbuf:     .space 131072
 probe:      .space 4
 zerobuf:    .space 512
+trva:       .space 4
+drva:       .space 4
+targetset:  .space 4
+targetelf:  .space 4
+postunit:   .space 4
+was_postunit: .space 4
+elflen:     .space 4
+dataround:  .space 4
+elfi:       .space 4

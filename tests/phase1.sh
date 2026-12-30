@@ -391,6 +391,160 @@ printf 'unit q\nentry start\ntext\nstart:\n  mov eax, 7\n  imul eax, eax\n  push
 tests/pe_loader "$TMP/sq.exe" > /dev/null 2>&1
 eq "imul eax, eax squares 7 and exits 49" "$?" "49"
 
+# ------------------------------------------- 6g. target pe32|elf32
+section "6g. the optional target line, and the two containers it selects"
+
+# The directive is legal only as the first statement after `unit`. These are the
+# two accepted spellings, checked by the bytes that come out of them: pe32 is the
+# Phase 0 container (MZ, PE signature at 0x40) and elf32 is the Phase 7 one
+# (7f ELF). Omitting the line is the same as writing pe32.
+cat > "$TMP/tgt_pe.indus" <<'TGT'
+unit t
+target pe32
+entry start
+text
+start:
+  push 3
+  call import2
+end
+end
+TGT
+cat > "$TMP/tgt_elf.indus" <<'TGT'
+unit t
+target elf32
+entry start
+text
+start:
+  push 3
+  call import2
+end
+end
+TGT
+cat > "$TMP/tgt_none.indus" <<'TGT'
+unit t
+entry start
+text
+start:
+  push 3
+  call import2
+end
+end
+TGT
+
+"$CC" < "$TMP/tgt_pe.indus" > "$TMP/tgt_pe.exe" 2> "$TMP/tgt.err"
+eq "target pe32 is accepted" "$?" "0"
+eq "target pe32 writes an MZ image" "$(od -An -tx1 -v -j 0 -N 2 "$TMP/tgt_pe.exe" | tr -d ' \n')" "4d5a"
+eq "target pe32 puts the PE signature at 0x40" \
+   "$(od -An -tx1 -v -j 64 -N 4 "$TMP/tgt_pe.exe" | tr -d ' \n')" "50450000"
+
+"$CC" < "$TMP/tgt_elf.indus" > "$TMP/tgt_elf.bin" 2> "$TMP/tgt.err"
+eq "target elf32 is accepted" "$?" "0"
+eq "target elf32 writes an ELF image" \
+   "$(od -An -tx1 -v -j 0 -N 4 "$TMP/tgt_elf.bin" | tr -d ' \n')" "7f454c46"
+eq "target elf32 sets e_type ET_EXEC and e_machine EM_386" \
+   "$(od -An -tx1 -v -j 16 -N 4 "$TMP/tgt_elf.bin" | tr -d ' \n')" "02000300"
+
+"$CC" < "$TMP/tgt_none.indus" > "$TMP/tgt_none.exe" 2> "$TMP/tgt.err"
+eq "no target line is accepted" "$?" "0"
+cmp -s "$TMP/tgt_none.exe" "$TMP/tgt_pe.exe" &&
+    ok "no target line is byte-identical to target pe32" ||
+    no "no target line is byte-identical to target pe32" "images differ"
+
+# a blank line and a comment between unit and target are not statements
+cat > "$TMP/tgt_gap.indus" <<'TGT'
+unit t
+
+# the target line may follow a comment
+target elf32
+entry start
+text
+start:
+  push 3
+  call import2
+end
+end
+TGT
+"$CC" < "$TMP/tgt_gap.indus" > "$TMP/tgt_gap.bin" 2> "$TMP/tgt.err"
+eq "a comment between unit and target is allowed" "$?" "0"
+cmp -s "$TMP/tgt_gap.bin" "$TMP/tgt_elf.bin" &&
+    ok "and it selects the same container" ||
+    no "and it selects the same container" "images differ"
+
+# refusals: unknown name, duplicate, misplaced, missing name
+cat > "$TMP/tgt_bad1.indus" <<'TGT'
+unit t
+target arm64
+entry start
+text
+start:
+  ret
+end
+end
+TGT
+cat > "$TMP/tgt_bad2.indus" <<'TGT'
+unit t
+target pe32
+target elf32
+entry start
+text
+start:
+  ret
+end
+end
+TGT
+cat > "$TMP/tgt_bad3.indus" <<'TGT'
+unit t
+entry start
+target elf32
+text
+start:
+  ret
+end
+end
+TGT
+cat > "$TMP/tgt_bad4.indus" <<'TGT'
+unit t
+target
+entry start
+text
+start:
+  ret
+end
+end
+TGT
+cat > "$TMP/tgt_bad5.indus" <<'TGT'
+unit t
+text
+target elf32
+start:
+  ret
+end
+end
+TGT
+
+expect_error "target arm64" "$TMP/tgt_bad1.indus" E_TARGET_UNKNOWN 2
+expect_error "two target lines" "$TMP/tgt_bad2.indus" E_TARGET_DUP 3
+expect_error "target after entry" "$TMP/tgt_bad3.indus" E_TARGET_POS 3
+expect_error "target with no name" "$TMP/tgt_bad4.indus" E_TARGET_UNKNOWN 2
+expect_error "target inside a section" "$TMP/tgt_bad5.indus" E_TARGET_POS 3
+
+# a rejected program writes nothing at all
+"$CC" < "$TMP/tgt_bad1.indus" > "$TMP/tgt_bad.out" 2>/dev/null
+eq "a rejected program writes no executable" "$(stat -c %s "$TMP/tgt_bad.out")" "0"
+
+# the directive is not a mnemonic: `target` in .text is still an error, and
+# `push target` still names a label, not a keyword
+cat > "$TMP/tgt_notmn.indus" <<'TGT'
+unit t
+entry start
+text
+start:
+  target elf32
+end
+end
+TGT
+expect_error "target is not an instruction" "$TMP/tgt_notmn.indus" E_TARGET_POS 5
+
 section "7. determinism"
 
 "$CC" < examples/hello.indus > "$TMP/hello2.exe" 2>/dev/null

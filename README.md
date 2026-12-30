@@ -16,7 +16,7 @@ holds, and there is now a language on top of it.** Indus source compiles to a
 working i386 PE32 executable, the executable runs, and the compiler that does the
 compiling is itself Indus source (`stage2/compiler.indus`, 2230 lines) that
 reproduces stage 1's output — and its diagnostics — byte for byte. Compiling that
-source with itself yields the *same 12 800-byte image*, so stage 3, stage 4 and
+source with itself yields the *same 14 336-byte image*, so stage 3, stage 4 and
 every later stage are the same binary. Above it sits **Indus-0**
 (`stage3/lang.indus`), a compiler for a small but real language — integers,
 variables, arrays, string literals, expressions with precedence, `&&`/`||`/`!`,
@@ -156,7 +156,8 @@ DISASSEMBLY.md           seed file map + annotated disassembly + ABI notes
 compiler/indus.s         stage-1 assembler (i386 assembly, no libc)
 compiler/indus           stage-1 binary, ELF32 i386 static
 compiler/pe_template.inc generated PE header + .idata blob taken from seed.exe
-bootstrap/indus.exe      the compiler as one 12 800-byte i386 PE32 binary (the toolchain you deploy)
+bootstrap/indus.exe      the compiler as one 14 336-byte i386 PE32 binary (the toolchain you deploy on Windows)
+bootstrap/indus          the same compiler as a 24 576-byte static i386 ELF32 binary (the same toolchain on Linux)
 stage2/compiler.indus   the whole compiler, written in Indus (Phase 3)
 stage2/frontend.indus   the Phase 2 front end, written in Indus
 stage3/lang.indus       the Indus-0 compiler, written in Indus (Phase 6)
@@ -229,12 +230,12 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   object at the failing line); it verifies its own source and every example;
   `docs/PHASE2.md`.
 * **Phase 3 (done)** — self-hosting fixpoint. `stage2/compiler.indus` is the whole
-  toolchain in Indus, compiled by stage 1 into an 12 800-byte PE32 image that runs
+  toolchain in Indus, compiled by stage 1 into an 14 336-byte PE32 image that runs
   under the Phase 0 loader, reproduces stage 1 byte for byte (stdout *and* stderr),
   and rebuilds its own source into the identical image:
   `sha256(stage1) == sha256(stage2) == sha256(stage3)`. No host language is
   involved and no emulator is needed; `docs/PHASE3.md`.
-* **Phase 4 (done)** — the deployed toolchain: `bootstrap/indus.exe`, 12 800 bytes
+* **Phase 4 (done)** — the deployed toolchain: `bootstrap/indus.exe`, 14 336 bytes
   of i386 PE32, the exact image the ladder produces, which rebuilds itself from
   `stage2/compiler.indus` and needs no assembler or linker (the suite proves that
   with `as`/`ld` stripped off `PATH`). `docs/PHASE4.md` also states, rather than
