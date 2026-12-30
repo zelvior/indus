@@ -1,0 +1,43 @@
+# bench/indus/array.lang -- ten bubble-sort passes over 512 integers.
+let a[1024];
+
+fn fill(n) {
+  let i = 0;
+  while i < n {
+    let x = i * 37;
+    a[i] = x - (x / 101) * 101;
+    i = i + 1;
+  }
+  return 0;
+}
+
+fn sort(n) {
+  let pass = 0;
+  while pass < 12000 {
+    let i = 0;
+    while i < n - 1 {
+      if a[i] > a[i + 1] {
+        let t = a[i];
+        a[i] = a[i + 1];
+        a[i + 1] = t;
+      }
+      i = i + 1;
+    }
+    pass = pass + 1;
+  }
+  return 0;
+}
+
+fn checksum(n) {
+  let i = 0;
+  let s = 0;
+  while i < n {
+    s = s + a[i] * i;
+    i = i + 1;
+  }
+  return s;
+}
+
+let r = fill(1024);
+let q = sort(1024);
+print checksum(1024);

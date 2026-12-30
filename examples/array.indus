@@ -1,0 +1,66 @@
+unit array
+entry start
+text
+start:
+  lea eax, [ebx+arr]    # eax = address of the array
+  xor ecx, ecx          # byte offset
+  mov edx, 1            # first value
+fill:
+  mov [eax+ecx], edx    # arr[i] = value, indexed store
+  add edx, 7
+  add ecx, 4
+  cmp ecx, 32
+  jb fill
+  xor edx, edx          # sum = 0
+  xor ecx, ecx
+sum:
+  add edx, [eax+ecx]    # sum += arr[i], indexed load
+  add ecx, 4
+  cmp ecx, 32
+  jb sum
+  add edx, [eax+4]      # plus arr[1]: base + displacement
+  lea ecx, [ebx+total]
+  mov [ecx], edx        # keep the result through a plain pointer
+  mov eax, [ecx]
+  mov edi, eax
+  push -11
+  call import0
+  mov esi, eax
+  mov eax, edi
+  lea edi, [ebx+endbuf]
+  mov ecx, 10
+digits:
+  xor edx, edx
+  div ecx
+  add edx, 48
+  dec edi
+  mov [edi], dl
+  cmp eax, 0
+  jne digits
+  push 0
+  lea eax, [ebx+written]
+  push eax
+  lea ecx, [ebx+endbuf]
+  sub ecx, edi
+  push ecx
+  push edi
+  push esi
+  call import1
+  lea edi, [ebx+nl]
+  push 0
+  lea eax, [ebx+written]
+  push eax
+  push 2
+  push edi
+  push esi
+  call import1
+  push 0
+  call import2
+data
+total: dword 0
+endbuf: dword 0
+written: dword 0
+arr: zero 32
+nl: bytes "\r\n"
+end
+end

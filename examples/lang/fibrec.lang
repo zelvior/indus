@@ -1,0 +1,28 @@
+# fibrec.lang -- the same numbers twice: recursively and iteratively.
+fn fib(n) {
+  if n < 2 {
+    return n;
+  }
+  return fib(n - 1) + fib(n - 2);
+}
+
+let i = 0;
+while i < 15 {
+  print fib(i);
+  print " ";
+  i = i + 1;
+}
+print "\r\n";
+
+let a = 0;
+let b = 1;
+let k = 0;
+while k < 15 {
+  print a;
+  print " ";
+  let t = a + b;
+  a = b;
+  b = t;
+  k = k + 1;
+}
+print "\r\n";

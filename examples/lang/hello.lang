@@ -1,0 +1,5 @@
+# hello.lang -- the traditional first program, in Indus-0.
+print "hello from indus-0\r\n";
+print "compiled by a compiler written in indus,\r\n";
+print "assembled by a compiler written in indus.\r\n";
+exit 0;

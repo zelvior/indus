@@ -1,0 +1,25 @@
+# squares.lang -- fill an array, then walk it backwards printing each entry with
+# a label.  Exercises arrays, string literals and two loops.
+let a[10];
+let i = 0;
+while i < 10 {
+  a[i] = i * i;
+  i = i + 1;
+}
+print "squares 9..0:\r\n";
+i = 9;
+while i >= 0 {
+  print "  ";
+  print a[i];
+  print "\r\n";
+  i = i - 1;
+}
+print "sum: ";
+let sum = 0;
+i = 0;
+while i < 10 {
+  sum = sum + a[i];
+  i = i + 1;
+}
+print sum;
+print "\r\n";

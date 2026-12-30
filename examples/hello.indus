@@ -1,0 +1,26 @@
+unit hello
+entry start
+text
+start:
+  push -11
+  call import0
+  mov esi, eax
+  lea edi, [ebx+msg]
+  mov ecx, 27
+  call puts
+  push 0
+  call import2
+puts:
+  push 0
+  lea eax, [ebx+written]
+  push eax
+  push ecx
+  push edi
+  push esi
+  call import1
+  ret
+data
+msg: bytes "hello from indus on pe32\r\n"
+written: dword 0
+end
+end

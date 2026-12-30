@@ -1,1 +1,263 @@
-# indus
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/indus-logo-white.svg">
+    <img src="assets/indus-logo-black.svg" alt="Indus" width="180">
+  </picture>
+</p>
+
+# Indus
+
+A general-purpose programming language for AI agents, built to compile straight to
+native Windows executables — and to give i386 machines from the Windows XP era a
+reason to keep running.
+
+**Status: Phases 0–4 and 6 complete — the compiler is written in Indus, the fixpoint
+holds, and there is now a language on top of it.** Indus source compiles to a
+working i386 PE32 executable, the executable runs, and the compiler that does the
+compiling is itself Indus source (`stage2/compiler.indus`, 2230 lines) that
+reproduces stage 1's output — and its diagnostics — byte for byte. Compiling that
+source with itself yields the *same 12 800-byte image*, so stage 3, stage 4 and
+every later stage are the same binary. Above it sits **Indus-0**
+(`stage3/lang.indus`), a compiler for a small but real language — integers,
+variables, arrays, string literals, expressions with precedence, `&&`/`||`/`!`,
+`if`/`else`, `while`, signed division, **functions with parameters, locals,
+`return` and recursion**, bounds-checked arrays and `print` — written in the
+same subset and built by the same binary, so
+`examples/lang/primes.lang` is source code in a programming language, compiled by
+self-hosted Indus, running natively (`docs/PHASE6.md`).
+What does *not* exist yet: types, and the bottom rung of the build is still
+binutils. The language runs **3.6× slower than `gcc -O2` and within 1.5× of
+`gcc -O0`** on three integer benchmarks, which are measured in `BENCHMARKS.md`
+rather than asserted here (three programs, five implementations, one
+machine — and the numbers say exactly what the compiler does not do yet).
+
+Since Phase 4 the subset itself has grown where it was thinnest: **37 mnemonics now**, up from 25 — signed branches
+(`jl`/`jge`/`jle`/`jg`), bitwise `and`/`or`/`not`/`neg`, immediate shifts, and an
+immediate form for `xor`. Both stages and the verifier encode all of it, the
+fixpoint still holds, and `examples/bits.indus` exercises every addition. Memory
+operands are general — `[<reg>]`, `[<reg>+<imm>]` and `[<reg>+<reg>*1|2|4|8]` — and
+the six ALU mnemonics take a memory source, so an array can be stored, indexed and
+summed without a detour through a register; `examples/array.indus` does exactly that.
+`movsx`, `idiv`, `shl`/`shr` by `cl`, immediate stores and a `zero <n>` data
+directive close the rest of the gaps a code generator trips over, and a statement
+now has to end at the newline instead of trailing text being quietly ignored
+(`docs/ISA.md` §3.3). Every claim below is scoped to what has
+actually been run; `docs/SEED.md` §5 and `docs/XP-CHECKLIST.md` state exactly which
+environment was used.
+
+```
+$ ./compiler/indus < examples/hello.indus > hello.exe
+$ tests/pe_loader hello.exe
+hello from indus on pe32
+$ echo $?
+0
+
+$ ./compiler/indus < stage2/compiler.indus > cc1.exe        # stage 1 builds stage 2
+$ tests/pe_loader cc1.exe < stage2/compiler.indus > cc2.exe # stage 2 builds stage 3
+$ cmp cc1.exe cc2.exe && echo fixpoint
+fixpoint
+
+$ tests/pe_loader bootstrap/indus.exe < stage3/lang.indus > lang.exe   # build the language
+$ tests/pe_loader lang.exe < examples/lang/sum.lang > sum.indus        # Indus-0 -> assembly
+$ tests/pe_loader bootstrap/indus.exe < sum.indus > sum.exe            # assembly -> PE32
+$ tests/pe_loader sum.exe
+5050
+338350
+50
+50
+
+$ tests/pe_loader lang.exe < examples/lang/fibrec.lang > fibrec.indus
+$ tests/pe_loader bootstrap/indus.exe < fibrec.indus > fibrec.exe
+$ tests/pe_loader fibrec.exe        # fib(0..14) recursively, then iteratively
+0 1 1 2 3 5 8 13 21 34 55 89 144 233 377
+0 1 1 2 3 5 8 13 21 34 55 89 144 233 377
+
+$ tests/pe_loader bootstrap/indus.exe < stage2/compiler.indus | cmp - bootstrap/indus.exe
+$ echo $?
+0
+```
+---
+
+## Why
+
+Existing toolchains ask an old machine to pay for modern abstractions: a runtime, a
+package manager, a 300 MB download, a CPU with SSE2. Indus asks the opposite: one
+canonical grammar, compile-time-only verification, zero runtime cost, and output
+that is a plain PE32 `.exe` using only Win32 calls that existed before 2003.
+
+* **Primary target** — i386, 1 GB RAM, Windows XP SP3 class: PE32 executables,
+  `kernel32`/`user32` surface from the XP era, i686 baseline, **no SSE2-only code**.
+* **Toolchain shape** — a single small folder on a USB stick, no installer, no
+  internet, no compiler to bootstrap from a download.
+* **Language** — English keywords, `.indus` files, line-oriented statements closed
+  with `end`, indentation is formatting only. Strict types at function boundaries.
+  Every line and function verified incrementally at compile time; any failure is a
+  structured JSON error carrying `line`, `code`, `expected`, `actual`, `fix`.
+* **No host language** — no Python, Rust, C, Go or JavaScript anywhere in the final
+  toolchain, no transpilation, no runtime dependency. `.indus` → native binary.
+
+x86-64 and Linux targets are planned later and are explicitly *not* allowed to
+block the i386/XP goal.
+
+## Phase 0 deliverable — the seed
+
+| Item | Value |
+|---|---|
+| `compiler/indus` | 19 292-byte stage-1 compiler — ELF32 i386, static, **no libc** |
+| source | `compiler/indus.s`, 43 721 bytes of i386 assembly (1887 lines) |
+| input | Indus assembly subset on stdin (labels, 31 instruction forms, `bytes`/`dword`) |
+| output | i386 PE32 executable on stdout (1 536 B small, 2 048 B with data, more pages as code grows), byte-reproducible |
+| sections | `.text` RX at `0x10000`, `.idata` RW at `0x2000`, `.data` RW at `0x3000` (only when the program has data) |
+| container | `seed.exe`'s validated header + a 4-import `.idata`; entry point, section sizes and raw pointers computed per program |
+| imports | `GetStdHandle`, `WriteFile`, `ExitProcess`, `ReadFile` — the four a compiler needs |
+| limits | 16 KiB of code, 32 KiB of data, 1024 labels, 2048 fixups, 131 064 B of source |
+| errors | 12 codes, single-line JSON on stderr, exit 2, no partial output |
+| tests | `sh tests/phase1.sh` → **154 passed, 0 failed** |
+| memory | compiler completes with address space capped at **512 KiB**, asserted by the suite |
+Every executable stage 1 emits is put through the *same* 15 loader-conformance
+rules Phase 0 applies to `seed.exe` (`tests/pe_rules.sh`), so a container defect
+cannot hide in compiler output. Language reference, encoding table, limits and the
+list of things this rung cannot do: `docs/PHASE1.md`.
+
+
+## Test environment — stated exactly
+
+The host is a **Linux x86-64** machine that runs 32-bit x86 code natively. There is
+**no Wine, no QEMU, no PC emulator and no Windows XP machine** available here, so
+`seed.exe` was **not** run on Windows in this phase.
+
+Instead, `tests/pe_loader` — a 10 064-byte **ELF32 i386** program written in i386
+assembly (binutils `as`/`ld`, no libc, raw syscalls) — performs the Windows loader's
+work: it validates `seed.exe`'s headers, maps `SizeOfImage` at `ImageBase`, copies
+sections to their RVAs, resolves the `kernel32` imports through stdcall thunks
+and jumps to `AddressOfEntryPoint`. Its `GetStdHandle` maps the three Win32
+standard handles onto descriptors 0/1/2 and `WriteFile`/`ReadFile` use the handle
+they are given, so a compiler's image on stdout and its JSON diagnostics on stderr
+stay separable. The seed's own machine code then executes on the host CPU, byte for
+byte as shipped.
+
+That is **native execution of the real PE32 image**, not real Windows. It does not
+prove Windows-specific loader behaviour. To confirm on the real target, run
+`seed.exe` on XP SP3; `docs/SEED.md` §5 lists exactly what each environment does and
+does not establish, and what the residual risk is. `docs/XP-CHECKLIST.md` gives the
+exact XP SP3 procedure (including a negative control using the `debug.exe` that ships
+with XP) and the table of what each outcome would mean.
+
+The compiler's own outputs are executed the same way: every `.exe` stage 1 emits is
+mapped and run by the same harness, and must pass the same container rules.
+
+## Layout
+
+```
+seed.hex                 authoritative byte listing of the seed (96 rows × 16 bytes)
+seed.exe                 the PE32 seed, produced from seed.hex
+SHA256SUMS               checksums for the seed, the sources, the tests and the shipped compiler
+DISASSEMBLY.md           seed file map + annotated disassembly + ABI notes
+compiler/indus.s         stage-1 assembler (i386 assembly, no libc)
+compiler/indus           stage-1 binary, ELF32 i386 static
+compiler/pe_template.inc generated PE header + .idata blob taken from seed.exe
+bootstrap/indus.exe      the compiler as one 12 800-byte i386 PE32 binary (the toolchain you deploy)
+stage2/compiler.indus   the whole compiler, written in Indus (Phase 3)
+stage2/frontend.indus   the Phase 2 front end, written in Indus
+stage3/lang.indus       the Indus-0 compiler, written in Indus (Phase 6)
+examples/lang/*.lang    Indus-0 programs: hello, sum, fib, primes, collatz, squares,
+                        fibrec (recursion), sort (bubble sort through functions)
+assets/indus-logo*.svg  the logo: transparent, one path, light and dark variants
+assets/*.png            the same mark rasterised: 512, 128 and 64 px
+BENCHMARKS.md           Indus-0 against C, Python and Node, and why the gap is 3-4x
+bench/                  the benchmark programs (indus/, c/, python/, js/) and run.sh
+examples/hello.indus     prints a line, exits 0
+examples/sum.indus       loops 1..10, exits 55
+examples/upper.indus     uppercases stdin through ReadFile
+examples/decimal.indus   formats 1234 with div and byte stores
+examples/bits.indus      builds 144 with shl/shr/not/neg/and/or and signed branches
+examples/array.indus     fills and sums a dword array through [eax+ecx], prints 212
+tools/gen-pe-template.sh regenerates pe_template.inc from seed.exe (od + awk)
+docs/SEED.md             what the seed proves, what it cannot do, exact environment
+docs/PHASE1.md           stage-1 language reference, encoding table, error codes
+docs/ISA.md              the instruction set: 37 mnemonics, the encoder contract, how to add one
+docs/PHASE3.md          the Indus compiler, the fixpoint, and what it exposed
+docs/PHASE4.md          the deployed toolchain: one binary, self-regenerating, and its floor
+docs/PHASE6.md          Indus-0: the language, how it compiles, and what is missing
+docs/BRAND.md           the logo: files, usage rules, and how the SVG was traced
+docs/BOOTSTRAP.md        Phase 0 → 1 → 2 → 3 self-hosting plan
+docs/XP-CHECKLIST.md     how to confirm on a real XP SP3 machine
+tests/phase0.sh          110-check seed/container suite
+tests/phase1.sh          225-check compiler suite
+tests/phase3.sh          163-check self-hosting suite (byte identity + fixpoint)
+tests/phase4.sh          66-check deployment suite (shipped binary, no-binutils path)
+tests/phase6.sh          136-check language suite (Indus-0 programs, run end to end)
+tests/pe_rules.sh        shared Windows-loader conformance predicates
+tests/pe_loader.s        PE loader harness source (i386 asm, test bench only)
+tests/pe_loader          harness binary (ELF32 i386, static, no libc)
+```
+## Reproduce
+
+```sh
+./compiler/indus < examples/hello.indus > hello.exe     # compile Indus -> PE32
+tests/pe_loader hello.exe                               # run it
+./compiler/indus < stage2/compiler.indus > cc1.exe       # stage 2 (the compiler in Indus)
+tests/pe_loader cc1.exe < stage2/compiler.indus > cc2.exe && cmp cc1.exe cc2.exe   # fixpoint
+as --32 -o /tmp/indus.o compiler/indus.s && \
+  ld -m elf_i386 -static -nostdlib -o compiler/indus /tmp/indus.o   # rebuild stage 1
+
+sh tests/phase0.sh        # 110 checks: seed, container gate, mutation harness
+sh tests/phase1.sh        # 225 checks: compiler, emitted binaries, error reports
+sh tests/phase2.sh        # 103 checks: the Phase 2 front end, written in Indus
+sh tests/phase3.sh        # 163 checks: the compiler in Indus, byte identity, fixpoint
+sh tests/phase4.sh        # 66 checks: the shipped PE32 compiler, self-regeneration
+sh tests/phase6.sh        # 136 checks: Indus-0, compiled and run end to end
+sh bench/run.sh           # the benchmarks in BENCHMARKS.md, from scratch
+sha256sum -c SHA256SUMS
+```
+
+Requires only `sh`, coreutils and binutils. Nothing is downloaded, no host-language
+compiler is involved, `seed.exe` is derived from `seed.hex` on every test run, and
+the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
+
+## Roadmap
+
+* **Phase 0 (done)** — i386 PE32 seed, proven to execute.
+* **Phase 1 (done)** — stage-1 assembler: Indus source → PE32 executable, with
+  two-pass label resolution, structured errors, and every emitted binary gated by
+  the same loader rules as the seed. Written in i386 assembly (no host language),
+  built with binutils; `docs/PHASE1.md`.
+* **Phase 2 (done)** — the Indus front end written **in Indus** and assembled by
+  stage 1. `stage2/frontend.indus` (~900 lines) walks the grammar, keeps the label
+  table, checks instruction arity and data statements, and answers with one line of
+  JSON (`{"status":"ok","lines":N,"statements":M,"labels":K}` or a structured error
+  object at the failing line); it verifies its own source and every example;
+  `docs/PHASE2.md`.
+* **Phase 3 (done)** — self-hosting fixpoint. `stage2/compiler.indus` is the whole
+  toolchain in Indus, compiled by stage 1 into an 12 800-byte PE32 image that runs
+  under the Phase 0 loader, reproduces stage 1 byte for byte (stdout *and* stderr),
+  and rebuilds its own source into the identical image:
+  `sha256(stage1) == sha256(stage2) == sha256(stage3)`. No host language is
+  involved and no emulator is needed; `docs/PHASE3.md`.
+* **Phase 4 (done)** — the deployed toolchain: `bootstrap/indus.exe`, 12 800 bytes
+  of i386 PE32, the exact image the ladder produces, which rebuilds itself from
+  `stage2/compiler.indus` and needs no assembler or linker (the suite proves that
+  with `as`/`ld` stripped off `PATH`). `docs/PHASE4.md` also states, rather than
+  glosses, the one step that still needs binutils in a from-scratch rebuild.
+* **Phase 5** — remove that last rung: `compiler/indus` is still an i386 ELF
+  assembled by binutils. The intended route is stage 1 rewritten in the Indus subset
+  with a small hand-authored PE32 assembler underneath it, so the hand-written core
+  stops growing. The instruction set was extended first (signed branches, bitwise
+  operators, shifts, general memory operands: `docs/ISA.md` §3) because rewriting
+  stage 1 in a subset that could not express a signed comparison, a mask or an
+  indexed load would have meant rewriting it twice.
+* **Phase 6 (started)** — the Indus language on the backend Phases 1–3 proved.
+  **Indus-0 is done**: a compiler for integers, variables, expressions with
+  precedence, comparisons as values, `&&`/`||`/`!`, `if`/`else`, `while`, signed
+  `/` and `%`, bounds-checked arrays, string literals, **functions with
+  parameters, locals, `return` and recursion**, `print` and `exit`, written in the subset
+  (`stage3/lang.indus`) and verified by running eight example programs end to end
+  (`docs/PHASE6.md`). Next in the language: string variables and dynamic arrays
+  (`docs/PHASE6.md` §6 lists each gap and what it needs), then the backend work
+  that `BENCHMARKS.md` prices: a two-operand `imul` and a peephole pass, which
+  are the two cheapest wins between here and `gcc -O0`-beating code.
+
+`BENCHMARKS.md` compares Indus-0 against C (`-O0` and `-O2`), Python and Node on
+three integer programs, on the machine described there, with the method and the
+caveats stated in the same place. It is the only performance claim in this
+repository, and it is a measurement, not an estimate.

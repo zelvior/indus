@@ -1,0 +1,50 @@
+unit upper
+entry start
+text
+start:
+  push -10
+  call import0
+  mov esi, eax
+  push -11
+  call import0
+  mov edi, eax
+loop:
+  push 0
+  lea eax, [ebx+got]
+  push eax
+  push 1
+  lea eax, [ebx+buf]
+  push eax
+  push esi
+  call import3
+  lea edx, [ebx+got]
+  mov eax, [edx]
+  cmp eax, 0
+  je done
+  lea edx, [ebx+buf]
+  mov al, [edx]
+  cmp al, 97
+  jb put
+  cmp al, 122
+  ja put
+  sub eax, 32
+  mov [edx], al
+put:
+  push 0
+  lea ecx, [ebx+written]
+  push ecx
+  push 1
+  lea ecx, [ebx+buf]
+  push ecx
+  push edi
+  call import1
+  jmp loop
+done:
+  push 0
+  call import2
+data
+buf: dword 0
+got: dword 0
+written: dword 0
+end
+end
