@@ -187,6 +187,7 @@ reset_state:
   mov [ebx+infn], 0
   mov [ebx+framepos], 0
   mov [ebx+loccnt], 0
+  mov [ebx+fnidx], 0
   ret
 
 # ---------------------------------------------------------------- output ---
@@ -266,7 +267,10 @@ eline:
 
 # fmtnum formats eax in decimal into nbuf and leaves the start pointer in
 # numptr.  Two callers want it: putnum (straight to the output) and dputnum
-# (into the deferred data lines).
+# (into the deferred data lines).  Both hand it a magnitude -- they take the
+# sign off themselves -- so the division is unsigned.  That is what makes
+# -2147483648 printable: neg leaves 0x80000000, which is 2147483648 as an
+# unsigned dividend, where a signed idiv would have produced garbage digits.
 fmtnum:
   mov [ebx+tmp0], eax
   lea eax, [ebx+nbuf]
@@ -275,8 +279,8 @@ fmtnum:
 fm_loop:
   mov eax, [ebx+tmp0]
   mov ecx, 10
-  cdq
-  idiv ecx
+  xor edx, edx
+  div ecx
   mov [ebx+tmp0], eax
   add edx, 48
   mov eax, [ebx+tmp1]
@@ -1312,14 +1316,72 @@ ul_a_done:
   call bche
   lea esi, [ebx+idxbuf]
   call set_addr
+  call abase
+  lea esi, [ebx+r_ldx]
+  call eline
+  ret
+# abase puts the address of the array named in addrname into esi.  A global is
+# `lea esi, [ebx+v_<name>]`; a local array cannot use lea (the subset's lea only
+# takes [ebx+label]), so it is `mov esi, ebp` then `sub esi, <frame bytes>` --
+# two instructions that address the same block without widening the ISA.
+abase:
+  call findlocal
+  cmp eax, 0
+  je ab_glob
+  lea esi, [ebx+r_movesebp]
+  call eline
+  lea esi, [ebx+r_subesi]
+  call puts
+  mov eax, [ebx+tmp4]
+  neg eax
+  call putnum
+  call nl
+  ret
+ab_glob:
   lea esi, [ebx+r_lda]
   call puts
   call put_addr
   lea esi, [ebx+r_rb]
   call eline
-  lea esi, [ebx+r_ldx]
-  call eline
   ret
+
+# findlocal looks addrname up in the local table and returns 1 when it is there,
+# leaving its frame offset (negative) in tmp4; 0 means it is a global.
+findlocal:
+  mov eax, [ebx+infn]
+  cmp eax, 0
+  je fl_no
+  mov [ebx+tmp5], 0
+fl_loop:
+  mov ecx, [ebx+tmp5]
+  cmp ecx, [ebx+loccnt]
+  jae fl_no
+  mov eax, ecx
+  imul eax, eax, 32
+  lea edi, [ebx+loctab]
+  add edi, eax
+  push ecx
+  lea esi, [ebx+addrname]
+  call scmp
+  pop ecx
+  cmp eax, 0
+  jne fl_yes
+  inc ecx
+  mov [ebx+tmp5], ecx
+  jmp fl_loop
+fl_yes:
+  mov eax, ecx
+  imul eax, eax, 32
+  lea edi, [ebx+loctab]
+  add edi, eax
+  mov eax, [edi+16]
+  mov [ebx+tmp4], eax
+  mov eax, 1
+  ret
+fl_no:
+  mov eax, 0
+  ret
+
 # name(args): arguments are evaluated left to right and pushed, so the last one
 # ends up nearest the return address; the callee's parameters are numbered to
 # match that order.  The caller removes the arguments after the call.
@@ -1489,9 +1551,11 @@ pr_tail:
 pr_ret:
   ret
 
-# genor parses "||" over genand, and genand parses "&&" over gencmp.  Neither
-# short-circuits: both sides are evaluated and combined, which is invisible in a
-# language whose expressions cannot assign.
+# genor parses "||" over genand, and genand parses "&&" over gencmp.  Both
+# short-circuit, and both still produce exactly 0 or 1: the left operand is
+# tested, and when it settles the answer the right operand is jumped over.  So
+# `n != 0 && 10 / n > 1` is safe, and so is `i < n && a[i] > 0` when i == n.
+# Evaluation is left to right, which is the only order the language defines.
 genor:
   call genand
 gor_loop:
@@ -1504,14 +1568,32 @@ gor_loop:
   cmp eax, 124
   jne gor_done
   call adv
-  lea esi, [ebx+r_push]
+  # a || b: jump to the true label as soon as a is true, so b is never
+  # evaluated when it cannot matter.  The result is still exactly 0 or 1.
+  lea esi, [ebx+r_cmp0]
   call eline
+  call newlabel
+  push eax
+  lea esi, [ebx+r_jne]
+  call elinen
   call genand
-  lea esi, [ebx+r_mov_ecx]
+  lea esi, [ebx+r_cmp0]
   call eline
-  lea esi, [ebx+r_pop]
+  pop eax
+  push eax
+  lea esi, [ebx+r_jne]
+  call elinen
+  lea esi, [ebx+r_zero]
   call eline
-  call combine_or
+  call newlabel
+  mov [ebx+tmp3], eax
+  call jmp_lab
+  pop eax
+  call putlab
+  lea esi, [ebx+r_one]
+  call eline
+  mov eax, [ebx+tmp3]
+  call putlab
   jmp gor_loop
 gor_done:
   ret
@@ -1528,72 +1610,202 @@ gan_loop:
   cmp eax, 38
   jne gan_done
   call adv
-  lea esi, [ebx+r_push]
+  # a && b: jump to the false label as soon as a is false.
+  lea esi, [ebx+r_cmp0]
   call eline
+  call newlabel
+  push eax
+  lea esi, [ebx+r_je]
+  call elinen
   call gencmp
-  lea esi, [ebx+r_mov_ecx]
+  lea esi, [ebx+r_cmp0]
   call eline
-  lea esi, [ebx+r_pop]
+  pop eax
+  push eax
+  lea esi, [ebx+r_je]
+  call elinen
+  lea esi, [ebx+r_one]
   call eline
-  call combine_and
+  call newlabel
+  mov [ebx+tmp3], eax
+  call jmp_lab
+  pop eax
+  call putlab
+  lea esi, [ebx+r_zero]
+  call eline
+  mov eax, [ebx+tmp3]
+  call putlab
   jmp gan_loop
 gan_done:
   ret
 
-# combine_and/combine_or emit the 1-or-0 result of a logical operator, with the
-# left value in eax and the right one in ecx.
-combine_and:
-  call newlabel
-  mov [ebx+ltmp], eax
-  call newlabel
-  mov [ebx+ltmp2], eax
-  lea esi, [ebx+r_cmp0]
-  call eline
-  mov eax, [ebx+ltmp]
-  lea esi, [ebx+r_je]
-  call elinen
-  lea esi, [ebx+r_cmpecx]
-  call eline
-  mov eax, [ebx+ltmp]
-  lea esi, [ebx+r_je]
-  call elinen
-  lea esi, [ebx+r_one]
-  call eline
-  mov eax, [ebx+ltmp2]
-  call jmp_lab
-  mov eax, [ebx+ltmp]
-  call putlab
-  lea esi, [ebx+r_zero]
-  call eline
-  mov eax, [ebx+ltmp2]
-  call putlab
+# ------------------------------------------------ conditions (gate 4c) -----
+# An `if` or `while` condition is compiled to branches, not to a value: each
+# comparison ends in a jcc against condlbl, so the sequence that used to build
+# a 0/1 in eax and then `cmp eax, 0` it again is gone.  condlbl is the label to
+# jump to; condpol says on which truth -- 0 jumps when the condition is false,
+# which is exactly how `if` and `while` consume it, and 1 jumps when it is
+# true, which is what `||` needs in order to skip its right operand.
+# cond_has_logic says whether the condition starting at pos contains a "&&" or
+# a "||" outside parentheses.  It is a scan, not a parse: the condition ends at
+# the "{" that opens the block, so the scan stops there, and it steps over
+# string literals, comments and parentheses so that a `{` or a `&` inside one
+# cannot fool it.  A condition without a logical operator is a comparison (or a
+# plain value), and that is the case worth compiling straight to a jcc.
+cond_has_logic:
+  mov [ebx+tmp5], 0
+  mov eax, [ebx+pos]
+  mov [ebx+tmp4], eax
+chl_loop:
+  mov eax, [ebx+tmp4]
+  cmp eax, [ebx+srclen]
+  jae chl_no
+  lea edi, [ebx+src]
+  add edi, eax
+  movzx ecx, [edi]
+  cmp ecx, 0
+  je chl_no
+  cmp ecx, 123
+  je chl_no
+  cmp ecx, 59
+  je chl_no
+  cmp ecx, 34
+  je chl_str
+  cmp ecx, 35
+  je chl_cmt
+  cmp ecx, 40
+  jne chl_close
+  mov eax, [ebx+tmp5]
+  inc eax
+  mov [ebx+tmp5], eax
+  jmp chl_next
+chl_close:
+  cmp ecx, 41
+  jne chl_ops
+  mov eax, [ebx+tmp5]
+  dec eax
+  mov [ebx+tmp5], eax
+  jmp chl_next
+chl_ops:
+  cmp ecx, 38
+  je chl_yes
+  cmp ecx, 124
+  je chl_yes
+  jmp chl_next
+chl_str:
+  mov eax, [ebx+tmp4]
+  inc eax
+  mov [ebx+tmp4], eax
+  mov ecx, [ebx+tmp4]
+  cmp ecx, [ebx+srclen]
+  jae chl_no
+  lea edi, [ebx+src]
+  add edi, ecx
+  movzx edx, [edi]
+  cmp edx, 0
+  je chl_no
+  cmp edx, 34
+  je chl_next
+  jmp chl_str
+chl_cmt:
+  mov eax, [ebx+tmp4]
+  inc eax
+  mov [ebx+tmp4], eax
+  mov ecx, [ebx+tmp4]
+  cmp ecx, [ebx+srclen]
+  jae chl_no
+  lea edi, [ebx+src]
+  add edi, ecx
+  movzx edx, [edi]
+  cmp edx, 10
+  je chl_next
+  jmp chl_cmt
+chl_next:
+  mov eax, [ebx+tmp4]
+  inc eax
+  mov [ebx+tmp4], eax
+  jmp chl_loop
+chl_yes:
+  mov eax, 1
+  ret
+chl_no:
+  mov eax, 0
   ret
 
-combine_or:
-  call newlabel
-  mov [ebx+ltmp], eax
-  call newlabel
-  mov [ebx+ltmp2], eax
+gencond:
+  call gencond_leaf
+  ret
+
+gencond_leaf:
+  call genexpr
+  call parse_rel
+  cmp ecx, 0
+  je gcl_value
+  push ecx
+  lea esi, [ebx+r_push]
+  call eline
+  call genexpr
+  lea esi, [ebx+r_mov_ecx]
+  call eline
+  lea esi, [ebx+r_pop]
+  call eline
+  lea esi, [ebx+r_cmp]
+  call eline
+  pop ecx
+  mov eax, [ebx+condpol]
+  cmp eax, 0
+  jne gcl_keep
+  call cond_neg_cc
+gcl_keep:
+  mov eax, [ebx+condlbl]
+  call emit_cc
+  ret
+gcl_value:
   lea esi, [ebx+r_cmp0]
   call eline
-  mov eax, [ebx+ltmp]
+  mov eax, [ebx+condpol]
+  cmp eax, 0
+  jne gcl_v_true
+  lea esi, [ebx+r_je]
+  jmp gcl_v_go
+gcl_v_true:
   lea esi, [ebx+r_jne]
-  call elinen
-  lea esi, [ebx+r_cmpecx]
-  call eline
-  mov eax, [ebx+ltmp]
-  lea esi, [ebx+r_jne]
-  call elinen
-  lea esi, [ebx+r_zero]
-  call eline
-  mov eax, [ebx+ltmp2]
-  call jmp_lab
-  mov eax, [ebx+ltmp]
-  call putlab
-  lea esi, [ebx+r_one]
-  call eline
-  mov eax, [ebx+ltmp2]
-  call putlab
+gcl_v_go:
+  call puts
+  mov eax, [ebx+condlbl]
+  call putnum
+  call nl
+  ret
+
+# cond_neg_cc complements the comparison code in ecx: jumping on "a < b" being
+# false is jumping on "a >= b".
+cond_neg_cc:
+  cmp ecx, 1
+  jne cn2
+  mov ecx, 4
+  ret
+cn2:
+  cmp ecx, 2
+  jne cn3
+  mov ecx, 3
+  ret
+cn3:
+  cmp ecx, 3
+  jne cn4
+  mov ecx, 2
+  ret
+cn4:
+  cmp ecx, 4
+  jne cn5
+  mov ecx, 1
+  ret
+cn5:
+  cmp ecx, 5
+  jne cn6
+  mov ecx, 6
+  ret
+cn6:
+  mov ecx, 5
   ret
 
 # gencmp parses a comparison; the result is 0 or 1 in eax.
@@ -1787,11 +1999,7 @@ ua_a_done:
   call bche
   lea esi, [ebx+destbuf]
   call set_addr
-  lea esi, [ebx+r_lda]
-  call puts
-  call put_addr
-  lea esi, [ebx+r_rb]
-  call eline
+  call abase
   lea esi, [ebx+r_stx]
   call eline
   call expect_semi
@@ -1901,6 +2109,54 @@ pr_ok:
 # Parameters arrive on the stack: the n-th argument is nearest the return
 # address, so parameter i sits at [ebp+8+4*(n-1-i)].  Locals take the negative
 # side of the frame, which is why the two can recurse.
+# Frames are exact.  The prologue has to know how many bytes the function will
+# need before its body has been read, so the first pass records each function's
+# frame -- locals only, parameters live above ebp -- into fsizes, in definition
+# order, and the second pass replays it.  Both passes visit functions in the
+# same order because the parse is the same; fnidx is reset with the rest of the
+# state, and fsizes deliberately is not, since that is the data being carried.
+#
+# A function with no locals gets no `sub esp` at all: zero bytes is the exact
+# size, and the epilogue's `mov esp, ebp` restores esp either way.
+framesub:
+  mov eax, [ebx+dry]
+  cmp eax, 0
+  jne fs_ret
+  mov ecx, [ebx+fnidx]
+  imul ecx, ecx, 4
+  lea esi, [ebx+fsizes]
+  add esi, ecx
+  mov eax, [esi]
+  mov ecx, [ebx+fnidx]
+  inc ecx
+  mov [ebx+fnidx], ecx
+  cmp eax, 0
+  je fs_ret
+  push eax
+  lea esi, [ebx+r_framesub]
+  call puts
+  pop eax
+  call putnum
+  call nl
+fs_ret:
+  ret
+
+framerec:
+  mov eax, [ebx+dry]
+  cmp eax, 0
+  je fr_ret
+  mov ecx, [ebx+fnidx]
+  imul ecx, ecx, 4
+  lea esi, [ebx+fsizes]
+  add esi, ecx
+  mov eax, [ebx+framepos]
+  mov [esi], eax
+  mov ecx, [ebx+fnidx]
+  inc ecx
+  mov [ebx+fnidx], ecx
+fr_ret:
+  ret
+
 ps_fn:
   mov eax, [ebx+infn]
   cmp eax, 0
@@ -1995,14 +2251,14 @@ pf_offdone:
   call eline
   lea esi, [ebx+r_movbpesp]
   call eline
-  lea esi, [ebx+r_framesub]
-  call eline
+  call framesub
   mov [ebx+infn], 1
   call newlabel
   mov [ebx+fnret], eax
   call parse_block
   lea esi, [ebx+r_zero]
   call eline
+  call framerec
   mov eax, [ebx+fnret]
   call putlab
   lea esi, [ebx+r_movespebp]
@@ -2023,19 +2279,29 @@ pf_namlong:
 
 ps_while:
   call newlabel
-  push eax
+  push eax                    # the loop top
   call putlab
+  call newlabel
+  mov [ebx+condlbl], eax
+  mov [ebx+condpol], 0
+  push eax                    # the exit label, safe across the body
+  call cond_has_logic
+  cmp eax, 0
+  je gcw_simple
   call genor
   lea esi, [ebx+r_cmp0]
   call eline
-  call newlabel
-  push eax
+  mov eax, [ebx+condlbl]
   lea esi, [ebx+r_je]
   call elinen
+  jmp gcw_done
+gcw_simple:
+  call gencond
+gcw_done:
   call parse_block
-  pop eax
+  pop eax                     # the exit label
   mov [ebx+tmp2], eax
-  pop eax
+  pop eax                     # the loop top
   call jmp_lab
   mov eax, [ebx+tmp2]
   call putlab
@@ -2043,13 +2309,23 @@ ps_while:
   ret
 
 ps_if:
+  call newlabel
+  mov [ebx+condlbl], eax
+  mov [ebx+condpol], 0
+  push eax
+  call cond_has_logic
+  cmp eax, 0
+  je gci_simple
   call genor
   lea esi, [ebx+r_cmp0]
   call eline
-  call newlabel
-  push eax
+  mov eax, [ebx+condlbl]
   lea esi, [ebx+r_je]
   call elinen
+  jmp gci_done
+gci_simple:
+  call gencond
+gci_done:
   call parse_block
   call try_else
   cmp eax, 0
@@ -2127,6 +2403,14 @@ declare:
   call scopy
   pop edx
   call add_local
+  mov ecx, [ebx+loccnt]
+  dec ecx
+  imul ecx, ecx, 32
+  lea edi, [ebx+loctab]
+  add edi, ecx
+  mov eax, [ebx+declsz]
+  shr eax, 2
+  mov [edi+24], eax
   ret
 dc_toobig:
   jmp err_frame
@@ -2306,10 +2590,37 @@ scp_loop:
 scp_done:
   ret
 
-# arrlen looks namebuf up in the variable table and returns its element count,
-# or 0 when the name is unknown (an undeclared name is the assembler's problem,
-# not mine).
+# arrlen looks namebuf up -- in the frame's table when the name is a local, then
+# in the globals -- and returns its element count, or 0 when it is unknown (an
+# undeclared name is the verifier's problem, not mine here).  A count of 0 means
+# "no check", so a local array must be found, or its accesses go unchecked.
 arrlen:
+  mov eax, [ebx+infn]
+  cmp eax, 0
+  je al_glob
+  mov ecx, 0
+al_lloop:
+  cmp ecx, [ebx+loccnt]
+  jae al_glob
+  mov eax, ecx
+  imul eax, eax, 32
+  lea edi, [ebx+loctab]
+  add edi, eax
+  push ecx
+  lea esi, [ebx+namebuf]
+  call scmp
+  pop ecx
+  cmp eax, 0
+  jne al_lhit
+  inc ecx
+  jmp al_lloop
+al_lhit:
+  imul ecx, ecx, 32
+  lea edi, [ebx+loctab]
+  add edi, ecx
+  mov eax, [edi+24]
+  ret
+al_glob:
   mov ecx, 0
 al_loop:
   cmp ecx, [ebx+vcnt]
@@ -2395,7 +2706,11 @@ ev_done:
 
 # --------------------------------------------------------------- runtime ---
 # emit_rt writes the two runtime routines the generated program calls:
-# p_print (eax: decimal, then CRLF) and p_mul (eax * ecx, signed).  Each block
+# p_print (eax: decimal, then CRLF) and p_mul (eax * ecx, low 32 bits).  p_mul
+# used to be a shift-and-add loop that worked on magnitudes and fixed the sign
+# at the end; gate 4 replaced it with the two-operand imul the assembler has
+# had since gate 1, which produces the same low 32 bits for every input --
+# including the wrap cases -- in one instruction.  Each block
 # below is one source line holding several "\n"-separated assembly lines, so
 # the whole runtime stays inside the assembler's one-statement-per-line rule.
 #
@@ -2403,12 +2718,6 @@ ev_done:
 # call destroys ecx/edx, so a value needed across one has to live in memory.
 emit_rt:
   lea esi, [ebx+r_rt_a]
-  call eline
-  lea esi, [ebx+r_rt_b]
-  call eline
-  lea esi, [ebx+r_rt_c]
-  call eline
-  lea esi, [ebx+r_rt_d]
   call eline
   lea esi, [ebx+r_rt_e]
   call eline
@@ -2442,6 +2751,12 @@ h_err: dword 0
 wrote: dword 0
 lineno: dword 1
 dry: dword 0
+condlbl: dword 0
+condpol: dword 0
+condlbl2: dword 0
+csl: dword 0
+fnidx: dword 0
+fsizes: zero 128
 tgtset: dword 0
 tgtlinux: dword 0
 jcode: dword 0
@@ -2480,6 +2795,7 @@ nparams: dword 0
 argn: dword 0
 argsv: dword 0
 tmp4: dword 0
+tmp5: dword 0
 skipret: dword 0
 loccnt: dword 0
 fptr: dword 0
@@ -2564,6 +2880,8 @@ r_size: bytes ": zero \0"
 r_bcol: bytes ": bytes \0"
 
 r_lda: bytes "  lea esi, [\0"
+r_movesebp: bytes "  mov esi, ebp\0"
+r_subesi: bytes "  sub esi, \0"
 r_ldx: bytes "  mov eax, [esi+eax*4]\0"
 r_stx: bytes "  mov [esi+eax*4], ecx\0"
 r_lds: bytes "  lea edi, [ebx+s\0"
@@ -2582,7 +2900,7 @@ r_pushbp: bytes "  push ebp\0"
 r_popbp: bytes "  pop ebp\0"
 r_movbpesp: bytes "  mov ebp, esp\0"
 r_movespebp: bytes "  mov esp, ebp\0"
-r_framesub: bytes "  sub esp, 256\0"
+r_framesub: bytes "  sub esp, \0"
 r_ret: bytes "  ret\0"
 r_callp: bytes "  call p_\0"
 r_addesp: bytes "  add esp, \0"
@@ -2630,10 +2948,7 @@ r_rtd7: bytes "pnl: bytes \"\\r\\n\"\0"
 r_rtd8: bytes "pstr: dword 0\0"
 r_rtd9: bytes "plen: dword 0\0"
 r_rtd10: bytes "m_oob: bytes \"indus: array index out of bounds\\r\\n\\0\"\0"
-r_rt_a: bytes "p_mul:\n  mov edi, 0\n  mov esi, 0\n  cmp eax, 0\n  jge m_a\n  neg eax\n  mov esi, 1\0"
-r_rt_b: bytes "m_a:\n  cmp ecx, 0\n  jge m_b\n  neg ecx\n  xor esi, 1\nm_b:\n  cmp ecx, 0\n  je m_out\0"
-r_rt_c: bytes "m_loop:\n  mov edx, ecx\n  and edx, 1\n  cmp edx, 0\n  je m_skip\n  add edi, eax\nm_skip:\n  add eax, eax\n  shr ecx, 1\n  cmp ecx, 0\n  jne m_loop\0"
-r_rt_d: bytes "m_out:\n  mov eax, edi\n  cmp esi, 0\n  je m_ret\n  neg eax\nm_ret:\n  ret\0"
+r_rt_a: bytes "p_mul:\n  imul eax, ecx\n  ret\0"
 r_rt_e: bytes "p_print:\n  mov [ebx+ptmp], eax\n  push -11\n  call import0\n  mov [ebx+pout], eax\n  mov eax, [ebx+ptmp]\n  cmp eax, 0\n  jge pr_pos\n  push eax\n  mov edx, 45\n  call p_chr\n  pop eax\n  neg eax\0"
 r_rt_f: bytes "pr_pos:\n  lea edi, [ebx+pbuf]\n  add edi, 12\n  mov ecx, 10\npr_dig:\n  xor edx, edx\n  div ecx\n  add edx, 48\n  dec edi\n  mov [edi], dl\n  cmp eax, 0\n  jne pr_dig\0"
 r_rt_g: bytes "  lea ecx, [ebx+pbuf]\n  add ecx, 12\n  sub ecx, edi\n  mov esi, [ebx+pout]\n  push 0\n  lea eax, [ebx+pwritten]\n  push eax\n  push ecx\n  push edi\n  push esi\n  call import1\0"
