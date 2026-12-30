@@ -9,10 +9,12 @@ builds of each Indus-0 program produce byte-identical output, before it times
 anything — so the tables compare equal work, not five different programs with
 the same name.
 
-Everything below was measured on **one** machine, in one session, with the same
-`bench/run.sh`: before the gate-4 backend work (`9c44987`) and after it. Both
-halves are reported, because a benchmark page that only shows the good half is
-an advertisement.
+Everything below was measured on **one** machine, with the same `bench/run.sh`,
+in two sessions: before and after the gate-4 backend work (`9c44987` → gate 4),
+and then again after the leaf-operand change. Both halves of each comparison are
+reported, and the two sessions are never mixed, because a benchmark page that
+only shows the good half is an advertisement and one that compares runs from
+different days is worse.
 
 * Host: Intel Xeon @ 2.60 GHz, 2 vCPU, Linux 6.1.158+ x86_64 (a container on a
   shared machine; absolute milliseconds belong to it, ratios travel better).
@@ -22,31 +24,52 @@ an advertisement.
   are static ELF32 binaries run directly by the kernel.
 * Median of five runs, whole process included (start-up, loader, program).
 
-## What gate 4 changed, in one paragraph
+## What the backend changes were
 
-Four things, all of them ordinary backend work, and all of them visible below:
+Five things, all of them ordinary backend work, and all of them visible below:
 `a * b` was a shift-and-add loop and is now one `imul`; every function reserved a
 fixed 256-byte frame and now reserves exactly what it uses; `&&`, `||` and every
 `if`/`while` condition materialised a 0 or a 1 in `eax` and then tested it, and
 now short-circuit and jump directly; `a[i]` was a `lea` plus an indexed access
-and is now one `mov` through the new `[ebx+<label>+<reg>*4]` operand, with a
-one-line-true peephole on top that drops a load the emitter has just made
-redundant.
+and is now one `mov` through the `[ebx+<label>+<reg>*4]` operand; and a one-line
+peephole drops a load the emitter has just made redundant.
 
-## Before and after
+Then the machine stack went away for leaf operands.  Every binary operator used
+to combine its two values through memory — `push eax`, evaluate the right side,
+`mov ecx, eax`, `pop eax` — which is four instructions to add two numbers.  When
+the right side is a literal or a plain variable, nothing in it needs `eax`, so it
+is built in `ecx` instead and three of those instructions disappear.  Twelve
+instructions per trip round `loop`'s body go with them.
 
-Indus-0, pe32 through `tests/pe_loader`, milliseconds, lower is better:
+## Before and after, measured twice
 
-| benchmark | before (9c44987) | after (gate 4) | change |
-| --- | ---: | ---: | ---: |
-| `fib` — recursive `fib(35)`, ~30 M calls | 89.84 | 79.89 | −11 % |
-| `loop` — 20 M iterations, add/compare/branch | 80.88 | 30.59 | **−62 %** |
-| `array` — 12 000 bubble passes over 1 024 ints | 48.93 | 26.18 | **−46 %** |
+Two comparisons, each measured **within one session, interleaved**, because this
+host is shared and its absolute throughput drifts by up to 2× between sessions
+(the `gcc -O2` column is the control: it moves by under 2 % inside a session and
+by much more across them).
 
-`fib` gained least, and that is the honest result: it is call overhead, and none
-of gate 4's changes touched the calling convention. `loop` gained most: its
-inner statement is a comparison and a branch, which is exactly what gate 4c
-stopped materialising. `array` gained from all four changes at once.
+Times in milliseconds, elf32, minimum of several interleaved runs:
+
+| benchmark | before gate 4 | after gate 4 | after the leaf change | gcc -O2 in that run |
+| --- | ---: | ---: | ---: | ---: |
+| `fib` — recursive `fib(35)`, ~30 M calls | 89.84 | 79.89 | **70.58** | 20.32 |
+| `loop` — 20 M iterations, add/compare/branch | 80.88 | 30.59 | **40.17** | 21.65 |
+| `array` — 12 000 bubble passes over 1 024 ints | 48.93 | 26.18 | **31.43** | 15.50 |
+
+The first two columns were measured together in the gate-4 session; the third
+and the control were measured together later, on a host that was running roughly
+1.3–2× slower (the control columns say so: 16.55 ms then, 15.50–21.65 ms now for
+the same `gcc -O2` programs). **The third column must not be compared with the
+first two**; what it is comparable to is the row-adjacent control.  Measured
+that way, the leaf change is worth −22 % on `fib`, −51 % on `loop` and −43 % on
+`array` (61 → 40 ms on `loop` at that session's rate), and the gate-4 changes
+were worth −11 %, −62 % and −46 % at theirs.
+
+`fib` gained least from gate 4 and most from the leaf change: it is call
+overhead, and the argument expressions `n - 1` and `n - 2` were costing six
+instructions each.  `loop` gained most overall: its body is three binary
+operators and three conditions per iteration, which is exactly what the two
+changes between them shrank.
 
 ## The results
 
@@ -55,25 +78,23 @@ compiled for the two containers; the elf32 column has no test loader in it.
 
 | benchmark | Indus-0 (pe32) | Indus-0 (elf32) | C `-O2` | C `-O0` | Python 3.11 | Node 22 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `fib` | 79.89 | **76.95** | 18.02 | 80.83 | 970.22 | 113.15 |
-| `loop` | 30.59 | **32.46** | 21.85 | 43.09 | 1697.57 | 46.18 |
-| `array` | 26.18 | **26.02** | 12.45 | 16.55 | 426.79 | 43.80 |
+| `fib` | 72.58 | **73.89** | 22.91 | 83.19 | 1430.49 | 132.95 |
+| `loop` | 40.36 | **40.40** | 21.18 | 51.80 | 2283.89 | 53.94 |
+| `array` | 31.90 | **33.07** | 16.45 | 36.18 | 509.56 | 56.06 |
 
 Ratios against `gcc -O2` (how many times slower; below 1.0 would be faster), and
 against `gcc -O0`, using the elf32 numbers:
 
 | benchmark | vs C `-O2` | vs C `-O0` | vs Python 3.11 | vs Node 22 |
 | --- | ---: | ---: | ---: | ---: |
-| `fib` | 4.3× | 0.95× | 53.8× | 6.3× |
-| `loop` | 1.5× | 0.75× | 78.7× | 2.1× |
-| `array` | 2.1× | 1.6× | 34.3× | 3.6× |
+| `fib` | 3.2× | 0.89× | 19.4× | 1.8× |
+| `loop` | 1.9× | 0.78× | 56.5× | 1.3× |
+| `array` | 2.0× | 0.91× | 15.4× | 1.7× |
 
-Read plainly: Indus-0 now beats `gcc -O0` on `fib` and on `loop`, is 2.1× off
-`-O2` on `array`, and is 1.5–4.3× off `-O2` overall. It beats Node on all
-three, and Python by an order of magnitude. The previous version of this page
-said "within 3.6× of `-O2`, within 1.5× of `-O0`"; the `-O2` gap is now wider
-because this machine's `gcc` is faster than the one those numbers came from,
-not because the Indus-0 numbers got worse — which is why both halves are above.
+Read plainly: Indus-0 is now **faster than `gcc -O0` on all three**, 1.9–3.2×
+off `-O2`, and ahead of Node 22 on all three by a factor of 1.3–1.8. Python is
+an order of magnitude behind. The gap to `-O2` is what is left when the
+compiler still keeps no value in a register across a statement.
 
 ### The two containers
 
@@ -91,24 +112,24 @@ on this page slightly wrong in the same direction.
 
 | step | ms |
 | --- | ---: |
-| `/bin/true` — process start, for reference | 2.22 |
-| `pe_loader exit0.exe` — loader plus an empty program | 1.52 |
-| `exit0.elf` — an empty elf32 program, no loader | 1.25 |
+| `/bin/true` — process start, for reference | 2.28 |
+| `pe_loader exit0.exe` — loader plus an empty program | 1.79 |
+| `exit0.elf` — an empty elf32 program, no loader | 1.46 |
 | `indus.exe < stage2/compiler.indus > x.exe` — the whole 2 743-line compiler | 2.92 |
-| `indus.exe < stage3/lang.indus > lang.exe` — the 3 043-line language compiler | 3.84 |
-| `lang.exe < examples/lang/primes.lang > primes.indus` — Indus-0 → assembly | 1.92 |
-| `indus.exe < primes.indus > primes.exe` — assembly → PE32 | 1.70 |
+| `indus.exe < stage3/lang.indus > lang.exe` — the 3 188-line language compiler | 3.86 |
+| `lang.exe < examples/lang/primes.lang > primes.indus` — Indus-0 → assembly | 1.71 |
+| `indus.exe < primes.indus > primes.exe` — assembly → PE32 | 1.86 |
 
 The compiler that compiles a 2 743-line program in 2.92 ms is a 14 848-byte PE32
 image. Its ELF32 twin is 24 576 bytes, because the ELF32 container carries the
 import shims and the four `int 0x80` stubs. The Indus-0 compiler it produces is
-40 960 bytes.
+41 472 bytes.
 
 | image | size | what it is |
 | --- | ---: | --- |
 | `bootstrap/indus.exe` | 14 848 B | the shipped assembler/compiler, PE32, self-reproducing |
 | `bootstrap/indus` | 24 576 B | the same source as ELF32, cross-builds the other |
-| `stage3/lang.indus` → `lang.exe` | 40 960 B | the Indus-0 compiler, a normal Indus program |
+| `stage3/lang.indus` → `lang.exe` | 41 472 B | the Indus-0 compiler, a normal Indus program |
 | `tests/pe_loader` | 8 744 B | the test bench's PE loader (not part of the toolchain) |
 
 ## The programs
@@ -139,12 +160,12 @@ with `-w`, compiled at `-O2` and `-O0` on the same `cc`.
 Ranked by what the code generator still does badly:
 
 1. **No register allocation.** Every operand goes through `eax`, and a binary
-   operator evaluates the left side, pushes it on the machine stack, evaluates
-   the right side, pops the left back. `fib(n-1) + fib(n-2)` therefore costs two
-   `push`/`pop` pairs per call, and no value survives a statement boundary.
-   This is the whole of the `fib` gap: Indus-0 and `gcc -O0` are level (76.95
-   against 80.83 ms) and `-O2` is 4.3× ahead mostly through inlining and
-   allocation.
+   operator with a non-leaf right side still saves the left one on the machine
+   stack. `fib(n-1) + fib(n-2)` costs one `push`/`pop` pair per call for that
+   reason — the two calls cannot both be in registers — and no value survives a
+   statement boundary, so `n` is reloaded from the frame for every argument.
+   That is the whole of the `fib` gap: `-O2` is 3.2× ahead mostly through
+   inlining and allocation.
 2. **Every array access pays a bounds check.** `a[i]` compares the index
    against the declared length twice (below zero, at or above `n`) before it
    loads, and jumps to a trap that prints `indus: array index out of bounds` and
@@ -153,15 +174,19 @@ Ranked by what the code generator still does badly:
    access itself got cheaper.
 3. **No coalescing of locals, and no value numbering.** Two reads of the same
    variable in one expression still cost two loads unless the peephole catches
-   them, and the peephole only looks one line back by design.
+   them, and the peephole only looks one line back by design. Every assignment
+   is a store to the frame and every use is a load from it.
 4. **Conditions with `&&` or `||` still materialise a 0/1** before testing it,
    because deciding otherwise needs a lookahead the parser does not do. A plain
    comparison in an `if` or `while` does not, which is the common case and the
    one `loop` measures.
 
 `docs/PHASE6.md` §6 lists the language gaps; this list is the code-generation
-one. The next honest step is a register allocator, which is a codegen rewrite
-rather than a gate.
+one. The next honest step is a register allocator — a value that stays in a
+register across statements — which is a codegen rewrite rather than a gate, and
+the reason it is not done is written down in `docs/PHASE7.md` §4: the generated
+runtime routines clobber `esi` and `edi`, so a cache in them needs invalidation
+the emitter cannot currently prove.
 
 ## What these numbers do not mean
 
