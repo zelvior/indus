@@ -56,8 +56,8 @@ section "1. the Indus-0 compiler is an ordinary Indus program"
 asm stage3/lang.indus "$TMP/lang.exe" 2> "$TMP/lang.err"
 eq "the shipped compiler assembles stage3/lang.indus (exit 0)" "$?" "0"
 eq "no diagnostics on stderr" "$(wc -c < "$TMP/lang.err" | tr -d ' ')" "0"
-eq "the compiler image is a PE32 of 45568 bytes" \
-   "$(stat -c %s "$TMP/lang.exe")" "45568"
+eq "the compiler image is a PE32 of 46080 bytes" \
+   "$(stat -c %s "$TMP/lang.exe")" "46080"
 eq "with the PE signature where the loader expects it" \
    "$(od -An -tx1 -j 64 -N 2 "$TMP/lang.exe" | tr -d ' \n')" "5045"
 "$LD" "$TMP/lang.exe" < /dev/null > "$TMP/empty.out" 2>/dev/null
@@ -658,6 +658,50 @@ while i < 5 {
   i = i + 1;
 }
 print 0;'
+
+# --- a comparison's right side may be a leaf and a literal (gate 8g):
+# `i < n - 1` builds `n - 1` in ecx and compares registers, instead of saving
+# the left side on the machine stack around a whole sub-expression.
+section "8g. a leaf and a literal on the right of a comparison"
+
+printf 'let n = 5;\nlet i = 2;\nprint i < n - 1;\nprint i <= n - 1;\nprint i > n - 1;\nprint i == n - 1;\n' > "$TMP/g.lang"
+lang_run "$TMP/g.lang"
+out_is "every relation computes the same answer through the new path" "1|1|0|0"
+"$LD" "$TMP/lang.exe" < "$TMP/g.lang" > "$TMP/g.asm" 2>/dev/null
+eq "the literal is subtracted in ecx" \
+   "$(tr -d '\r' < "$TMP/g.asm" | grep -c '^  sub ecx, 1$')" "4"
+eq "and the comparison is between registers" \
+   "$(tr -d '\r' < "$TMP/g.asm" | grep -c '^  cmp eax, ecx$')" "4"
+eq "which leaves nothing for the machine stack" \
+   "$(tr -d '\r' < "$TMP/g.asm" | awk '/^p_mul:/ { exit } { print }' | grep -c '^  push eax$')" "0"
+
+# a right side that is more than one operator declines: `n - 1 - 1` is not a
+# leaf and a literal, and the old path still computes it
+printf 'let n = 5;\nlet i = 2;\nprint i < n - 1 - 1;\n' > "$TMP/g.lang"
+lang_run "$TMP/g.lang"
+out_is "a chain of two subtractions is still right" "1"
+"$LD" "$TMP/lang.exe" < "$TMP/g.lang" > "$TMP/g.asm" 2>/dev/null
+eq "and declines the fold, keeping the stack path" \
+   "$(tr -d '\r' < "$TMP/g.asm" | awk '/^p_mul:/ { exit } { print }' | grep -c '^  push eax$')" "1"
+
+# `n * 2` is not a leaf either
+printf 'let n = 5;\nlet i = 2;\nprint i < n * 2;\n' > "$TMP/g.lang"
+lang_run "$TMP/g.lang"
+out_is "a product on the right is still right" "1"
+
+# the shape the benchmarks use: a loop condition over a computed bound
+printf 'let s = 0;\nlet i = 0;\nlet n = 6;\nwhile i < n - 1 {\n  s = s + i;\n  i = i + 1;\n}\nprint s;\nprint i;\n' > "$TMP/g.lang"
+lang_run "$TMP/g.lang"
+out_is "a loop over n - 1 iterates n - 1 times" "10|5"
+"$LD" "$TMP/lang.exe" < "$TMP/g.lang" > "$TMP/g.asm" 2>/dev/null
+eq "and its condition is four instructions plus the branch" \
+   "$(tr -d '\r' < "$TMP/g.asm" | sed -n '/^L1:$/,/^  jge L2$/p' | grep -c '^  ')" "5"
+eq "with the bound built in ecx, once per iteration" \
+   "$(tr -d '\r' < "$TMP/g.asm" | grep -c '^  sub ecx, 1$')" "1"
+
+printf 'let i = 0;\nlet s = 0;\nlet n = 5;\nwhile i < n - 1 && s < 3 {\n  s = s + i;\n  i = i + 1;\n}\nprint s;\n' > "$TMP/g.lang"
+lang_run "$TMP/g.lang"
+out_is "and it composes with the short-circuit form" "3"
 
 # --- the peephole (gate 4d): a store followed by a load of the same slot
 section "8b. the emitter drops loads it has just made redundant"

@@ -1531,6 +1531,8 @@ leaf_ecc:
 # lneg records a leading unary minus, which is what lets `x + -5` become
 # `sub eax, 5` instead of a negate.
 rhs_parse:
+  mov eax, 0
+  mov [ebx+ltail], eax
   mov eax, [ebx+pos]
   mov [ebx+lpos], eax
   mov eax, [ebx+lineno]
@@ -1595,6 +1597,8 @@ le_check:
   cmp eax, 37
   je le_fail
   mov ecx, [ebx+lguard]
+  cmp ecx, 3
+  je le_tail
   cmp ecx, 2
   jne le_ok
   cmp eax, 43
@@ -1604,6 +1608,43 @@ le_check:
 le_ok:
   mov eax, 1
   ret
+
+# le_tail is the guard-3 case: the right side of a comparison is the whole
+# expression, so `n - 1` may follow the leaf -- one operator, one literal, and
+# then nothing that would need another operator.  Anything else declines and
+# the operator keeps the machine-stack path.
+le_tail:
+  cmp eax, 43
+  je le_tail_op
+  cmp eax, 45
+  jne le_ok
+le_tail_op:
+  mov ecx, eax
+  mov [ebx+ltailop], ecx
+  call adv
+  call skipws
+  call peek
+  cmp eax, 48
+  jb le_fail
+  cmp eax, 57
+  ja le_fail
+  call readnum
+  mov [ebx+ltailn], eax
+  mov eax, 1
+  mov [ebx+ltail], eax
+  call skipws
+  call peek
+  cmp eax, 42
+  je le_fail
+  cmp eax, 47
+  je le_fail
+  cmp eax, 37
+  je le_fail
+  cmp eax, 43
+  je le_fail
+  cmp eax, 45
+  je le_fail
+  jmp le_ok
 le_fail:
   mov eax, [ebx+lpos]
   mov [ebx+pos], eax
@@ -1871,7 +1912,7 @@ ra_no:
 # A negated leaf is declined (a relation cannot be swapped by negating one
 # side), so `x < -5` still goes through the ecx path.
 rhs_cmp:
-  mov eax, 2
+  mov eax, 3
   mov [ebx+lguard], eax
   call rhs_parse
   cmp eax, 0
@@ -1879,6 +1920,9 @@ rhs_cmp:
   mov eax, [ebx+lneg]
   cmp eax, 0
   jne rc_undo
+  mov eax, [ebx+ltail]
+  cmp eax, 0
+  jne rc_tail
   mov eax, [ebx+lkind]
   cmp eax, 2
   je rc_reg
@@ -1887,6 +1931,46 @@ rhs_cmp:
   mov eax, [ebx+lnum]
   lea esi, [ebx+r_cmpi]
   call elinen
+  mov eax, 1
+  ret
+# `x < n - 1`: build `n - 1` in ecx and compare registers.  Three instructions
+# instead of the six the machine-stack path spends on the same operand.
+rc_tail:
+  mov eax, [ebx+lkind]
+  cmp eax, 0
+  jne rc_t_mem
+  mov eax, [ebx+lnum]
+  lea esi, [ebx+r_meci]
+  call elinen
+  jmp rc_t_op
+rc_t_mem:
+  cmp eax, 2
+  jne rc_t_load
+  lea esi, [ebx+r_meced]
+  mov eax, [ebx+lreg]
+  cmp eax, 1
+  jne rc_t_load2
+  lea esi, [ebx+r_meces]
+rc_t_load2:
+  call eline
+  jmp rc_t_op
+rc_t_load:
+  lea esi, [ebx+r_mecl]
+  call puts
+  call put_addr
+  lea esi, [ebx+r_rb]
+  call eline
+rc_t_op:
+  lea esi, [ebx+r_subecx]
+  mov eax, [ebx+ltailop]
+  cmp eax, 45
+  je rc_t_go
+  lea esi, [ebx+r_addecx]
+rc_t_go:
+  mov eax, [ebx+ltailn]
+  call elinen
+  lea esi, [ebx+r_cmp]
+  call eline
   mov eax, 1
   ret
 rc_reg:
@@ -3928,6 +4012,9 @@ pr1l: dword 0
 pr0n: zero 16
 lreg: dword 0
 lreg2: dword 0
+ltail: dword 0
+ltailop: dword 0
+ltailn: dword 0
 rop3: dword 0
 pr1n: zero 16
 nbuf: zero 16
@@ -4057,6 +4144,8 @@ r_stesi: bytes "  mov esi, eax\0"
 r_stedi: bytes "  mov edi, eax\0"
 r_meces: bytes "  mov ecx, esi\0"
 r_meced: bytes "  mov ecx, edi\0"
+r_addecx: bytes "  add ecx, \0"
+r_subecx: bytes "  sub ecx, \0"
 r_addes: bytes "  add eax, esi\0"
 r_added: bytes "  add eax, edi\0"
 r_subes: bytes "  sub eax, esi\0"
