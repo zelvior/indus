@@ -211,9 +211,77 @@ The pe32 outputs are unchanged from Phase 6: the default target still produces
 the same bytes for the same source, which `tests/phase7.sh` §5 re-asserts through
 both compilers.
 
-## 3. Status of the rest of this phase
+## 3. Indus-0 on the second target (gate 3)
 
-Gates 3–5 (Indus-0 on Linux with a pre-emission verifier, the measured backend
+Gate 2 gave the *assembler* a target directive. Gate 3 gives the *language* one,
+and the ordering is the point: the compiler emits text, so asking it for a Linux
+program costs one line of output, and everything expensive — the ELF32 header,
+the `int 0x80` import shims, the runtime — is inherited from §2 unchanged.
+
+```
+target linux;          # optional; the first statement; comments may precede it
+print 1 + 2;
+```
+
+`target windows;` is the explicit spelling of the default and emits nothing;
+omitting the line produces byte-identical text. `target linux;` emits exactly
+one line, `target elf32`, second in the output, which is the canonical position
+`docs/PHASE7.md` §2 requires. A second `target`, or one after any other
+statement, is `E_SYNTAX`; an unknown name is `E_TARGET_UNKNOWN`.
+
+### 3.1 The verifier came with it
+
+A target directive is not worth much if a wrong program produces a plausible
+`.asm` for the wrong target. Phase 6's front end checked syntax and two size
+limits and left names and arities to the assembler — which worked while there
+was one assembler and one label naming scheme. There are two of each now, so
+gate 3 moves those checks up into the front end, **before any byte is emitted**:
+
+* The compiler reads its input twice. Pass one parses and verifies; only if it
+  finishes clean does pass two emit. Both passes share one set of tables, reset
+  between them, and the emitters are `dry`-guarded so nothing reaches stdout
+  during pass one. A program that fails on its last line leaves stdout empty.
+* Every diagnostic is one line of JSON on stderr with `code`, `line`,
+  `expected`, `actual` and `fix`, and exit status 2 — the same envelope Phase 1
+  established for the assembler, so a tool that parses one parses both.
+* Forward references stay legal. A call to a function defined further down, and
+  a function reading a global declared after it, are ordinary Indus-0 programs;
+  those uses are recorded and settled when the definition arrives, or at the end
+  of the program. A local may shadow a global, but a `let` that re-declares a
+  name live in the same scope is `E_DUPLICATE_NAME`.
+
+Seventeen codes, tabulated with their exact `expected`/`actual` strings in
+`docs/PHASE6.md#error-codes` — that anchor is what every JSON diagnostic carries
+in `fix`, so the message and its explanation travel together.
+
+### 3.2 What the suites now assert
+
+`tests/phase6.sh` went from 136 checks to **216**, all passing, and the new
+sections are the interesting ones:
+
+| section | asserts |
+| --- | --- |
+| §13 | the directive: emitted position, the byte-identity of `target windows;` and of omitting it, a leading comment, and three refusals |
+| §14 | the verifier: eleven refusals (one per code that a small program can reach) each with line, `expected`, `actual` and the `fix` anchor, plus the five legal cases it must keep accepting — recursion, mutual recursion, a call inside a call's arguments, a forward global, a shadowing local |
+| §15 | all eight examples compiled for pe32 and for elf32, run, and compared on stdout **and** exit status |
+
+§15 is the honest form of the claim: not "the code generator is target
+agnostic", but eight programs, two targets, identical bytes. The pe32 side runs
+through `tests/pe_loader`; the elf32 side is assembled by `bootstrap/indus` and
+run by the kernel.
+
+The one regression that mattered was found by §15's ancestor — the assembly
+regression loop — and fixed at its cause: a helper that advanced the input
+pointer clobbered `ecx`, `edx` and `edi`, which the code generator uses to carry
+operator codes and operands. All eleven programs (the eight examples and the
+three benchmarks) had been assembling to subtly different code. With the helper
+preserving those registers, the gate-3 compiler emits **byte-identical assembly
+to the gate-2 compiler for all eleven**, and the language layer's parity with
+the ladder is intact.
+
+## 4. Status of the rest of this phase
+
+Gates 4–5 (Indus-0 on Linux with a pre-emission verifier, the measured backend
 pass, and the hand-authored bootstrap that retires binutils) are described as
 they land, below. Nothing in this document claims a result that a suite does not
 check, and nothing here says anything about real Windows or real XP: the pe32

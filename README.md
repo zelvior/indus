@@ -187,7 +187,7 @@ tests/phase0.sh          110-check seed/container suite
 tests/phase1.sh          225-check compiler suite
 tests/phase3.sh          163-check self-hosting suite (byte identity + fixpoint)
 tests/phase4.sh          66-check deployment suite (shipped binary, no-binutils path)
-tests/phase6.sh          136-check language suite (Indus-0 programs, run end to end)
+tests/phase6.sh          216-check language suite (Indus-0 programs, run end to end)
 tests/pe_rules.sh        shared Windows-loader conformance predicates
 tests/pe_loader.s        PE loader harness source (i386 asm, test bench only)
 tests/pe_loader          harness binary (ELF32 i386, static, no libc)
@@ -207,7 +207,7 @@ sh tests/phase1.sh        # 225 checks: compiler, emitted binaries, error report
 sh tests/phase2.sh        # 103 checks: the Phase 2 front end, written in Indus
 sh tests/phase3.sh        # 163 checks: the compiler in Indus, byte identity, fixpoint
 sh tests/phase4.sh        # 66 checks: the shipped PE32 compiler, self-regeneration
-sh tests/phase6.sh        # 136 checks: Indus-0, compiled and run end to end
+sh tests/phase6.sh        # 216 checks: Indus-0, compiled and run end to end
 sh bench/run.sh           # the benchmarks in BENCHMARKS.md, from scratch
 sha256sum -c SHA256SUMS
 ```
@@ -257,6 +257,17 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   (`docs/PHASE6.md` §6 lists each gap and what it needs), then the backend work
   that `BENCHMARKS.md` prices: a two-operand `imul` and a peephole pass, which
   are the two cheapest wins between here and `gcc -O0`-beating code.
+* **Phase 7 (started)** — the second container and everything that follows from
+  it, in gates. Gate 1 added `int <imm>` and two-operand `imul` to all three
+  implementations; gate 2 gave the assembler `target elf32` and a matching
+  ELF32 backend, so `bootstrap/indus` (24 576 B) and `bootstrap/indus.exe`
+  (14 336 B) are one source and each cross-builds the other; gate 3 gave
+  **Indus-0** the same directive — `target linux;` as an optional first
+  statement — and a verifier that settles names, kinds, arities and frames
+  **before** a byte is emitted, answering in the same one-line JSON envelope as
+  the assembler (`docs/PHASE6.md#error-codes`). All eight examples now compile
+  for both containers and agree byte for byte when run
+  (`docs/PHASE7.md` §3).
 
 `BENCHMARKS.md` compares Indus-0 against C (`-O0` and `-O2`), Python and Node on
 three integer programs, on the machine described there, with the method and the
