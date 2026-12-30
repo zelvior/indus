@@ -240,13 +240,19 @@ Ranked by what the code generator still does badly:
    one `loop` measures.
 
 `docs/PHASE6.md` §6 lists the language gaps; this list is the code-generation
-one. The next honest step is a register allocator that survives a call —
-caller-saved values spilled around a call the compiler did not fold — which is a
-codegen rewrite rather than a gate, and the reason it is not done is written
-down in `docs/PHASE7.md` §4: the generated runtime routines clobber `esi` and
-`edi`, so a cache in them needs invalidation the emitter cannot currently
-prove. `docs/PHASE7.md` §4.4 is what could be proved, and it is bounded by
-exactly that: no calls in the loop.
+one. Phase 8 has started on gap #1, and its first gate measured the question the
+allocator has to answer instead of assuming it: `tests/phase8.sh` puts sentinels
+in `eax ecx edx esi edi` and records what comes back from every call a generated
+program can make, in both containers. The answer (`docs/PHASE8.md` §1) is that
+only `ebx`, `ebp` and `esp` survive *any* call — the ELF `write` shim clobbers
+`ecx`/`edx`, `p_print` clobbers `esi`/`edi`, and a callee that promotes a loop
+of its own may clobber them too — so "a cache that survives a call" is a
+calling-convention decision, not a peephole. The same measurement is why `fib`
+is scoped honestly: `gcc -O2 -fno-inline` is still 28 ms on `fib.c` because it
+turns the double recursion into a loop, so no register allocator closes that
+gap; gate 8.2 is scoped to spills that are provably cheaper than the reload they
+replace, and will be priced before and after, interleaved, with `gcc -O2` as the
+control.
 
 ## What these numbers do not mean
 
