@@ -1,0 +1,2762 @@
+unit indus
+entry start
+text
+
+# =============================================================================
+# stage2/compiler.indus -- the Indus compiler, written in Indus.
+#
+# It reads an Indus program on stdin and writes an i386 PE32 executable on
+# stdout, byte for byte what stage 1 (compiler/indus) writes for the same
+# source. The container it reuses is carried as hex text in .data and patched
+# per program, so the compiler depends on no file, no seed image and no host
+# tool at run time.
+#
+# Memory: the source (131072), the .text image (16384), the .data image
+# (32768) and the 512-byte PE header all live on the stack; ebp holds the
+# source base, ebx is ImageBase, esi is the parse cursor.
+# =============================================================================
+# stage1/compiler.indus -- rung 1: the assembler, written in the Indus subset.
+#
+# The ladder below stage 2 is one program, and this is it. seed2 (shipped as
+# bootstrap/seed2.hex) is a CORE-only assembler -- the 29 mnemonics, the four
+# memory operand kinds and the five directives that *this source* uses, and
+# nothing else -- and what it builds is this file: the full assembler, which
+# then builds stage2/compiler.indus and so the shipped images.
+#
+# It is the same program as stage2/compiler.indus, deliberately: the ladder
+# needs one assembler in the subset and one is enough, and a second, drifting
+# copy of 2 000 lines would be a liability rather than a rung. tests/phase5.sh
+# asserts that the two files differ by this banner and nothing else, that this
+# program assembles stage2 byte for byte, and that its own image is what seed2
+# reproduces.
+#
+# The floor's GAS source (compiler/indus.s) is retired from the build path: it
+# is kept, frozen, only so the corpus in tests/phase1.sh can still be assembled
+# by the program that defined that corpus. See docs/PHASE5.md.
+# =============================================================================
+
+start:
+  sub esp, 259328
+  mov ebp, esp
+  mov eax, ebp
+  add eax, 131072
+  mov [ebx+txp], eax
+  add eax, 16384
+  mov [ebx+dtp], eax
+  add eax, 32768
+  mov [ebx+hbp], eax
+  add eax, 512
+  mov [ebx+labp], eax
+  add eax, 20480
+  mov [ebx+fxp], eax
+  add eax, 57344
+  mov [ebx+idbp], eax
+  add eax, 160
+  mov [ebx+zbp], eax
+
+  push -10
+  call import0
+  mov [ebx+in_h], eax
+  push -11
+  call import0
+  mov [ebx+out_h], eax
+  mov [ebx+wr_fd], eax
+  push -12
+  call import0
+  mov [ebx+err_h], eax
+  mov eax, 1
+  mov [ebx+lineno], eax
+
+readloop:
+  push 0
+  lea ecx, [ebx+got]
+  push ecx
+  mov eax, 131072
+  mov edx, [ebx+srclen]
+  sub eax, edx
+  push eax
+  mov edi, ebp
+  add edi, edx
+  push edi
+  mov eax, [ebx+in_h]
+  push eax
+  call import3
+  mov eax, [ebx+got]
+  cmp eax, 0
+  je readdone
+  mov edx, [ebx+srclen]
+  add edx, eax
+  mov [ebx+srclen], edx
+  cmp edx, 131072
+  jb readloop
+
+readdone:
+  mov edx, [ebx+srclen]
+  mov edi, ebp
+  add edi, edx
+  xor eax, eax
+  mov [edi], al
+  mov esi, ebp
+  call assemble
+  call emit_out
+  push 0
+  call import2
+
+# ------------------------------------------------------------------ emitters
+# eb: al -> text image; ed: eax -> text image; db/dd: the same for .data
+eb:
+  mov ecx, [ebx+txl]
+  cmp ecx, 16384
+  jae err_full
+  mov edi, [ebx+txp]
+  add edi, ecx
+  mov [edi], al
+  inc ecx
+  mov [ebx+txl], ecx
+  ret
+
+ed:
+  mov ecx, [ebx+txl]
+  cmp ecx, 16384
+  jae err_full
+  mov edi, [ebx+txp]
+  add edi, ecx
+  mov [edi], eax
+  add ecx, 4
+  mov [ebx+txl], ecx
+  ret
+
+db:
+  mov ecx, [ebx+dtl]
+  cmp ecx, 32768
+  jae err_datafull
+  mov edi, [ebx+dtp]
+  add edi, ecx
+  mov [edi], al
+  inc ecx
+  mov [ebx+dtl], ecx
+  ret
+
+dd:
+  mov ecx, [ebx+dtl]
+  cmp ecx, 32764
+  jae err_datafull
+  mov edi, [ebx+dtp]
+  add edi, ecx
+  mov [edi], eax
+  add ecx, 4
+  mov [ebx+dtl], ecx
+  ret
+
+# ------------------------------------------------------------------- output
+# wr: ecx = buffer, edx = length, to the handle in wr_fd
+wr:
+  push 0
+  lea eax, [ebx+got]
+  push eax
+  push edx
+  push ecx
+  mov eax, [ebx+wr_fd]
+  push eax
+  call import1
+  ret
+
+# wr_str: ecx = NUL-terminated string
+wr_str:
+  mov edi, ecx
+  xor edx, edx
+1: movzx eax, [edi]
+  cmp eax, 0
+  je 2f
+  inc edi
+  inc edx
+  jmp 1b
+2: cmp edx, 0
+  je 3f
+  call wr
+3: ret
+
+# wr_num: eax = value, decimal, to stdout
+wr_num:
+  lea edi, [ebx+numbuf]
+  add edi, 12
+  mov ecx, 10
+1: xor edx, edx
+  div ecx
+  add edx, 48
+  dec edi
+  mov [edi], dl
+  cmp eax, 0
+  jne 1b
+  lea ecx, [ebx+numbuf]
+  add ecx, 12
+  sub ecx, edi
+  mov edx, ecx
+  mov ecx, edi
+  call wr
+  ret
+
+# ----------------------------------------------------------------- scanners
+# skip_blanks: spaces, tabs, CR
+skip_blanks:
+  movzx eax, [esi]
+  cmp eax, 32
+  je 1f
+  cmp eax, 9
+  je 1f
+  ret
+1: inc esi
+  jmp skip_blanks
+
+# skip_sep: blanks, one optional comma, blanks
+skip_sep:
+  call skip_blanks
+  movzx eax, [esi]
+  cmp eax, 44
+  jne 1f
+  inc esi
+  call skip_blanks
+1: ret
+
+skip_to_nl:
+1: movzx eax, [esi]
+  cmp eax, 0
+  je 9f
+  inc esi
+  cmp eax, 10
+  jne 1b
+  mov eax, [ebx+lineno]
+  inc eax
+  mov [ebx+lineno], eax
+9: ret
+
+# rd_ident: name -> namebuf (NUL padded 20 bytes, at most 15 kept); eax = length
+rd_ident:
+  call skip_blanks
+  lea edi, [ebx+namebuf]
+  mov ecx, 20
+  xor eax, eax
+1: mov [edi], al
+  inc edi
+  dec ecx
+  jne 1b
+  lea edi, [ebx+namebuf]
+  xor edx, edx
+2: movzx eax, [esi]
+  cmp eax, 95
+  je 3f
+  cmp eax, 46
+  je 3f
+  cmp eax, 48
+  jb 4f
+  cmp eax, 57
+  jbe 3f
+  cmp eax, 65
+  jb 4f
+  cmp eax, 90
+  jbe 3f
+  cmp eax, 97
+  jb 4f
+  cmp eax, 122
+  ja 4f
+3: cmp edx, 15
+  jae err_longname
+  mov [edi], al
+  inc edi
+  inc edx
+5: inc esi
+  jmp 2b
+4: mov eax, edx
+  ret
+
+# rd_num: -> eax. decimal, 0x hex, optional leading '-'
+rd_num:
+  call skip_blanks
+  xor edx, edx
+  movzx eax, [esi]
+  cmp eax, 45
+  jne 1f
+  mov edx, 1
+  inc esi
+1: mov [ebx+tmpd], edx
+  movzx eax, [esi]
+  cmp eax, 48
+  jne decnum
+  mov ecx, esi
+  inc ecx
+  movzx eax, [ecx]
+  cmp eax, 120
+  je hexnum
+  cmp eax, 88
+  je hexnum
+decnum:
+  xor eax, eax
+  xor ecx, ecx
+2: movzx edi, [esi]
+  cmp edi, 48
+  jb 3f
+  cmp edi, 57
+  ja 3f
+  imul eax, eax, 10
+  add eax, edi
+  sub eax, 48
+  inc esi
+  inc ecx
+  jmp 2b
+3: cmp ecx, 0
+  je err_operand
+  jmp negfix
+hexnum:
+  add esi, 2
+  xor eax, eax
+  xor ecx, ecx
+4: movzx edi, [esi]
+  cmp edi, 48
+  jb 7f
+  cmp edi, 57
+  jbe 5f
+  cmp edi, 65
+  jb 7f
+  cmp edi, 70
+  jbe 6f
+  cmp edi, 97
+  jb 7f
+  cmp edi, 102
+  ja 7f
+  sub edi, 87
+  jmp 8f
+6: sub edi, 55
+  jmp 8f
+5: sub edi, 48
+8: imul eax, eax, 16
+  add eax, edi
+  inc esi
+  inc ecx
+  jmp 4b
+7: cmp ecx, 0
+  je err_operand
+negfix:
+  mov edx, [ebx+tmpd]
+  cmp edx, 0
+  je 9f
+  mov ecx, eax
+  xor eax, eax
+  sub eax, ecx
+9: ret
+
+# rd_reg: eax = register index, or -1 (cursor restored)
+rd_reg:
+  mov [ebx+svsi], esi
+  call rd_ident
+  lea edi, [ebx+regnames]
+  lea ecx, [ebx+namebuf]
+  mov edx, [ecx]
+  xor ecx, ecx
+1: mov eax, [edi]
+  cmp eax, edx
+  je 2f
+  add edi, 4
+  inc ecx
+  cmp ecx, 8
+  jb 1b
+  mov esi, [ebx+svsi]
+  mov eax, -1
+  ret
+2: mov eax, ecx
+  ret
+
+# rd_reg8: eax = 0..3 for al cl dl bl, or -1
+rd_reg8:
+  mov [ebx+svsi], esi
+  call rd_ident
+  lea edi, [ebx+regnames8]
+  lea ecx, [ebx+namebuf]
+  mov edx, [ecx]
+  xor ecx, ecx
+1: mov eax, [edi]
+  cmp eax, edx
+  je 2f
+  add edi, 4
+  inc ecx
+  cmp ecx, 4
+  jb 1b
+  mov esi, [ebx+svsi]
+  mov eax, -1
+  ret
+2: mov eax, ecx
+  ret
+
+# name_is: edi -> NUL-terminated string; eax = 1 when namebuf equals it
+name_is:
+  lea ecx, [ebx+namebuf]
+1: movzx eax, [edi]
+  mov [ebx+tmpa], eax
+  movzx eax, [ecx]
+  mov edx, [ebx+tmpa]
+  cmp eax, edx
+  jne 2f
+  cmp eax, 0
+  je 3f
+  inc ecx
+  inc edi
+  jmp 1b
+2: xor eax, eax
+  ret
+3: mov eax, 1
+  ret
+
+# entry_eq: edi -> 16-byte label name; eax = 1 when it equals namebuf
+entry_eq:
+  lea ecx, [ebx+namebuf]
+  mov eax, 16
+  mov [ebx+eqi], eax
+1: movzx eax, [ecx]
+  mov [ebx+tmpa], eax
+  movzx eax, [edi]
+  mov edx, [ebx+tmpa]
+  cmp eax, edx
+  jne 2f
+  inc ecx
+  inc edi
+  mov eax, [ebx+eqi]
+  dec eax
+  mov [ebx+eqi], eax
+  cmp eax, 0
+  jne 1b
+  mov eax, 1
+  ret
+2: xor eax, eax
+  ret
+
+# copy16: namebuf -> edi (16 bytes)
+copy16_out:
+  lea ecx, [ebx+namebuf]
+  mov edx, 16
+1: mov al, [ecx]
+  mov [edi], al
+  inc ecx
+  inc edi
+  dec edx
+  jne 1b
+  ret
+
+# copy16_in: ecx -> namebuf (16 bytes)
+copy16_in:
+  lea edi, [ebx+namebuf]
+  mov edx, 16
+1: mov al, [ecx]
+  mov [edi], al
+  inc ecx
+  inc edi
+  dec edx
+  jne 1b
+  ret
+
+# ------------------------------------------------------------------- labels
+# Symbol table on the stack: name[16] + RVA[4] = 20 bytes per entry.
+# The stored RVA is final (0x1000 + txl in .text, 0x3000 + dtl in .data).
+
+# lab_add: namebuf -> symbol table with the current position
+lab_add:
+  call entry_eq_scan
+  mov eax, [ebx+tmpb]
+  cmp eax, 1
+  je err_dup
+  mov edx, [ebx+labcnt]
+  cmp edx, 1024
+  jae err_many
+  imul edi, edx, 20
+  mov ecx, [ebx+labp]
+  add edi, ecx
+  mov [ebx+tmpd], edi
+  call copy16_out
+  mov edi, [ebx+tmpd]
+  mov eax, [ebx+sec]
+  cmp eax, 2
+  jne 1f
+  mov eax, [ebx+dtl]
+  add eax, [ebx+drva]
+  jmp 2f
+1: mov eax, [ebx+txl]
+  add eax, [ebx+trva]
+2: add edi, 16
+  mov [edi], eax
+  mov ecx, [ebx+labcnt]
+  inc ecx
+  mov [ebx+labcnt], ecx
+  ret
+
+# entry_eq_scan: tmpb = 1 when namebuf already names a label
+entry_eq_scan:
+  xor eax, eax
+  mov [ebx+tmpb], eax
+  mov [ebx+tmpc], eax
+1: mov ecx, [ebx+tmpc]
+  mov eax, [ebx+labcnt]
+  cmp ecx, eax
+  jae 9f
+  imul edi, ecx, 20
+  mov eax, [ebx+labp]
+  add edi, eax
+  mov [ebx+tmpd], edi
+  call entry_eq
+  cmp eax, 0
+  jne 2f
+  mov ecx, [ebx+tmpc]
+  inc ecx
+  mov [ebx+tmpc], ecx
+  jmp 1b
+2: mov eax, 1
+  mov [ebx+tmpb], eax
+9: ret
+
+# lab_find: namebuf -> eax = RVA, or -1
+lab_find:
+  xor eax, eax
+  mov [ebx+tmpb], eax
+1: mov ecx, [ebx+tmpb]
+  mov eax, [ebx+labcnt]
+  cmp ecx, eax
+  jae 9f
+  imul edi, ecx, 20
+  mov eax, [ebx+labp]
+  add edi, eax
+  mov [ebx+tmpd], edi
+  call entry_eq
+  cmp eax, 0
+  jne 2f
+  mov ecx, [ebx+tmpb]
+  inc ecx
+  mov [ebx+tmpb], ecx
+  jmp 1b
+2: mov edi, [ebx+tmpd]
+  add edi, 16
+  mov eax, [edi]
+  ret
+9: mov eax, -1
+  ret
+
+# local_label: define L<digit>_<n> here (called with namebuf already set)
+local_label:
+  jmp lab_add
+
+# local_ref: rewrite a "<digit>f" / "<digit>b" reference in namebuf into the
+# concrete local label name, exactly as stage 1 does
+local_ref:
+  lea edi, [ebx+namebuf]
+  movzx eax, [edi]
+  cmp eax, 48
+  jb 9f
+  cmp eax, 57
+  ja 9f
+  inc edi
+  movzx edx, [edi]
+  dec edi
+  cmp edx, 102
+  je 1f
+  cmp edx, 98
+  je 2f
+  ret
+1: sub eax, 48
+  imul edx, eax, 4
+  lea ecx, [ebx+localcnt]
+  add ecx, edx
+  mov edx, [ecx]
+  inc edx
+  call name_local
+  ret
+2: sub eax, 48
+  imul edx, eax, 4
+  lea ecx, [ebx+localcnt]
+  add ecx, edx
+  mov edx, [ecx]
+  cmp edx, 0
+  je 9f
+  call name_local
+9: ret
+
+# fix_add: eax = kind (0 rel32, 1 absolute); records namebuf at the current
+# text offset. Fixups live on the stack: field[4] kind[4] name[16] line[4].
+fix_add:
+  mov [ebx+tmpb], eax
+  call local_ref
+  mov edx, [ebx+nfix]
+  cmp edx, 2048
+  jae err_many
+  imul edi, edx, 28
+  mov ecx, [ebx+fxp]
+  add edi, ecx
+  mov [ebx+tmpd], edi
+  mov eax, [ebx+txl]
+  mov [edi], eax
+  mov eax, [ebx+tmpb]
+  add edi, 4
+  mov [edi], eax
+  mov eax, [ebx+lineno]
+  add edi, 20
+  mov [edi], eax
+  mov edi, [ebx+tmpd]
+  add edi, 8
+  call copy16_out
+  mov ecx, [ebx+nfix]
+  inc ecx
+  mov [ebx+nfix], ecx
+  ret
+
+# fix_apply: patch every recorded reference
+fix_apply:
+  xor eax, eax
+  mov [ebx+fxi], eax
+1: mov eax, [ebx+fxi]
+  mov ecx, [ebx+nfix]
+  cmp eax, ecx
+  jae 9f
+  imul eax, eax, 28
+  mov edi, [ebx+fxp]
+  add edi, eax
+  mov [ebx+savcur], edi
+  add edi, 8
+  call copy16_move
+  call lab_find
+  mov edi, [ebx+savcur]
+  cmp eax, -1
+  jne 2f
+  add edi, 24
+  mov eax, [edi]
+  mov [ebx+lineno], eax
+  jmp err_undef
+2: mov ecx, [edi]
+  add edi, 4
+  mov edx, [edi]
+  cmp edx, 0
+  jne 3f
+  # rel32: the target must be inside .text. The RVA bases put the sections in
+  # opposite orders on the two targets (data 0x3000 below text 0x10000 on pe32,
+  # data 0x5000 above text 0x1000 on elf32), so this is a range check on the
+  # text-relative offset, not a comparison against the base.
+  mov edx, eax
+  sub edx, [ebx+trva]
+  cmp edx, 16384
+  jae 4f
+  mov eax, edx
+  sub eax, ecx
+  sub eax, 4
+  jmp 3f
+4: mov edi, [ebx+savcur]
+  add edi, 24
+  mov eax, [edi]
+  mov [ebx+lineno], eax
+  jmp err_labsec
+3: mov edi, [ebx+txp]
+  add edi, ecx
+  mov [edi], eax
+  mov edx, [ebx+fxi]
+  inc edx
+  mov [ebx+fxi], edx
+  jmp 1b
+9: ret
+
+# copy16_move: edi -> namebuf
+copy16_move:
+  lea ecx, [ebx+namebuf]
+  mov edx, 16
+1: mov al, [edi]
+  mov [ecx], al
+  inc edi
+  inc ecx
+  dec edx
+  jne 1b
+  ret
+
+# name_local: eax = digit 0..9, edx = counter -> namebuf = "L<digit>_<n>"
+name_local:
+  mov [ebx+tmpa], edx
+  lea edi, [ebx+namebuf]
+  mov ecx, 20
+  xor edx, edx
+1: mov [edi], dl
+  inc edi
+  dec ecx
+  jne 1b
+  lea edi, [ebx+namebuf]
+  mov ecx, 76
+  mov [edi], cl
+  add eax, 48
+  inc edi
+  mov [edi], al
+  mov ecx, 95
+  inc edi
+  mov [edi], cl
+  lea edi, [ebx+numbuf]
+  add edi, 12
+  mov eax, [ebx+tmpa]
+  mov ecx, 10
+2: xor edx, edx
+  div ecx
+  add edx, 48
+  dec edi
+  mov [edi], dl
+  cmp eax, 0
+  jne 2b
+  lea ecx, [ebx+namebuf]
+  add ecx, 3
+  lea edx, [ebx+numbuf]
+  add edx, 12
+3: cmp edi, edx
+  jae 4f
+  mov al, [edi]
+  mov [ecx], al
+  inc edi
+  inc ecx
+  jmp 3b
+4: ret
+
+# at_eol: skip blanks; eax = 1 at end of line, comment or input
+at_eol:
+  call skip_blanks
+  movzx eax, [esi]
+  cmp eax, 0
+  je 1f
+  cmp eax, 10
+  je 1f
+  cmp eax, 13
+  je 1f
+  cmp eax, 35
+  je 1f
+  xor eax, eax
+  ret
+1: mov eax, 1
+  ret
+
+# -------------------------------------------------------------- assembling
+assemble:
+  xor eax, eax
+  mov [ebx+txl], eax
+  mov [ebx+dtl], eax
+  mov [ebx+labcnt], eax
+  mov [ebx+nfix], eax
+  mov [ebx+sec], eax
+  mov [ebx+entryset], eax
+  mov [ebx+targetset], eax
+  mov [ebx+targetelf], eax
+  mov [ebx+postunit], eax
+  mov eax, 0x10000
+  mov [ebx+trva], eax
+  mov eax, 0x3000
+  mov [ebx+drva], eax
+
+  # fixed prologue, identical in every image (12 bytes), at RVA 0x10000:
+  #   call .+0 / pop ebx / sub ebx, 0x10005  ->  ebx = ImageBase
+  mov eax, 0xe8
+  call eb
+  xor eax, eax
+  call eb
+  call eb
+  call eb
+  call eb
+  mov eax, 0x5b
+  call eb
+  mov eax, 0x81
+  call eb
+  mov eax, 0xeb
+  call eb
+  mov eax, 0x05
+  call eb
+  xor eax, eax
+  call eb
+  mov eax, 1
+  call eb
+  xor eax, eax
+  call eb
+
+line_loop:
+  call at_eol
+  cmp eax, 0
+  je stmt
+  movzx eax, [esi]
+  cmp eax, 0
+  je assemble_done
+  call skip_to_nl
+  jmp line_loop
+
+assemble_done:
+  ret
+
+stmt:
+  mov eax, [ebx+postunit]
+  mov [ebx+was_post], eax
+  xor eax, eax
+  mov [ebx+postunit], eax
+  call rd_ident
+  cmp eax, 0
+  je err_stmt
+  call skip_blanks
+  movzx eax, [esi]
+  cmp eax, 58
+  je do_label
+  lea edi, [ebx+k_unit]
+  call name_is
+  cmp eax, 0
+  jne do_unit
+  lea edi, [ebx+k_entry]
+  call name_is
+  cmp eax, 0
+  jne do_entry
+  lea edi, [ebx+k_text]
+  call name_is
+  cmp eax, 0
+  jne do_text
+  lea edi, [ebx+k_data]
+  call name_is
+  cmp eax, 0
+  jne do_data
+  lea edi, [ebx+k_end]
+  call name_is
+  cmp eax, 0
+  jne do_end
+  lea edi, [ebx+k_target]
+  call name_is
+  cmp eax, 0
+  jne do_target
+  mov eax, [ebx+sec]
+  cmp eax, 1
+  je instr
+  cmp eax, 2
+  je data_stmt
+  jmp err_stmt
+
+do_label:
+  lea edi, [ebx+namebuf]
+  movzx eax, [edi]
+  cmp eax, 48
+  jb 1f
+  cmp eax, 57
+  ja 1f
+  inc edi
+  movzx edx, [edi]
+  dec edi
+  cmp edx, 0
+  jne 1f
+  sub eax, 48
+  imul edx, eax, 4
+  lea ecx, [ebx+localcnt]
+  add ecx, edx
+  mov edx, [ecx]
+  inc edx
+  mov [ecx], edx
+  call name_local
+1: call lab_add
+  inc esi
+  call at_eol
+  cmp eax, 0
+  je stmt
+  jmp stmt_done
+
+do_unit:
+  # the unit name is required and ignored by the container
+  call rd_ident
+  cmp eax, 0
+  je err_label
+  mov eax, 1
+  mov [ebx+postunit], eax
+  jmp stmt_done
+
+# do_target: the optional `target pe32|elf32` line, allowed only as the first
+# statement after `unit` and only once. It picks the container and the two RVA
+# bases every label and fixup is expressed in:
+#
+#            text RVA   data RVA     container
+#   pe32      0x10000    0x3000      the Phase 0 PE image (the default)
+#   elf32     0x1000     0x5000      a static ELF32 EXEC at 0x08048000
+#
+# The bases differ because the containers place their segments differently. Both
+# keep data above the 16 KiB text cap and both leave ebx = image base as the one
+# base register: the prologue derives it from its own load address, so only the
+# immediate it subtracts changes (see emit_out).
+do_target:
+  mov eax, [ebx+targetset]
+  cmp eax, 0
+  je 1f
+  jmp err_targetdup
+1: mov eax, [ebx+was_post]
+  cmp eax, 0
+  jne 2f
+  jmp err_targetpos
+2: call skip_blanks
+  call rd_ident
+  cmp eax, 0
+  je err_targetunk
+  lea edi, [ebx+t_pe32]
+  call name_is
+  cmp eax, 0
+  je 3f
+  mov eax, 0x10000
+  mov [ebx+trva], eax
+  mov eax, 0x3000
+  mov [ebx+drva], eax
+  mov eax, 1
+  mov [ebx+targetset], eax
+  jmp stmt_done
+3: lea edi, [ebx+t_elf32]
+  call name_is
+  cmp eax, 0
+  je err_targetunk
+  mov eax, 0x1000
+  mov [ebx+trva], eax
+  mov eax, 0x5000
+  mov [ebx+drva], eax
+  mov eax, 1
+  mov [ebx+targetset], eax
+  mov [ebx+targetelf], eax
+  jmp stmt_done
+
+do_entry:
+  call rd_ident
+  cmp eax, 0
+  je err_label
+  lea edi, [ebx+entryname]
+  call copy16_out
+  mov eax, 1
+  mov [ebx+entryset], eax
+  mov eax, [ebx+lineno]
+  mov [ebx+entryline], eax
+  jmp stmt_done
+
+do_text:
+  mov eax, 1
+  mov [ebx+sec], eax
+  jmp stmt_done
+
+do_data:
+  mov eax, 2
+  mov [ebx+sec], eax
+  jmp stmt_done
+
+do_end:
+  xor eax, eax
+  mov [ebx+sec], eax
+  jmp stmt_done
+
+stmt_done:
+  # a statement ends at the newline: anything left over is a mistake
+  call at_eol
+  cmp eax, 0
+  je err_stmt
+  call skip_to_nl
+  jmp line_loop
+
+# -------------------------------------------------------------- data stmts
+data_stmt:
+  lea edi, [ebx+k_bytes]
+  call name_is
+  cmp eax, 0
+  jne do_bytes
+  lea edi, [ebx+k_dword]
+  call name_is
+  cmp eax, 0
+  jne do_dword
+  lea edi, [ebx+k_zero]
+  call name_is
+  cmp eax, 0
+  jne do_zero
+  jmp err_stmt
+
+# zero <n>: append n zero bytes (db checks the capacity per byte)
+do_zero:
+  call rd_num
+  mov [ebx+tmpa], eax
+1: mov ecx, [ebx+tmpa]
+  cmp ecx, 0
+  je 2f
+  xor eax, eax
+  call db
+  mov ecx, [ebx+tmpa]
+  sub ecx, 1
+  mov [ebx+tmpa], ecx
+  jmp 1b
+2: jmp stmt_done
+
+do_dword:
+  call rd_num
+  call dd
+  jmp stmt_done
+
+do_bytes:
+  call skip_blanks
+  movzx eax, [esi]
+  cmp eax, 34
+  je 1f
+  jmp err_operand
+1: inc esi
+2: movzx eax, [esi]
+  cmp eax, 0
+  je err_quote
+  cmp eax, 10
+  je err_quote
+  cmp eax, 34
+  je 6f
+  cmp eax, 92
+  jne 5f
+  inc esi
+  movzx eax, [esi]
+  cmp eax, 110
+  jne 3f
+  mov eax, 10
+  jmp 5f
+3: cmp eax, 114
+  jne 4f
+  mov eax, 13
+  jmp 5f
+4: cmp eax, 116
+  jne 7f
+  mov eax, 9
+  jmp 5f
+7: cmp eax, 48
+  jne 5f
+  xor eax, eax
+5: call db
+  inc esi
+  jmp 2b
+6: inc esi
+  jmp stmt_done
+
+# ------------------------------------------------------------ instructions
+instr:
+  lea edi, [ebx+k_push]
+  call name_is
+  cmp eax, 0
+  je 1f
+  call ins_push
+  jmp stmt_done
+1: lea edi, [ebx+k_pop]
+  call name_is
+  cmp eax, 0
+  je 2f
+  call ins_pop
+  jmp stmt_done
+2: lea edi, [ebx+k_mov]
+  call name_is
+  cmp eax, 0
+  je 3f
+  call ins_mov
+  jmp stmt_done
+3: lea edi, [ebx+k_lea]
+  call name_is
+  cmp eax, 0
+  je 4f
+  call ins_lea
+  jmp stmt_done
+4: lea edi, [ebx+k_call]
+  call name_is
+  cmp eax, 0
+  je 5f
+  call ins_call
+  jmp stmt_done
+5: lea edi, [ebx+k_ret]
+  call name_is
+  cmp eax, 0
+  je 6f
+  mov eax, 0xc3
+  call eb
+  jmp stmt_done
+6: lea edi, [ebx+k_nop]
+  call name_is
+  cmp eax, 0
+  je 7f
+  mov eax, 0x90
+  call eb
+  jmp stmt_done
+7: lea edi, [ebx+k_xor]
+  call name_is
+  cmp eax, 0
+  je 8f
+  call ins_xor
+  jmp stmt_done
+8: lea edi, [ebx+k_add]
+  call name_is
+  cmp eax, 0
+  je 9f
+  xor eax, eax
+  mov [ebx+r_op], eax
+  mov eax, 0x01
+  mov [ebx+r_op2], eax
+  call ins_alu
+  jmp stmt_done
+9: lea edi, [ebx+k_sub]
+  call name_is
+  cmp eax, 0
+  je d10
+  mov eax, 5
+  mov [ebx+r_op], eax
+  mov eax, 0x29
+  mov [ebx+r_op2], eax
+  call ins_alu
+  jmp stmt_done
+d10: lea edi, [ebx+k_cmp]
+  call name_is
+  cmp eax, 0
+  je d11
+  mov eax, 7
+  mov [ebx+r_op], eax
+  mov eax, 0x39
+  mov [ebx+r_op2], eax
+  call ins_cmp
+  jmp stmt_done
+d11: lea edi, [ebx+k_inc]
+  call name_is
+  cmp eax, 0
+  je d12
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  add eax, 0x40
+  call eb
+  jmp stmt_done
+d12: lea edi, [ebx+k_imul]
+  call name_is
+  cmp eax, 0
+  je d13
+  call ins_imul
+  jmp stmt_done
+d13: lea edi, [ebx+k_jmp]
+  call name_is
+  cmp eax, 0
+  je d14
+  call rd_ident
+  cmp eax, 0
+  je err_label
+  mov eax, 0xe9
+  call eb
+  xor eax, eax
+  call fix_add
+  xor eax, eax
+  call ed
+  jmp stmt_done
+d14: lea edi, [ebx+k_jne]
+  call name_is
+  cmp eax, 0
+  je d15
+  mov eax, 0x85
+  call ins_jcc
+  jmp stmt_done
+d15: lea edi, [ebx+k_je]
+  call name_is
+  cmp eax, 0
+  je d16
+  mov eax, 0x84
+  call ins_jcc
+  jmp stmt_done
+d16: lea edi, [ebx+k_jb]
+  call name_is
+  cmp eax, 0
+  je d17
+  mov eax, 0x82
+  call ins_jcc
+  jmp stmt_done
+d17: lea edi, [ebx+k_jbe]
+  call name_is
+  cmp eax, 0
+  je d18
+  mov eax, 0x86
+  call ins_jcc
+  jmp stmt_done
+d18: lea edi, [ebx+k_ja]
+  call name_is
+  cmp eax, 0
+  je d19
+  mov eax, 0x87
+  call ins_jcc
+  jmp stmt_done
+d19: lea edi, [ebx+k_jae]
+  call name_is
+  cmp eax, 0
+  je d20
+  mov eax, 0x83
+  call ins_jcc
+  jmp stmt_done
+d20: lea edi, [ebx+k_div]
+  call name_is
+  cmp eax, 0
+  je d21
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  mov [ebx+r_dst], eax
+  mov eax, 0xf7
+  call eb
+  mov eax, [ebx+r_dst]
+  add eax, 0xf0
+  call eb
+  jmp stmt_done
+d21: lea edi, [ebx+k_test]
+  call name_is
+  cmp eax, 0
+  je d22
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  mov [ebx+r_dst], eax
+  call skip_sep
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  mov [ebx+r_src], eax
+  mov eax, 0x85
+  call eb
+  call rmrr
+  jmp stmt_done
+d22: lea edi, [ebx+k_movzx]
+  call name_is
+  cmp eax, 0
+  je d23
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  mov [ebx+r_dst], eax
+  call skip_sep
+  mov eax, 0x0f
+  call eb
+  mov eax, 0xb6
+  call eb
+  call mem_operand
+  call modrm00
+  jmp stmt_done
+d23: lea edi, [ebx+k_dec]
+  call name_is
+  cmp eax, 0
+  je d24
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  add eax, 0x48
+  call eb
+  jmp stmt_done
+d24: lea edi, [ebx+k_jl]
+  call name_is
+  cmp eax, 0
+  je d25
+  mov eax, 0x8c
+  call ins_jcc
+  jmp stmt_done
+d25: lea edi, [ebx+k_jge]
+  call name_is
+  cmp eax, 0
+  je d26
+  mov eax, 0x8d
+  call ins_jcc
+  jmp stmt_done
+d26: lea edi, [ebx+k_jle]
+  call name_is
+  cmp eax, 0
+  je d27
+  mov eax, 0x8e
+  call ins_jcc
+  jmp stmt_done
+d27: lea edi, [ebx+k_jg]
+  call name_is
+  cmp eax, 0
+  je d28
+  mov eax, 0x8f
+  call ins_jcc
+  jmp stmt_done
+d28: lea edi, [ebx+k_and]
+  call name_is
+  cmp eax, 0
+  je d29
+  mov eax, 4
+  mov [ebx+r_op], eax
+  mov eax, 0x21
+  mov [ebx+r_op2], eax
+  call ins_alu
+  jmp stmt_done
+d29: lea edi, [ebx+k_or]
+  call name_is
+  cmp eax, 0
+  je d30
+  mov eax, 1
+  mov [ebx+r_op], eax
+  mov eax, 0x09
+  mov [ebx+r_op2], eax
+  call ins_alu
+  jmp stmt_done
+d30: lea edi, [ebx+k_not]
+  call name_is
+  cmp eax, 0
+  je d31
+  mov eax, 2
+  call ins_unary
+  jmp stmt_done
+d31: lea edi, [ebx+k_neg]
+  call name_is
+  cmp eax, 0
+  je d32
+  mov eax, 3
+  call ins_unary
+  jmp stmt_done
+d32: lea edi, [ebx+k_shl]
+  call name_is
+  cmp eax, 0
+  je d33
+  mov eax, 4
+  call ins_shift
+  jmp stmt_done
+d33: lea edi, [ebx+k_shr]
+  call name_is
+  cmp eax, 0
+  je d34
+  mov eax, 5
+  call ins_shift
+  jmp stmt_done
+d34: lea edi, [ebx+k_movsx]
+  call name_is
+  cmp eax, 0
+  je d35
+  call ins_movsx
+  jmp stmt_done
+d35: lea edi, [ebx+k_idiv]
+  call name_is
+  cmp eax, 0
+  je d36
+  call ins_idiv
+  jmp stmt_done
+d36: lea edi, [ebx+k_cdq]
+  call name_is
+  cmp eax, 0
+  je d37
+  mov eax, 0x99
+  call eb
+  jmp stmt_done
+d37: lea edi, [ebx+k_int]
+  call name_is
+  cmp eax, 0
+  je d38
+  call ins_int
+  jmp stmt_done
+d38: jmp err_unknown
+
+# rmrr_dst: 0xc0 | r_dst<<3 | r_src  (imul puts the destination in reg)
+rmrr_dst:
+  mov eax, [ebx+r_dst]
+  imul eax, eax, 8
+  mov ecx, [ebx+r_src]
+  add eax, ecx
+  add eax, 0xc0
+  call eb
+  ret
+
+# rmrr: 0xc0 | r_src<<3 | r_dst
+rmrr:
+  mov eax, [ebx+r_src]
+  imul eax, eax, 8
+  mov ecx, [ebx+r_dst]
+  add eax, ecx
+  add eax, 0xc0
+  call eb
+  ret
+
+# xor shares the alu path so it also accepts an immediate: 31 /r or 81 /6 id
+ins_xor:
+  mov eax, 6
+  mov [ebx+r_op], eax
+  mov eax, 0x31
+  mov [ebx+r_op2], eax
+  jmp ins_alu
+
+# ins_unary: eax = group digit (2 not, 3 neg) -> F7 /digit, mod 11
+ins_unary:
+  mov [ebx+r_op], eax
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  mov [ebx+r_dst], eax
+  mov eax, 0xf7
+  call eb
+  call rmdigit
+  ret
+
+# ins_shift: eax = group digit (4 shl, 5 shr) -> C1 /digit ib
+ins_shift:
+  mov [ebx+r_op], eax
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  mov [ebx+r_dst], eax
+  call skip_sep
+  call rd_reg8
+  cmp eax, -1
+  je 1f
+  # variable count: only cl carries it -> D3 /digit
+  cmp eax, 1
+  jne err_operand
+  mov eax, 0xd3
+  call eb
+  call rmdigit
+  ret
+1: call rd_num
+  mov [ebx+r_imm], eax
+  mov eax, 0xc1
+  call eb
+  call rmdigit
+  mov eax, [ebx+r_imm]
+  call eb
+  ret
+
+# ins_alu: r_op = group digit, r_op2 = reg,reg opcode
+ins_alu:
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  mov [ebx+r_dst], eax
+  call skip_sep
+  call rd_reg
+  cmp eax, -1
+  je 1f
+  mov [ebx+r_src], eax
+  mov eax, [ebx+r_op2]
+  call eb
+  call rmrr
+  ret
+1: call skip_blanks
+  movzx eax, [esi]
+  cmp eax, 91
+  jne 3f
+  # '<reg>, [mem]': 03/0B/23/2B/33/3B /r, i.e. r_op2 + 2
+  call mem_operand
+  mov eax, [ebx+r_op2]
+  add eax, 2
+  call eb
+  call modrm00
+  ret
+3: call rd_num
+  mov [ebx+r_imm], eax
+  mov eax, 0x81
+  call eb
+  call rmdigit
+  mov eax, [ebx+r_imm]
+  call ed
+  ret
+
+# rmdigit: 0xc0 | r_op<<3 | r_dst
+rmdigit:
+  mov eax, [ebx+r_op]
+  imul eax, eax, 8
+  mov ecx, [ebx+r_dst]
+  add eax, ecx
+  add eax, 0xc0
+  call eb
+  ret
+
+ins_cmp:
+  call rd_reg8
+  cmp eax, -1
+  je ins_alu
+  mov [ebx+r_dst], eax
+  call skip_sep
+  call skip_blanks
+  movzx eax, [esi]
+  cmp eax, 91
+  jne 2f
+  # cmp al, [mem] -> 3A /r
+  mov eax, 0x3a
+  call eb
+  call mem_operand
+  call modrm00
+  ret
+2: call rd_num
+  mov [ebx+r_imm], eax
+  mov eax, 0x80
+  call eb
+  call rmdigit
+  mov eax, [ebx+r_imm]
+  call eb
+  ret
+
+# imul has two forms.  Both start <reg>, <reg>; the statement ending after the
+# second operand selects the two-operand form (0F AF /r), and a third operand
+# selects 69 /r id.  The comma decides, so the grammar stays canonical: a
+# register name is never a number.
+ins_imul:
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  mov [ebx+r_dst], eax
+  call skip_sep
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  mov [ebx+r_src], eax
+  call at_eol
+  cmp eax, 0
+  je ii_three
+  mov eax, 0x0f
+  call eb
+  mov eax, 0xaf
+  call eb
+  call rmrr_dst
+  ret
+ii_three:
+  call skip_sep
+  call rd_num
+  mov [ebx+r_imm], eax
+  mov eax, 0x69
+  call eb
+  call rmrr_dst
+  mov eax, [ebx+r_imm]
+  call ed
+  ret
+
+# int <imm> -- CD ib, with the immediate range checked: 128 is int 0x80, the
+# Linux system call gate the ELF target needs.
+ins_int:
+  call rd_num
+  mov [ebx+r_imm], eax
+  cmp eax, 0
+  jl err_range
+  cmp eax, 255
+  ja err_range
+  mov eax, 0xcd
+  call eb
+  mov eax, [ebx+r_imm]
+  call eb
+  ret
+
+ins_movsx:
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  mov [ebx+r_dst], eax
+  call skip_sep
+  mov eax, 0x0f
+  call eb
+  mov eax, 0xbe
+  call eb
+  call mem_operand
+  call modrm00
+  ret
+
+ins_idiv:
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  mov [ebx+r_dst], eax
+  mov eax, 0xf7
+  call eb
+  mov eax, 7
+  mov [ebx+r_op], eax
+  call rmdigit
+  ret
+
+ins_jcc:
+  mov [ebx+r_op], eax
+  call rd_ident
+  cmp eax, 0
+  je err_label
+  mov eax, 0x0f
+  call eb
+  mov eax, [ebx+r_op]
+  call eb
+  xor eax, eax
+  call fix_add
+  xor eax, eax
+  call ed
+  ret
+
+ins_push:
+  call rd_reg
+  cmp eax, -1
+  jne 1f
+  call rd_num
+  mov [ebx+r_imm], eax
+  add eax, 128
+  cmp eax, 255
+  jbe 3f
+  mov eax, 0x68
+  call eb
+  mov eax, [ebx+r_imm]
+  call ed
+  ret
+3: mov eax, 0x6a
+  call eb
+  mov eax, [ebx+r_imm]
+  call eb
+  ret
+1: add eax, 0x50
+  call eb
+  ret
+
+ins_pop:
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  add eax, 0x58
+  call eb
+  ret
+
+ins_mov:
+  call skip_blanks
+  movzx eax, [esi]
+  cmp eax, 91
+  je mov_store
+  call rd_reg8
+  cmp eax, -1
+  jne mov_ld8
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  mov [ebx+r_dst], eax
+  call skip_sep
+  movzx eax, [esi]
+  cmp eax, 91
+  je mov_load
+  call rd_reg
+  cmp eax, -1
+  je mov_imm
+  mov [ebx+r_src], eax
+  mov eax, 0x89
+  call eb
+  call rmrr
+  ret
+mov_imm:
+  mov eax, [ebx+r_dst]
+  add eax, 0xb8
+  call eb
+  call rd_num
+  call ed
+  ret
+mov_ld8:
+  mov [ebx+r_dst], eax
+  call skip_sep
+  mov eax, 0x8a
+  call eb
+  call mem_operand
+  call modrm00
+  ret
+mov_load:
+  mov eax, 0x8b
+  call eb
+  call mem_operand
+  call modrm00
+  ret
+mov_store:
+  call mem_operand
+  mov eax, [ebx+r_src]
+  mov [ebx+mem_base], eax
+  call skip_sep
+  call rd_reg8
+  cmp eax, -1
+  je 1f
+  mov [ebx+r_dst], eax
+  mov eax, 0x88
+  jmp 2f
+1: call rd_reg
+  cmp eax, -1
+  je mov_store_imm
+  mov [ebx+r_dst], eax
+  mov eax, 0x89
+2: mov [ebx+mem_op], eax
+  mov eax, [ebx+mem_base]
+  mov [ebx+r_src], eax
+  mov eax, [ebx+mem_op]
+  call eb
+  call modrm00
+  ret
+
+# mov_store_imm: mov [<mem>], <imm32> -> C7 /0 id
+mov_store_imm:
+  call rd_num
+  mov [ebx+r_imm], eax
+  xor eax, eax
+  mov [ebx+r_dst], eax
+  mov eax, 0xc7
+  call eb
+  call modrm00
+  mov eax, [ebx+r_imm]
+  call ed
+  ret
+
+# mem_operand: parse a memory operand into the slots; modrm00 encodes it.
+#   [<reg>]         kind 0, r_src = base
+#   [ebx+<label>]   kind 1, disp32 fixup, label kept in dispname
+#   [<reg>+<imm>]   kind 2, r_src = base, mem_value = disp32
+#   [<reg>+<reg>]   kind 3, r_src = base, mem_index = index
+#   [ebx+<label>+<reg>*<scale>]  kind 4, disp32 fixup + SIB
+mem_operand:
+  call skip_blanks
+  movzx eax, [esi]
+  cmp eax, 91
+  jne err_operand
+  inc esi
+  xor eax, eax
+  mov [ebx+mem_disp], eax
+  mov [ebx+mem_index], eax
+  mov [ebx+mem_value], eax
+  mov [ebx+mem_scale], eax
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  mov [ebx+r_src], eax
+  call skip_blanks
+  movzx eax, [esi]
+  cmp eax, 43
+  je mop_plus
+  cmp eax, 45
+  je mop_num
+  call close_bracket
+  ret
+mop_plus:
+  inc esi
+  call skip_blanks
+  movzx eax, [esi]
+  cmp eax, 45
+  je mop_num
+  cmp eax, 48
+  jb mop_second
+  cmp eax, 57
+  ja mop_second
+mop_num:
+  call rd_num
+  mov [ebx+mem_value], eax
+  mov eax, 2
+  mov [ebx+mem_disp], eax
+  call close_bracket
+  ret
+mop_second:
+  call rd_reg
+  cmp eax, -1
+  jne mop_index
+  # neither a number nor a register: ebx+<label>, or ebx+<label>+<reg>*<scale>
+  mov eax, [ebx+r_src]
+  cmp eax, 3
+  jne err_label
+  call rd_ident
+  cmp eax, 0
+  je err_label
+  # the label goes to dispname first, because parsing the index register
+  # reuses namebuf
+  lea edi, [ebx+dispname]
+  call copy16_out
+  call skip_blanks
+  movzx eax, [esi]
+  cmp eax, 43
+  je mop_labidx
+  call close_bracket
+  mov eax, 1
+  mov [ebx+mem_disp], eax
+  ret
+mop_labidx:
+  inc esi
+  call skip_blanks
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  cmp eax, 4
+  je err_operand
+  mov [ebx+mem_index], eax
+  call skip_blanks
+  movzx eax, [esi]
+  cmp eax, 42
+  jne mol_done
+  inc esi
+  call rd_num
+  mov ecx, 0
+  cmp eax, 1
+  je mol_s
+  mov ecx, 1
+  cmp eax, 2
+  je mol_s
+  mov ecx, 2
+  cmp eax, 4
+  je mol_s
+  mov ecx, 3
+  cmp eax, 8
+  jne err_operand
+mol_s:
+  mov [ebx+mem_scale], ecx
+mol_done:
+  call close_bracket
+  mov eax, 4
+  mov [ebx+mem_disp], eax
+  ret
+mop_index:
+  cmp eax, 4
+  je err_operand
+  mov [ebx+mem_index], eax
+  mov eax, 3
+  mov [ebx+mem_disp], eax
+  # optional "<reg>*<1|2|4|8>" scale, encoded in SIB bits 6-7
+  call skip_blanks
+  movzx eax, [esi]
+  cmp eax, 42
+  jne close_bracket
+  inc esi
+  call rd_num
+  mov ecx, 0
+  cmp eax, 1
+  je 1f
+  mov ecx, 1
+  cmp eax, 2
+  je 1f
+  mov ecx, 2
+  cmp eax, 4
+  je 1f
+  mov ecx, 3
+  cmp eax, 8
+  jne err_operand
+1: mov [ebx+mem_scale], ecx
+  call close_bracket
+  ret
+
+close_bracket:
+  call skip_blanks
+  movzx eax, [esi]
+  cmp eax, 93
+  jne err_operand
+  inc esi
+  ret
+
+# modrm00: encode the operand mem_operand just parsed; reg field = r_dst
+modrm00:
+  mov eax, [ebx+mem_disp]
+  cmp eax, 1
+  je modrm_label
+  cmp eax, 2
+  je modrm_disp
+  cmp eax, 3
+  je modrm_index
+  cmp eax, 4
+  je modrm_labidx
+  # [reg], mod 00: esp and ebp have no encoding without a displacement
+  mov eax, [ebx+r_src]
+  cmp eax, 4
+  je err_operand
+  cmp eax, 5
+  je err_operand
+  mov eax, [ebx+r_dst]
+  imul eax, eax, 8
+  mov ecx, [ebx+r_src]
+  add eax, ecx
+  call eb
+  ret
+# [<reg>+<imm>], mod 10 disp32; esp needs a SIB byte whose base is esp
+modrm_disp:
+  mov eax, [ebx+r_dst]
+  imul eax, eax, 8
+  add eax, 0x80
+  mov ecx, [ebx+r_src]
+  cmp ecx, 4
+  je 1f
+  add eax, ecx
+  call eb
+  jmp 2f
+1: add eax, 4
+  call eb
+  mov eax, 0x24
+  call eb
+2: mov eax, [ebx+mem_value]
+  call ed
+  ret
+# [<reg>+<reg>(*scale)], rm = 100, SIB = scale<<6 | index<<3 | base.
+# ebp as a base is only encodable with a displacement, so that shape gets
+# mod 10 and a zero disp32 (the encoder never emits disp8).
+modrm_index:
+  mov eax, [ebx+r_dst]
+  imul eax, eax, 8
+  add eax, 4
+  mov ecx, [ebx+r_src]
+  cmp ecx, 5
+  jne 1f
+  add eax, 0x80
+1: call eb
+  mov eax, [ebx+mem_index]
+  imul eax, eax, 8
+  mov ecx, [ebx+r_src]
+  add eax, ecx
+  mov ecx, [ebx+mem_scale]
+  imul ecx, ecx, 64
+  add eax, ecx
+  call eb
+  mov ecx, [ebx+r_src]
+  cmp ecx, 5
+  jne 2f
+  xor eax, eax
+  call ed
+2: ret
+# [ebx+<label>+<reg>*<scale>], mod 10, SIB, disp32 fixup
+modrm_labidx:
+  mov eax, [ebx+r_dst]
+  imul eax, eax, 8
+  add eax, 0x84
+  call eb
+  mov eax, [ebx+mem_index]
+  imul eax, eax, 8
+  or eax, [ebx+r_src]
+  mov ecx, [ebx+mem_scale]
+  shl ecx, 6
+  or eax, ecx
+  call eb
+  lea edi, [ebx+namebuf]
+  lea ecx, [ebx+dispname]
+  mov edx, 16
+3: mov al, [ecx]
+  mov [edi], al
+  inc ecx
+  inc edi
+  dec edx
+  jne 3b
+  mov eax, 1
+  call fix_add
+  xor eax, eax
+  call ed
+  ret
+
+# [ebx+<label>], mod 10 disp32 with a fixup
+modrm_label:
+  mov eax, [ebx+r_dst]
+  imul eax, eax, 8
+  add eax, 0x83
+  call eb
+  lea edi, [ebx+namebuf]
+  lea ecx, [ebx+dispname]
+  mov edx, 16
+3: mov al, [ecx]
+  mov [edi], al
+  inc ecx
+  inc edi
+  dec edx
+  jne 3b
+  mov eax, 1
+  call fix_add
+  xor eax, eax
+  call ed
+  ret
+
+ins_lea:
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  mov [ebx+r_dst], eax
+  call skip_sep
+  call skip_blanks
+  movzx eax, [esi]
+  cmp eax, 91
+  jne err_operand
+  inc esi
+  call rd_ident
+  lea edi, [ebx+n_ebx]
+  call name_is
+  cmp eax, 0
+  je err_operand
+  call skip_blanks
+  movzx eax, [esi]
+  cmp eax, 43
+  jne err_operand
+  inc esi
+  call rd_ident
+  cmp eax, 0
+  je err_label
+  call close_bracket
+  mov eax, 0x8d
+  call eb
+  mov eax, [ebx+r_dst]
+  imul eax, eax, 8
+  add eax, 0x83
+  call eb
+  mov eax, 1
+  call fix_add
+  xor eax, eax
+  call ed
+  ret
+
+ins_call:
+  call rd_ident
+  cmp eax, 0
+  je err_label
+  # On pe32 the four import names are IAT slot indices; on elf32 they are
+  # ordinary labels -- elf_shims defines them at the end of .text -- so the call
+  # is a plain rel32 fixup, indistinguishable from any other call.
+  mov eax, [ebx+targetelf]
+  cmp eax, 0
+  jne call_generic
+  lea edi, [ebx+n_import0]
+  call name_is
+  cmp eax, 0
+  jne 1f
+  lea edi, [ebx+n_import1]
+  call name_is
+  cmp eax, 0
+  jne 2f
+  lea edi, [ebx+n_import2]
+  call name_is
+  cmp eax, 0
+  jne 3f
+  lea edi, [ebx+n_import3]
+  call name_is
+  cmp eax, 0
+  jne 5f
+call_generic:
+  mov eax, 0xe8
+  call eb
+  xor eax, eax
+  call fix_add
+  xor eax, eax
+  call ed
+  ret
+1: mov eax, 0x203c
+  jmp 4f
+2: mov eax, 0x2040
+  jmp 4f
+3: mov eax, 0x2044
+  jmp 4f
+5: mov eax, 0x2048
+4: mov [ebx+r_imm], eax
+  mov eax, 0xff
+  call eb
+  mov eax, 0x93
+  call eb
+  mov eax, [ebx+r_imm]
+  call ed
+  ret
+
+# ------------------------------------------------------------ PE container
+# align512: eax -> next multiple of 512 (never 0)
+align512:
+  add eax, 511
+  xor edx, edx
+  mov ecx, 512
+  div ecx
+  imul eax, eax, 512
+  cmp eax, 0
+  jne 1f
+  mov eax, 512
+1: ret
+
+# align4k: eax -> next multiple of 4096
+align4k:
+  add eax, 4095
+  xor edx, edx
+  mov ecx, 4096
+  div ecx
+  imul eax, eax, 4096
+  ret
+
+# patch32: eax = value, edx = header offset
+patch32:
+  mov edi, [ebx+hbp]
+  add edi, edx
+  mov [edi], eax
+  ret
+
+# patch16: value 0..65535 in eax, edx = header offset
+patch16:
+  mov edi, [ebx+hbp]
+  add edi, edx
+  mov [edi], al
+  inc edi
+  xor ecx, ecx
+  mov [edi], cl
+  ret
+
+# hexval: al = ascii hex digit -> eax = value
+hexval:
+  cmp eax, 57
+  ja 1f
+  sub eax, 48
+  ret
+1: cmp eax, 70
+  ja 2f
+  sub eax, 55
+  ret
+2: sub eax, 87
+  ret
+
+# decode_hex: ecx = hex text, edi = destination, edx = byte count
+decode_hex:
+  mov [ebx+tmpb], edx
+  mov [ebx+tmpc], ecx
+1: mov edx, [ebx+tmpb]
+  cmp edx, 0
+  je 9f
+  mov ecx, [ebx+tmpc]
+  movzx eax, [ecx]
+  call hexval
+  imul eax, eax, 16
+  mov [ebx+tmpa], eax
+  inc ecx
+  movzx eax, [ecx]
+  call hexval
+  mov edx, [ebx+tmpa]
+  add eax, edx
+  mov [edi], al
+  inc edi
+  add ecx, 1
+  mov [ebx+tmpc], ecx
+  mov edx, [ebx+tmpb]
+  dec edx
+  mov [ebx+tmpb], edx
+  jmp 1b
+9: ret
+
+# emit_out: pick the container. Both targets share the fixups, the label table
+# and the code bytes; only the packaging and the prologue's immediate differ.
+emit_out:
+  # The prologue ends `sub ebx, imm32`, the distance from the load address to
+  # the image base: text base + 5. It is emitted before the target line is
+  # known, so the four bytes are patched here.
+  mov edi, [ebx+txp]
+  add edi, 8
+  mov eax, [ebx+trva]
+  add eax, 5
+  mov [edi], eax
+  mov eax, [ebx+targetelf]
+  cmp eax, 0
+  je 1f
+  call elf_shims
+1: call fix_apply
+  mov eax, [ebx+targetelf]
+  cmp eax, 0
+  jne emit_elf
+  jmp emit_pe
+
+# prep_entry: resolve the entry label, insist it is code, store its RVA
+prep_entry:
+  lea ecx, [ebx+entryname]
+  call copy16_in
+  call lab_find
+  cmp eax, -1
+  jne 1f
+  mov eax, [ebx+entryline]
+  mov [ebx+lineno], eax
+  jmp err_noentry
+1: mov edx, eax
+  sub edx, [ebx+trva]
+  cmp edx, 16384
+  jae err_entrydata
+  mov [ebx+entryrva], eax
+  ret
+
+# emit_pe: patch the PE container for this program and write it all
+emit_pe:
+  call prep_entry
+
+  mov eax, [ebx+txl]
+  call align512
+  mov [ebx+textraw], eax
+
+  xor eax, eax
+  mov [ebx+dataraw], eax
+  mov ecx, [ebx+dtl]
+  cmp ecx, 0
+  je 2f
+  mov eax, ecx
+  call align512
+  mov [ebx+dataraw], eax
+
+2: lea ecx, [ebx+hdrhex]
+  mov edi, [ebx+hbp]
+  mov edx, 512
+  call decode_hex
+  lea ecx, [ebx+idatahex]
+  mov edi, [ebx+idbp]
+  mov edx, 160
+  call decode_hex
+
+  # entry point = the start of .text (the prologue), not the entry label's RVA
+  mov eax, [ebx+trva]
+  mov edx, 0x68
+  call patch32
+  mov eax, [ebx+txl]
+  mov edx, 0x140
+  call patch32
+  mov eax, [ebx+trva]
+  mov edx, 0x144
+  call patch32
+  mov eax, [ebx+textraw]
+  mov edx, 0x148
+  call patch32
+  mov eax, [ebx+textraw]
+  mov edx, 0x5c
+  call patch32
+  mov eax, 0xa0
+  mov edx, 0x168
+  call patch32
+  mov eax, 0x2000
+  mov edx, 0xc0
+  call patch32
+  mov eax, 0xa0
+  mov edx, 0xc4
+  call patch32
+  mov eax, 0x203c
+  mov edx, 0x118
+  call patch32
+  mov eax, 0x10
+  mov edx, 0x11c
+  call patch32
+  mov eax, [ebx+textraw]
+  add eax, 0x200
+  mov edx, 0x174
+  call patch32
+  mov eax, [ebx+dataraw]
+  add eax, 0x200
+  mov edx, 0x60
+  call patch32
+  mov eax, [ebx+dtl]
+  mov edx, 0x190
+  call patch32
+  mov eax, [ebx+dataraw]
+  mov edx, 0x198
+  call patch32
+  mov eax, [ebx+textraw]
+  add eax, 0x400
+  mov edx, 0x19c
+  call patch32
+
+  mov eax, 2
+  mov ecx, [ebx+dataraw]
+  cmp ecx, 0
+  je 3f
+  mov eax, 3
+3: mov edx, 0x46
+  call patch16
+  mov eax, [ebx+txl]
+  add eax, [ebx+trva]
+  call align4k
+  mov edx, 0x90
+  call patch32
+
+4: mov ecx, [ebx+hbp]
+  mov edx, 512
+  call wr
+  mov ecx, [ebx+txp]
+  mov edx, [ebx+txl]
+  call wr
+  mov eax, [ebx+textraw]
+  mov ecx, [ebx+txl]
+  sub eax, ecx
+  cmp eax, 0
+  je 5f
+  mov edx, eax
+  mov ecx, [ebx+zbp]
+  call wr
+5: mov ecx, [ebx+idbp]
+  mov edx, 160
+  call wr
+  mov ecx, [ebx+zbp]
+  mov edx, 0x160
+  call wr
+  mov eax, [ebx+dataraw]
+  cmp eax, 0
+  je 8f
+  mov ecx, [ebx+dtp]
+  mov edx, [ebx+dtl]
+  call wr
+  mov eax, [ebx+dataraw]
+  mov ecx, [ebx+dtl]
+  sub eax, ecx
+  cmp eax, 0
+  je 8f
+  mov edx, eax
+  mov ecx, [ebx+zbp]
+  call wr
+8: ret
+
+
+# ------------------------------------------------------------- ELF container
+# elf_shims: append the four import shims to .text, defining import0..import3 at
+# their start. Called before fix_apply, so `call importN` -- which records an
+# ordinary rel32 fixup on the elf32 target -- resolves to the shim.
+#
+# The shims are the whole Win32 surface the examples and the language runtime
+# use, reimplemented on int 0x80. The contract is the PE path's, unchanged:
+#
+#   import0  GetStdHandle(which)          -> handle (fd + 1), 0 otherwise
+#   import1  WriteFile(h,buf,n,pw,ov)     -> 1 on success, 0 on failure
+#   import2  ExitProcess(status)          -> does not return
+#   import3  ReadFile(h,buf,n,pr,ov)      -> 1 on success, 0 on failure
+#
+# stdcall, exactly like the IAT thunks: the callee pops the arguments (ret
+# imm16), so the calling code is byte for byte the same on both targets. ebx,
+# the image base, survives every shim; esi, edi and ebp are never touched; ecx
+# and edx are clobbered, as Win32 allows. The bytes live in elf_blob below, one
+# dword per line; docs/PHASE7.md carries the disassembly.
+elf_shims:
+  mov eax, 1
+  mov [ebx+sec], eax
+  xor eax, eax
+  mov [ebx+elfi], eax
+1: mov eax, [ebx+elfi]
+  imul eax, eax, 16
+  lea ecx, [ebx+elf_name0]
+  add ecx, eax
+  call copy16_in
+  call lab_add
+  mov eax, [ebx+elfi]
+  imul eax, eax, 4
+  lea ecx, [ebx+elf_cnt0]
+  add ecx, eax
+  mov edx, [ecx]
+  mov [ebx+elfn], edx
+  mov eax, [ebx+elfi]
+  imul eax, eax, 4
+  lea ecx, [ebx+elf_off0]
+  add ecx, eax
+  mov edx, [ecx]
+  mov [ebx+elfo], edx
+2: mov eax, [ebx+elfn]
+  cmp eax, 0
+  je 3f
+  mov eax, [ebx+elfo]
+  imul eax, eax, 4
+  lea ecx, [ebx+elf_blob0]
+  add ecx, eax
+  mov eax, [ecx]
+  call ed
+  mov eax, [ebx+elfo]
+  inc eax
+  mov [ebx+elfo], eax
+  mov eax, [ebx+elfn]
+  dec eax
+  mov [ebx+elfn], eax
+  jmp 2b
+3: mov eax, [ebx+elfi]
+  inc eax
+  mov [ebx+elfi], eax
+  cmp eax, 4
+  jb 1b
+  ret
+
+# wr_zero: edx = byte count -> that many zeros, in 512-byte chunks
+wr_zero:
+1: cmp edx, 0
+  jle 2f
+  push edx
+  cmp edx, 512
+  jbe 3f
+  mov edx, 512
+3: mov ecx, [ebx+zbp]
+  call wr
+  pop edx
+  sub edx, 512
+  jmp 1b
+2: ret
+
+# emit_elf: a static ELF32 little-endian i386 ET_EXEC.
+#
+#   file 0x0000  ehdr (52) + phdrs (32 each) + zeros to the text page
+#   file 0x1000  .text, padded up to a page
+#   file 0x1000+textraw  one zero guard page, then .data, padded to a page
+#
+#   PT_LOAD  R|X  offset 0                    vaddr 0x08048000  headers + text
+#   PT_LOAD  R|W  offset 0x1000+textraw       vaddr 0x0804C000..  guard + data
+#
+# The text page is what makes the internal RVAs (text 0x1000, data 0x5000) both
+# page-congruent, so one ebx -- the image base, computed by the prologue from its
+# own load address -- addresses both segments and every fixup, lea and call
+# displacement is identical to the pe32 build's.
+#
+# The data segment starts one page below the data base and that page is zeros:
+# the PE loader maps the whole image as one permissive reservation, so examples
+# that write just below their buffers run there, while a bare ELF would fault on
+# the unmapped page. The guard page makes the two targets agree. It is the one
+# deliberate asymmetry; real Windows would fault on that byte too, because the
+# page below .data belongs to a read-only section there.
+#
+# No PT_INTERP, no dynamic section, no symbol table, no timestamps: the file is a
+# pure function of its source.
+emit_elf:
+  call prep_entry
+
+  mov eax, [ebx+txl]
+  call align4k
+  cmp eax, 0
+  jne 1f
+  mov eax, 4096
+1: mov [ebx+textraw], eax
+
+  xor eax, eax
+  mov [ebx+dataraw], eax
+  mov ecx, [ebx+dtl]
+  cmp ecx, 0
+  je 2f
+  mov eax, ecx
+  call align4k
+  mov [ebx+dataraw], eax
+
+2: lea ecx, [ebx+elfhdrhex]
+  mov edi, [ebx+hbp]
+  mov edx, 0x74
+  call decode_hex
+
+  # e_entry = base + text rva
+  mov eax, [ebx+trva]
+  add eax, 0x08048000
+  mov edx, 0x18
+  call patch32
+
+  # e_phnum
+  mov eax, 1
+  mov ecx, [ebx+dataraw]
+  cmp ecx, 0
+  je 3f
+  mov eax, 2
+3: mov edx, 0x2c
+  call patch16
+
+  # phdr 1: filesz = memsz = 0x1000 + textraw
+  mov eax, [ebx+textraw]
+  add eax, 4096
+  mov edx, 0x44
+  call patch32
+  mov eax, [ebx+textraw]
+  add eax, 4096
+  mov edx, 0x48
+  call patch32
+
+  # phdr 2: offset = 0x1000 + textraw, vaddr = paddr = base + drva - 0x1000,
+  #         filesz = memsz = 0x1000 + dataraw. Built even when it is not
+  #         written, so the .data check does not have to straddle the patches.
+  mov eax, [ebx+textraw]
+  add eax, 4096
+  mov edx, 0x58
+  call patch32
+  mov eax, [ebx+drva]
+  add eax, 0x08048000
+  sub eax, 4096
+  mov edx, 0x5c
+  call patch32
+  mov eax, [ebx+drva]
+  add eax, 0x08048000
+  sub eax, 4096
+  mov edx, 0x60
+  call patch32
+  mov eax, [ebx+dataraw]
+  add eax, 4096
+  mov edx, 0x64
+  call patch32
+  mov eax, [ebx+dataraw]
+  add eax, 4096
+  mov edx, 0x68
+  call patch32
+
+  # headers, then zeros out to the text page
+  mov ecx, [ebx+hbp]
+  mov edx, 0x74
+  call wr
+  mov edx, 0x1000
+  sub edx, 0x74
+  call wr_zero
+
+  # .text and its page padding
+  mov ecx, [ebx+txp]
+  mov edx, [ebx+txl]
+  call wr
+  mov eax, [ebx+textraw]
+  sub eax, [ebx+txl]
+  mov edx, eax
+  call wr_zero
+
+  # the guard page, then .data and its padding, when the program has any
+  mov eax, [ebx+dataraw]
+  cmp eax, 0
+  je 9f
+  mov edx, 4096
+  call wr_zero
+  mov ecx, [ebx+dtp]
+  mov edx, [ebx+dtl]
+  call wr
+  mov eax, [ebx+dataraw]
+  sub eax, [ebx+dtl]
+  mov edx, eax
+  call wr_zero
+9: ret
+
+# ------------------------------------------------------------------- errors
+err_operand: lea ecx, [ebx+e_operand]
+  lea edi, [ebx+x_operand]
+  jmp err_take
+err_range: lea ecx, [ebx+e_range]
+  lea edi, [ebx+x_range]
+  jmp err_take
+err_label: lea ecx, [ebx+e_operand]
+  lea edi, [ebx+x_label]
+  jmp err_take
+err_stmt: lea ecx, [ebx+e_stmt]
+  lea edi, [ebx+x_stmt]
+  jmp err_take
+err_unknown: lea ecx, [ebx+e_unknown]
+  lea edi, [ebx+x_instr]
+  jmp err_take
+err_quote: lea ecx, [ebx+e_quote]
+  lea edi, [ebx+x_quote]
+  jmp err_take
+err_undef: lea ecx, [ebx+e_undef]
+  lea edi, [ebx+x_label]
+  jmp err_take
+err_noentry: lea ecx, [ebx+e_noentry]
+  lea edi, [ebx+x_entry]
+  jmp err_take
+err_dup: lea ecx, [ebx+e_dup]
+  lea edi, [ebx+x_dup]
+  jmp err_take
+err_longname: lea ecx, [ebx+e_longname]
+  lea edi, [ebx+x_15]
+  jmp err_take
+err_labsec: lea ecx, [ebx+e_labsec]
+  lea edi, [ebx+x_textlab]
+  jmp err_take
+err_targetdup: lea ecx, [ebx+e_targetdup]
+  lea edi, [ebx+x_one_target]
+  jmp err_take
+err_targetpos: lea ecx, [ebx+e_targetpos]
+  lea edi, [ebx+x_after_unit]
+  jmp err_take
+err_targetunk: lea ecx, [ebx+e_targetunk]
+  lea edi, [ebx+x_pe_or_elf]
+  jmp err_take
+err_entrydata: lea ecx, [ebx+e_entrydata]
+  lea edi, [ebx+x_textlab]
+  jmp err_take
+err_full: lea ecx, [ebx+e_full]
+  lea edi, [ebx+x_cap]
+  jmp err_take
+err_datafull: lea ecx, [ebx+e_datafull]
+  lea edi, [ebx+x_datacap]
+  jmp err_take
+err_many: lea ecx, [ebx+e_many]
+  lea edi, [ebx+x_cap]
+  jmp err_take
+
+err_take:
+  mov [ebx+errcode], ecx
+  mov [ebx+errexp], edi
+  mov eax, [ebx+err_h]
+  mov [ebx+wr_fd], eax
+  lea ecx, [ebx+json_a]
+  call wr_str
+  mov ecx, [ebx+errcode]
+  call wr_str
+  lea ecx, [ebx+json_b]
+  call wr_str
+  mov eax, [ebx+lineno]
+  call wr_num
+  lea ecx, [ebx+json_c]
+  call wr_str
+  mov ecx, [ebx+errexp]
+  call wr_str
+  lea ecx, [ebx+json_d]
+  call wr_str
+  lea ecx, [ebx+namebuf]
+  call wr_str
+  lea ecx, [ebx+json_e]
+  call wr_str
+  push 2
+  call import2
+
+data
+in_h: dword 0
+out_h: dword 0
+got: dword 0
+srclen: dword 0
+lineno: dword 0
+txp: dword 0
+dtp: dword 0
+hbp: dword 0
+labp: dword 0
+fxp: dword 0
+idbp: dword 0
+zbp: dword 0
+txl: dword 0
+dtl: dword 0
+labcnt: dword 0
+nfix: dword 0
+sec: dword 0
+entryset: dword 0
+entryline: dword 0
+entryrva: dword 0
+trva: dword 0
+drva: dword 0
+targetset: dword 0
+targetelf: dword 0
+postunit: dword 0
+was_post: dword 0
+elfi: dword 0
+elfn: dword 0
+elfo: dword 0
+textraw: dword 0
+dataraw: dword 0
+r_dst: dword 0
+r_src: dword 0
+r_imm: dword 0
+r_op: dword 0
+r_op2: dword 0
+mem_disp: dword 0
+mem_index: dword 0
+mem_value: dword 0
+mem_scale: dword 0
+mem_base: dword 0
+mem_op: dword 0
+tmpa: dword 0
+tmpb: dword 0
+tmpc: dword 0
+tmpd: dword 0
+savcur: dword 0
+svsi: dword 0
+errcode: dword 0
+errexp: dword 0
+err_h: dword 0
+wr_fd: dword 0
+eqi: dword 0
+fxi: dword 0
+localcnt: bytes "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+namebuf: bytes "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+dispname: bytes "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+entryname: bytes "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+numbuf: bytes "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+k_unit: bytes "unit\0"
+k_entry: bytes "entry\0"
+k_text: bytes "text\0"
+k_data: bytes "data\0"
+k_end: bytes "end\0"
+k_bytes: bytes "bytes\0"
+k_dword: bytes "dword\0"
+k_push: bytes "push\0"
+k_pop: bytes "pop\0"
+k_mov: bytes "mov\0"
+k_lea: bytes "lea\0"
+k_call: bytes "call\0"
+k_ret: bytes "ret\0"
+k_nop: bytes "nop\0"
+k_xor: bytes "xor\0"
+k_add: bytes "add\0"
+k_sub: bytes "sub\0"
+k_cmp: bytes "cmp\0"
+k_inc: bytes "inc\0"
+k_imul: bytes "imul\0"
+k_jmp: bytes "jmp\0"
+k_jne: bytes "jne\0"
+k_je: bytes "je\0"
+k_jb: bytes "jb\0"
+k_jbe: bytes "jbe\0"
+k_ja: bytes "ja\0"
+k_jae: bytes "jae\0"
+k_div: bytes "div\0"
+k_test: bytes "test\0"
+k_movzx: bytes "movzx\0"
+k_dec: bytes "dec\0"
+k_jl: bytes "jl\0"
+k_jge: bytes "jge\0"
+k_jle: bytes "jle\0"
+k_jg: bytes "jg\0"
+k_and: bytes "and\0"
+k_or: bytes "or\0"
+k_not: bytes "not\0"
+k_neg: bytes "neg\0"
+k_shl: bytes "shl\0"
+k_shr: bytes "shr\0"
+k_movsx: bytes "movsx\0"
+k_idiv: bytes "idiv\0"
+k_cdq: bytes "cdq\0"
+k_int: bytes "int\0"
+k_zero: bytes "zero\0"
+k_target: bytes "target\0"
+t_pe32: bytes "pe32\0"
+t_elf32: bytes "elf32\0"
+n_ebx: bytes "ebx\0"
+n_import0: bytes "import0\0"
+n_import1: bytes "import1\0"
+n_import2: bytes "import2\0"
+n_import3: bytes "import3\0"
+regnames: bytes "eax\0ecx\0edx\0ebx\0esp\0ebp\0esi\0edi\0"
+regnames8: bytes "al\0\0cl\0\0dl\0\0bl\0\0"
+e_range: bytes "E_RANGE\0"
+e_operand: bytes "E_OPERAND\0"
+e_stmt: bytes "E_UNKNOWN_STATEMENT\0"
+e_unknown: bytes "E_UNKNOWN_INSTRUCTION\0"
+e_quote: bytes "E_UNTERMINATED_STRING\0"
+e_undef: bytes "E_UNDEFINED_LABEL\0"
+e_noentry: bytes "E_NO_ENTRY\0"
+e_targetdup: bytes "E_TARGET_DUP\0"
+e_targetpos: bytes "E_TARGET_POS\0"
+e_targetunk: bytes "E_TARGET_UNKNOWN\0"
+e_dup: bytes "E_DUP_LABEL\0"
+e_labsec: bytes "E_LABEL_SECTION\0"
+e_entrydata: bytes "E_ENTRY_DATA\0"
+e_full: bytes "E_TEXT_FULL\0"
+e_datafull: bytes "E_DATA_FULL\0"
+e_many: bytes "E_TABLE_FULL\0"
+e_longname: bytes "E_NAME_LONG\0"
+x_range: bytes "an immediate in 0..255\0"
+x_operand: bytes "register or immediate\0"
+x_label: bytes "label\0"
+x_stmt: bytes "statement\0"
+x_instr: bytes "instruction\0"
+x_quote: bytes "closing quote\0"
+x_entry: bytes "entry label\0"
+x_one_target: bytes "a single target line\0"
+x_after_unit: bytes "target directly after unit\0"
+x_pe_or_elf: bytes "pe32 or elf32\0"
+x_dup: bytes "unique label\0"
+x_15: bytes "name of 1-15 chars\0"
+x_textlab: bytes "code label\0"
+x_cap: bytes "capacity\0"
+x_datacap: bytes "data capacity\0"
+
+json_a: bytes "{\"code\":\"\0"
+json_b: bytes "\",\"line\":\0"
+json_c: bytes ",\"expected\":\"\0"
+json_d: bytes "\",\"actual\":\"\0"
+json_e: bytes "\",\"fix\":\"docs/PHASE1.md#error-codes\"}\n\0"
+elf_blob0: dword 0x0424448b
+elf_blob1: dword 0xe883d8f7
+elf_blob2: dword 0x01f88309
+elf_blob3: dword 0xf883087c
+elf_blob4: dword 0xc2037f03
+elf_blob5: dword 0xc0310004
+elf_blob6: dword 0x000004c2
+elf_blob7: dword 0x24448b53
+elf_blob8: dword 0x01e88308
+elf_blob9: dword 0x4c8bc389
+elf_blob10: dword 0x548b0c24
+elf_blob11: dword 0x04b81024
+elf_blob12: dword 0xcd000000
+elf_blob13: dword 0x244c8b80
+elf_blob14: dword 0x74c98514
+elf_blob15: dword 0x83018902
+elf_blob16: dword 0x097c00f8
+elf_blob17: dword 0x000001b8
+elf_blob18: dword 0x14c25b00
+elf_blob19: dword 0x5bc03100
+elf_blob20: dword 0x000014c2
+elf_blob21: dword 0x04245c8b
+elf_blob22: dword 0x000001b8
+elf_blob23: dword 0x0080cd00
+elf_blob24: dword 0x24448b53
+elf_blob25: dword 0x01e88308
+elf_blob26: dword 0x4c8bc389
+elf_blob27: dword 0x548b0c24
+elf_blob28: dword 0x03b81024
+elf_blob29: dword 0xcd000000
+elf_blob30: dword 0x244c8b80
+elf_blob31: dword 0x74c98514
+elf_blob32: dword 0x83018902
+elf_blob33: dword 0x097c00f8
+elf_blob34: dword 0x000001b8
+elf_blob35: dword 0x14c25b00
+elf_blob36: dword 0x5bc03100
+elf_blob37: dword 0x000014c2
+elf_off0: dword 0
+elf_off1: dword 7
+elf_off2: dword 21
+elf_off3: dword 24
+elf_cnt0: dword 7
+elf_cnt1: dword 14
+elf_cnt2: dword 3
+elf_cnt3: dword 14
+elf_name0: bytes "import0\0\0\0\0\0\0\0\0\0"
+elf_name1: bytes "import1\0\0\0\0\0\0\0\0\0"
+elf_name2: bytes "import2\0\0\0\0\0\0\0\0\0"
+elf_name3: bytes "import3\0\0\0\0\0\0\0\0\0"
+elfhdrhex: bytes "7f454c4601010100000000000000000002000300010000000000000034000000000000000000000034002000000000000000000001000000000000000080040800800408000000000000000005000000001000000100000000000000000000000000000000000000000000000600000000100000\0"
+hdrhex: bytes "4d5a90000300000004000000ffff0000b80000000000000040000000000000000000000000000000000000000000000000000000000000000000000040000000504500004c010300000000000000000000000000e00003010b0100000002000000020000000000000010000000100000002000000000400000100000000200000500010000000000050001000000000000300000000200000000000003000000000010000010000000001000001000000000000010000000000000000000000000200000800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000382000000c0000000000000000000000000000000000000000000000000000002e7465787400000020010000001000000002000000020000000000000000000000000000200000602e6964617461000090000000002000000002000000040000000000000000000000000000400000c02e6461746100000000000000003000000000000000000000000000000000000000000000400000c00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+idatahex: bytes "282000000000000000000000502000003c20000000000000000000000000000000000000000000005e2000006e2000007c2000008a200000000000005e2000006e2000007c2000008a200000000000004b45524e454c33322e646c6c0000000047657453746448616e646c6500000000577269746546696c6500000000004578697450726f636573730000005265616446696c65000000000000000000000000"
+end
+end

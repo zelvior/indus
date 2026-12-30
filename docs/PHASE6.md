@@ -431,13 +431,13 @@ The language layer sits above the gate-2 assembler, so it inherits the choice of
 container for the price of one line of output (`target linux;`), and its output
 is assembled by whichever of the two images is at hand — they are one source.
 
-The layer below it did not move: phase 7 gate 5 tried to retire the binutils
-step and is blocked at the hand-authored assembler (`docs/PHASE5.md` states the
-blocker with measurements), so `compiler/indus` is frozen where it is rather than
-half-rewritten.
+The layer below it has since moved: phase 5 retired the binutils step, so the
+ladder now starts at shipped bytes (`bootstrap/seed2.hex`) and `compiler/indus` is
+kept only as legacy, frozen and pinned, as the definition of the phase-1 corpus
+(`docs/PHASE5.md`).
 
-Two things stay open and are documented where they belong: the bottom rung is
-still binutils (`docs/BOOTSTRAP.md`), and the language above is Indus-0, not the
+Two things stay open and are documented where they belong: the backend gaps in
+`docs/PHASE6.md` (§6), and the language above is Indus-0, not the
 language the README promises (`README.md` "What is not there yet"). Both are now
 ordinary engineering work on a toolchain that has already stopped needing
 anything but itself.

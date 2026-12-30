@@ -172,8 +172,11 @@ else
     printf '  SKIP  stage-1 rebuild (as/ld unavailable -- the shipped binary is unaffected)\n'
 fi
 
-eq "the shipped compilers are exactly the two bootstrap images" \
-   "$(find bootstrap -type f ! -name '*.md' | sort | tr '\n' ' ')" "bootstrap/indus bootstrap/indus.exe "
+# bootstrap/ holds the two shipped compilers and, since phase 5, the rung below
+# them: seed2 as bytes, as both containers, and as the source it reproduces.
+eq "the shipped tree is exactly the two compilers and the seed2 rung" \
+   "$(find bootstrap -type f ! -name '*.md' | sort | tr '\n' ' ')" \
+   "bootstrap/indus bootstrap/indus.exe bootstrap/seed2 bootstrap/seed2.exe bootstrap/seed2.hex bootstrap/seed2.indus "
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

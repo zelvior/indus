@@ -26,9 +26,10 @@ variables, arrays, string literals, expressions with precedence, `&&`/`||`/`!`,
 same subset and built by the same binary, so
 `examples/lang/primes.lang` is source code in a programming language, compiled by
 self-hosted Indus, running natively (`docs/PHASE6.md`).
-What does *not* exist yet: types, and the bottom rung of the build is still
-binutils (phase 7 gate 5 attempted to retire it and is blocked, with the exact
-reason and measurements in `docs/PHASE5.md`). The language is now **level with
+What does *not* exist yet: types. The bottom rung of the build is no longer
+binutils: phase 5 retired it — the ladder starts at shipped bytes
+(`bootstrap/seed2.hex`) and needs no host assembler, linker or language
+(`docs/PHASE5.md`). The language is now **level with
 `gcc -O2` on `loop` and on `array`** (0.98× and 1.05×) and 3.5× slower on `fib`,
 where the gap is the shape of a recursive call rather than the shape of a loop;
 it is 2–3.5× faster than `gcc -O0` on all three — measured on one machine,
@@ -247,19 +248,20 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   `stage2/compiler.indus` and needs no assembler or linker (the suite proves that
   with `as`/`ld` stripped off `PATH`). `docs/PHASE4.md` also states, rather than
   glosses, the one step that still needs binutils in a from-scratch rebuild.
-* **Phase 5 (blocked, and honest about it)** — remove that last rung:
-  `compiler/indus` is still an i386 ELF assembled by binutils. Phase 7 gate 5
-  attempted the intended route (stage 1 rewritten in the Indus subset with a small
-  hand-authored PE32 assembler underneath) and stopped at the hand-authored core:
-  `seed2` has to cover a 29-mnemonic subset, four memory operand kinds, two
-  containers and 18 diagnostics, byte-identically — the same order of machine code
-  as the floor itself, hand-encoded. No partial `seed2` and no generated hex is
-  shipped. What did ship: the floor is **frozen** (banner + pinned hash),
-  `tests/phase5.sh` pins the measurements behind the blocker, and `docs/PHASE5.md`
-  writes down the four steps route 2 needs so the next attempt starts from a plan. The instruction set was extended first (signed branches, bitwise
-  operators, shifts, general memory operands: `docs/ISA.md` §3) because rewriting
-  stage 1 in a subset that could not express a signed comparison, a mask or an
-  indexed load would have meant rewriting it twice.
+* **Phase 5 (done)** — the last rung removed. The bottom of the ladder is now
+  shipped bytes: `bootstrap/seed2.hex` (14 336 bytes of PE32, 24 576 of ELF32),
+  with `bootstrap/seed2.indus` as the source it reproduces and
+  `DISASSEMBLY-seed2.md` as the exact bytes disassembled. seed2 is a **CORE-only**
+  assembler — the 29 mnemonics, four memory operand kinds, five directives, two
+  containers, 18 diagnostics, 512 labels and 1 536 fixups, which is what
+  `stage1/compiler.indus` calls for and nothing more — and it assembles that
+  program byte for byte, and itself. Above it, `stage1/compiler.indus` is the full
+  assembler in the subset: it assembles `stage2/compiler.indus` into the shipped
+  `bootstrap/indus.exe`/`indus`, and it answers the whole phase-1 corpus exactly
+  as `compiler/indus` does. `tests/phase5.sh` (59 checks) walks that ladder in a
+  copy of the tree with `PATH=/nonexistent` and no `compiler/` directory at all.
+  The GAS floor `compiler/indus.s` stays, frozen and pinned, as **LEGACY** — it is
+  what defines the phase-1 corpus, not what builds the toolchain. `docs/PHASE5.md`.
 * **Phase 6 (started)** — the Indus language on the backend Phases 1–3 proved.
   **Indus-0 is done**: a compiler for integers, variables, expressions with
   precedence, comparisons as values, `&&`/`||`/`!`, `if`/`else`, `while`, signed
@@ -292,10 +294,11 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   (`docs/PHASE7.md` §3). Gates 4 and 5 then measured the backend — imul, exact
   frames, short-circuiting conditions, a peephole and the
   `[ebx+label+reg*scale]` operand that makes an array access one instruction
-  (`docs/PHASE7.md` §4), the leaf-operand change that removed the machine stack
-  from `x + 1` and `x + y` (§4.2), and attempted the bootstrap floor, which is blocked
-  and documented rather than faked (`docs/PHASE7.md` §5, `docs/PHASE5.md`).
-  Suites: 1 264 checks across nine files, 0 failed.
+  (`docs/PHASE7.md` §4) and the leaf-operand change that removed the machine
+  stack from `x + 1` and `x + y` (§4.2). Gate 5 stopped at the bootstrap floor
+  (`docs/PHASE7.md` §5); phase 5 then finished it, and the floor is retired
+  from the build path (`docs/PHASE5.md`).
+  Suites: 1 345 checks across nine files, 0 failed.
 
 `BENCHMARKS.md` compares Indus-0 against C (`-O0` and `-O2`), Python and Node on
 three integer programs, on the machine described there, with the method and the
