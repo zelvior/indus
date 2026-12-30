@@ -148,7 +148,7 @@ eq "the mnemonics are the subset's, no more and no less" \
    "$(insn_lines stage2/compiler.indus | sort -u | tr '\n' ' ')" \
    "add call cmp dec div imul inc ja jae jb jbe je jl jle jmp jne lea mov movzx or pop push ret shl sub xor "
 eq "stage3/lang.indus is assembled by the same subset (instruction lines)" \
-   "$(insn_lines stage3/lang.indus | wc -l | tr -d ' ')" "2965"
+   "$(insn_lines stage3/lang.indus | wc -l | tr -d ' ')" "2961"
 # the two Indus programs together use the whole subset: 29 mnemonics, and
 # neither file needs one outside this list
 printf '%s\n' $SUBSET | sort > "$TMP/subset.txt"

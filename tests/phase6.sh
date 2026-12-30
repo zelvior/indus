@@ -630,6 +630,35 @@ REG
 lang_run "$TMP/reg.lang"
 out_is "the registers do not leak out of a function" "9"
 
+# --- one unsigned bounds check (gate 8f): `cmp eax, n; jae Lbad` traps both a
+# negative index and one at or above the count, so the signed lower-bound test
+# is not needed.
+section "8f. an index is checked once, and unsigned"
+
+printf 'let a[4];\nlet i = 2;\nprint a[i];\n' > "$TMP/b.lang"
+"$LD" "$TMP/lang.exe" < "$TMP/b.lang" > "$TMP/b.asm" 2>/dev/null
+eq "an indexed load compares once against the length" \
+   "$(tr -d '\r' < "$TMP/b.asm" | grep -c '^  cmp eax, 4$')" "1"
+eq "and traps on above-or-equal, which covers the negative side too" \
+   "$(tr -d '\r' < "$TMP/b.asm" | grep -c '^  jae Lbad$')" "1"
+eq "the signed lower-bound check is gone" \
+   "$(tr -d '\r' < "$TMP/b.asm" | grep -c '^  jl Lbad$')" "0"
+eq "an indexed store is checked the same way" \
+   "$(printf 'let a[7];\na[1] = 2;\n' > "$TMP/b2.lang"; "$LD" "$TMP/lang.exe" < "$TMP/b2.lang" 2>/dev/null | tr -d '\r' | grep -c '^  jae Lbad$')" "1"
+
+trap_is "an index equal to the count traps" 'let a[4];
+a[4] = 1;
+print 0;'
+trap_is "an index of 0 - 1 still traps through the unsigned test" 'let a[9];
+print a[0 - 1];'
+trap_is "a promoted loop counter that runs past the array traps" 'let a[3];
+let i = 0;
+while i < 5 {
+  a[i] = i;
+  i = i + 1;
+}
+print 0;'
+
 # --- the peephole (gate 4d): a store followed by a load of the same slot
 section "8b. the emitter drops loads it has just made redundant"
 

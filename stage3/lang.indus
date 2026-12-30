@@ -3752,20 +3752,21 @@ al_none:
 # is compared against it, and anything outside 0 .. n-1 jumps to the trap that
 # emit_rt appends.  The check touches no register but the flags, so it slots
 # between computing an index and using it.
+#
+# One unsigned comparison does the work of two signed ones: `cmp eax, n; jae
+# Lbad` traps both an index at or above the count and a negative one, because a
+# negative index is a very large unsigned number.  The count is a positive int,
+# so n itself is not a negative index.
 bche:
   cmp eax, 0
   je bche_done
   push eax
-  lea esi, [ebx+r_cmp0]
-  call eline
-  lea esi, [ebx+r_jlbad]
-  call eline
   lea esi, [ebx+r_cmpeax]
   call puts
   pop eax
   call putnum
   call nl
-  lea esi, [ebx+r_jgebad]
+  lea esi, [ebx+r_jaebad]
   call eline
 bche_done:
   ret
@@ -4096,6 +4097,7 @@ r_je: bytes "  je L\0"
 r_jne: bytes "  jne L\0"
 r_jlbad: bytes "  jl Lbad\0"
 r_jgebad: bytes "  jge Lbad\0"
+r_jaebad: bytes "  jae Lbad\0"
 r_cmpeax: bytes "  cmp eax, \0"
 
 r_rtd1: bytes "pbuf: zero 12\0"
