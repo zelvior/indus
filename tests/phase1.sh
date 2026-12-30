@@ -25,6 +25,12 @@ no()  { FAIL=$((FAIL + 1)); printf '  FAIL  %s\n' "$1"; [ $# -gt 1 ] && printf '
 eq()  { if [ "$2" = "$3" ]; then ok "$1"; else no "$1" "expected [$3] got [$2]"; fi; }
 section() { printf '\n%s\n' "$1"; }
 
+# The import table is read out of the bytes (tests/pe_imports.awk), not out of
+# objdump's text: an assertion about objdump's formatting is not an assertion
+# about the image, and it passes vacuously when objdump is missing.
+pe_dlls() { od -An -tu1 -v "$1" | awk -f tests/pe_imports.awk | sed -n 's/^dll //p'; }
+pe_syms() { od -An -tu1 -v "$1" | awk -f tests/pe_imports.awk | sed -n 's/^sym //p'; }
+
 TMP=$(mktemp -d) || exit 1
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
@@ -42,6 +48,7 @@ eq "stage 1 is ELF32 i386" "$(readelf -h $CC | sed -n 's/.*Machine:[[:space:]]*/
 eq "stage 1 links no shared library" "$(readelf -d $CC 2>/dev/null | grep -c NEEDED)" "0"
 
 if command -v as >/dev/null 2>&1 && command -v ld >/dev/null 2>&1; then
+    # Object must be named indus.o: ld records that basename in the image.
     as --32 -o "$TMP/indus.o" compiler/indus.s 2>/dev/null &&
         ld -m elf_i386 -static -nostdlib -o "$TMP/indus" "$TMP/indus.o" 2>/dev/null
     if cmp -s "$TMP/indus" "$CC"; then
@@ -116,15 +123,17 @@ eq "import directory size = 0xA0"                     "$(le32 196)" "000000a0"
 eq "IAT RVA = 0x203C"                                 "$(le32 280)" "0000203c"
 eq "IAT size = 0x10 (four slots)"                     "$(le32 284)" "00000010"
 
-IMPS=$(objdump -p "$TMP/hello.exe" 2>/dev/null | grep -E "^[[:space:]]+[0-9a-f]{4}[[:space:]]+[0-9]+[[:space:]]{2}[A-Za-z]" | awk '{print $NF}')
-eq "four imports (stdin + stdout + exit)" "$(printf '%s\n' "$IMPS" | grep -c .)" "4"
+eq "four imports (stdin + stdout + exit)" "$(pe_syms "$TMP/hello.exe" | grep -c .)" "4"
+eq "in ILT order: GetStdHandle, WriteFile, ExitProcess, ReadFile" \
+   "$(pe_syms "$TMP/hello.exe" | tr '\n' ' ')" "GetStdHandle WriteFile ExitProcess ReadFile "
 for sym in GetStdHandle WriteFile ExitProcess ReadFile; do
-    if printf '%s\n' "$IMPS" | grep -qx "$sym"; then
+    if pe_syms "$TMP/hello.exe" | grep -qx "$sym"; then
         ok "import $sym"
     else
         no "import $sym"
     fi
 done
+eq "one DLL: KERNEL32.dll" "$(pe_dlls "$TMP/hello.exe" | tr '\n' ' ')" "KERNEL32.dll "
 
 section "3. emitted binary passes the Phase 0 loader gate"
 

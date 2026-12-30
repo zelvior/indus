@@ -45,6 +45,12 @@ build_hex() {
     done < "$_in"
 }
 
+# The import table is read out of the bytes (tests/pe_imports.awk), not out of
+# objdump's text: an assertion about objdump's formatting is not an assertion
+# about the image, and it passes vacuously when objdump is missing.
+pe_dlls() { od -An -tu1 -v "$1" | awk -f tests/pe_imports.awk | sed -n 's/^dll //p'; }
+pe_syms() { od -An -tu1 -v "$1" | awk -f tests/pe_imports.awk | sed -n 's/^sym //p'; }
+
 TMP=$(mktemp -d) || exit 1
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
@@ -121,20 +127,18 @@ eq "IAT[1] pre-load = 0x2066"  "$(le32 1084)" "00002066"
 eq "IAT[2] pre-load = 0x2072"  "$(le32 1088)" "00002072"
 eq "DLL name = KERNEL32.dll"   "$(str_at 1096 13)" "KERNEL32.dll"
 
-IMPS=$(objdump -p seed.exe 2>/dev/null | grep -E "^[[:space:]]+[0-9a-f]{4}[[:space:]]+[0-9]+[[:space:]]{2}[A-Za-z]" | awk '{print $NF}')
-eq "objdump resolves 3 imports" "$(printf '%s\n' "$IMPS" | grep -c .)" "3"
+eq "the import table names 3 symbols" "$(pe_syms seed.exe | grep -c .)" "3"
+eq "in ILT order: GetStdHandle, WriteFile, ExitProcess" \
+   "$(pe_syms seed.exe | tr '\n' ' ')" "GetStdHandle WriteFile ExitProcess "
 for sym in GetStdHandle WriteFile ExitProcess; do
-    if printf '%s\n' "$IMPS" | grep -qx "$sym"; then
+    if pe_syms seed.exe | grep -qx "$sym"; then
         ok "import symbol $sym"
     else
-        no "import symbol $sym" "not resolved by objdump"
+        no "import symbol $sym" "not found by the byte parser"
     fi
 done
-if objdump -p seed.exe 2>/dev/null | grep -q "DLL Name: KERNEL32.dll"; then
-    ok "objdump sees KERNEL32.dll as the only DLL"
-else
-    no "objdump sees KERNEL32.dll"
-fi
+eq "exactly one DLL, and it is KERNEL32.dll" "$(pe_dlls seed.exe | tr '\n' ' ')" "KERNEL32.dll "
+eq "the parser agrees on the import directory size" "$(le32 284)" "0000000c"
 
 # ------------------------------------------------------------ 5. disassembly
 section "5. code layout (objdump -b pei-i386 cross-check)"
@@ -193,13 +197,31 @@ eq "fail string bytes"    "$(str_at 744 36)" "selftest: FAIL (checksum mismatch)
 section "7. verification harness (not part of the toolchain)"
 
 eq "tests/pe_loader is ELF32 i386" "$(readelf -h tests/pe_loader | sed -n 's/.*Machine:[[:space:]]*//p')" "Intel 80386"
+# The rebuild is deterministic only if the object is called pe_loader.o: ld
+# records the object's *basename* in the image's string table, so the same
+# source assembled into wrong.o links to a different binary.  Build in a
+# fixed-name directory from the committed source, then prove both halves of
+# that claim -- the rebuild matches, and the naming is why.
+embedded() { od -An -tc -v "$1" | tr -s ' ' | tr -d ' \n'; }
 if command -v as >/dev/null 2>&1 && command -v ld >/dev/null 2>&1; then
-    as --32 -o "$TMP/pe_loader.o" tests/pe_loader.s 2>/dev/null &&
-        ld -m elf_i386 -static -nostdlib -o "$TMP/pe_loader" "$TMP/pe_loader.o" 2>/dev/null
-    if cmp -s "$TMP/pe_loader" tests/pe_loader; then
+    mkdir -p "$TMP/ld" && cp tests/pe_loader.s "$TMP/ld/pe_loader.s"
+    ( cd "$TMP/ld" && as --32 -o pe_loader.o pe_loader.s 2>/dev/null &&
+        ld -m elf_i386 -static -nostdlib -o pe_loader pe_loader.o 2>/dev/null )
+    if cmp -s "$TMP/ld/pe_loader" tests/pe_loader; then
         ok "tests/pe_loader rebuilds bit-identically from pe_loader.s"
     else
         no "tests/pe_loader rebuilds from pe_loader.s" "binary differs from source build"
+    fi
+    eq "the object basename is in the image, so it has to be pe_loader.o" \
+       "$(embedded tests/pe_loader | grep -c 'pe_loader\.o')" "1"
+    mkdir -p "$TMP/ld2" && cp tests/pe_loader.s "$TMP/ld2/pe_loader.s"
+    ( cd "$TMP/ld2" && as --32 -o wrong.o pe_loader.s 2>/dev/null &&
+        ld -m elf_i386 -static -nostdlib -o pe_loader pe_loader.o 2>/dev/null )
+    if cmp -s "$TMP/ld2/pe_loader" tests/pe_loader; then
+        no "a differently named object does NOT reproduce the binary" \
+           "wrong.o reproduced it, so the naming assertion above proves nothing"
+    else
+        ok "a differently named object does not reproduce the binary"
     fi
 else
     printf '  SKIP  rebuild of pe_loader (as/ld unavailable)\n'

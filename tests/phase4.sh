@@ -32,6 +32,12 @@ no()  { FAIL=$((FAIL + 1)); printf '  FAIL  %s\n' "$1"; [ $# -gt 1 ] && printf '
 eq()  { if [ "$2" = "$3" ]; then ok "$1"; else no "$1" "expected [$3] got [$2]"; fi; }
 section() { printf '\n%s\n' "$1"; }
 
+# The import table is read out of the bytes (tests/pe_imports.awk), not out of
+# objdump's text: an assertion about objdump's formatting is not an assertion
+# about the image, and it passes vacuously when objdump is missing.
+pe_dlls() { od -An -tu1 -v "$1" | awk -f tests/pe_imports.awk | sed -n 's/^dll //p'; }
+pe_syms() { od -An -tu1 -v "$1" | awk -f tests/pe_imports.awk | sed -n 's/^sym //p'; }
+
 TMP=$(mktemp -d) || exit 1
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
@@ -78,10 +84,11 @@ eq "NumberOfSections = 3"            "$(le16 70)"  "0003"
 run_all_rules
 
 # four imports, all kernel32, nothing else
-IMPS=$(objdump -p "$BOOT" 2>/dev/null | grep -E "^[[:space:]]+[0-9a-f]{4}[[:space:]]+[0-9]+[[:space:]]{2}[A-Za-z]" | awk '{print $NF}' | sort | tr '\n' ' ')
+IMPS=$(pe_syms "$BOOT" | sort | tr '\n' ' ')
 eq "imports are exactly the four kernel32 calls" "$IMPS" "ExitProcess GetStdHandle ReadFile WriteFile "
-DLLS=$(objdump -p "$BOOT" 2>/dev/null | grep -c 'DLL Name: KERNEL32.dll')
-eq "one DLL: KERNEL32.dll" "$DLLS" "1"
+eq "and in ILT order: GetStdHandle, WriteFile, ExitProcess, ReadFile" \
+   "$(pe_syms "$BOOT" | tr '\n' ' ')" "GetStdHandle WriteFile ExitProcess ReadFile "
+eq "one DLL: KERNEL32.dll" "$(pe_dlls "$BOOT" | tr '\n' ' ')" "KERNEL32.dll "
 
 # --------------------------------------------------------- 2. it rebuilds itself
 section "2. the shipped compiler regenerates itself"
@@ -151,6 +158,7 @@ run_all_rules
 section "4. the rung below it is reproducible"
 
 if command -v as >/dev/null 2>&1 && command -v ld >/dev/null 2>&1; then
+    # Object must be named indus.o: ld records that basename in the image.
     as --32 -o "$TMP/indus.o" compiler/indus.s 2>/dev/null &&
         ld -m elf_i386 -static -nostdlib -o "$TMP/indus" "$TMP/indus.o" 2>/dev/null
     if cmp -s "$TMP/indus" "$CC"; then
