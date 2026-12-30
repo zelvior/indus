@@ -28,10 +28,10 @@ same subset and built by the same binary, so
 self-hosted Indus, running natively (`docs/PHASE6.md`).
 What does *not* exist yet: types, and the bottom rung of the build is still
 binutils (phase 7 gate 5 attempted to retire it and is blocked, with the exact
-reason and measurements in `docs/PHASE5.md`). The language is now **3.2× slower
-than `gcc -O2` on `fib`, 1.9× on `loop` and 2.0× on `array`, and faster than
-`gcc -O0` on all three** — measured on one machine, before and after each
-backend change, in `BENCHMARKS.md` rather than asserted here.
+reason and measurements in `docs/PHASE5.md`). The language is now **3.3× slower
+than `gcc -O2` on `fib`, 1.4× on `array`, and faster than it on `loop`** (0.73×);
+it is faster than `gcc -O0` on all three — measured on one machine, before and
+after each backend change, in `BENCHMARKS.md` rather than asserted here.
 
 Since Phase 4 the subset itself has grown where it was thinnest: **38 mnemonics now**, up from 25 — signed branches
 (`jl`/`jge`/`jle`/`jg`), bitwise `and`/`or`/`not`/`neg`, immediate shifts, an
@@ -269,9 +269,12 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   `BENCHMARKS.md` priced — a two-operand `imul` and a peephole — landed in
   phase 7 gate 4, along with exact frames, direct conditional jumps with
   short-circuit `&&`/`||` and one-instruction array access, then took the
-  machine stack out of leaf operands: across both, `fib` −22 %, `loop` −51 %,
-  `array` −43 % against the gate-4 compiler, and Indus-0 is now faster than
-  `gcc -O0` on all three benchmarks.
+  machine stack out of leaf operands, and then kept a loop's variables in
+  registers for the length of the loop. Each was measured in its own session
+  rather than added up across sessions: the leaf change was worth −22 % on
+  `fib`, −51 % on `loop` and −43 % on `array`, the register loop −36 % on
+  `loop` and −21 % on `array` and nothing on `fib`. Indus-0 is faster than
+  `gcc -O0` on all three benchmarks, and faster than `gcc -O2` on the loop one.
 * **Phase 7 (started)** — the second container and everything that follows from
   it, in gates. Gate 1 added `int <imm>` and two-operand `imul` to all three
   implementations; gate 2 gave the assembler `target elf32` and a matching

@@ -44,7 +44,7 @@ the committed images. Measured on the sources in this repository:
 | what seed2 must implement | measured |
 | --- | --- |
 | mnemonics | 29 (`add call cmp dec div imul inc ja jae jb jbe je jge jl jle jmp jne lea mov movzx neg or pop push ret shl shr sub xor`) |
-| instruction lines it must assemble | 1 981 in `stage2/compiler.indus`, 2 278 in `stage3/lang.indus` |
+| instruction lines it must assemble | 1 981 in `stage2/compiler.indus`, 2 965 in `stage3/lang.indus` |
 | memory operand kinds | 4 — `[ebx+label]`, `[reg±imm]`, `[reg+reg*scale]`, `[ebx+label+reg*scale]` — with SIB, disp32, `ebp` and `esp` special cases |
 | data directives | 5 — `bytes`, `dword`, `zero`, string literals, `target` |
 | tables | 1 024 labels, 2 048 fixups, 64 KB text, 64 KB data, with overrun diagnostics |
@@ -126,7 +126,7 @@ proof attached.
     with no `PATH` at all;
   * that the floor itself still rebuilds bit-identically from its source with
     binutils, and that with binutils gone *that* rebuild is what fails;
-  * the census in §2 — 1 981 / 2 278 instruction lines, the 29 mnemonics, and
+  * the census in §2 — 1 981 / 2 965 instruction lines, the 29 mnemonics, and
     that neither Indus program uses one outside the set;
   * that no `seed2.hex`, `seed2.exe`, `seed2` or `seed2.s` is present, so this
     document cannot outlive a file that contradicts it.

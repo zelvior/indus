@@ -17,7 +17,7 @@ text
 # =============================================================================
 
 start:
-  sub esp, 244992
+  sub esp, 259328
   mov ebp, esp
   mov eax, ebp
   add eax, 131072
@@ -30,7 +30,7 @@ start:
   mov [ebx+labp], eax
   add eax, 20480
   mov [ebx+fxp], eax
-  add eax, 43008
+  add eax, 57344
   mov [ebx+idbp], eax
   add eax, 160
   mov [ebx+zbp], eax
@@ -562,7 +562,7 @@ fix_add:
   mov [ebx+tmpb], eax
   call local_ref
   mov edx, [ebx+nfix]
-  cmp edx, 1536
+  cmp edx, 2048
   jae err_many
   imul edi, edx, 28
   mov ecx, [ebx+fxp]
