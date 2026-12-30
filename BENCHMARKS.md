@@ -9,7 +9,7 @@ table compares equal work, not three different programs with the same name.
 
 The point is not that Indus-0 wins. It is that a language whose compiler is
 written in its own assembler subset, emitting 32-bit x86 with no register
-allocator and no optimiser, lands **within 3–4× of `gcc -O2`, level with
+allocator and no optimiser, lands **within 3.6× of `gcc -O2`, within 1.5× of
 `gcc -O0`, and ahead of Node on two of three** integer workloads, and that the
 toolchain that produces it fits in 12 800 bytes and compiles a 2 230-line
 program in about three milliseconds.
@@ -21,36 +21,36 @@ process included (start-up, loader, program). Lower is better.
 
 | benchmark | Indus-0 | C `-O2` | C `-O0` | Python 3.11 | Node 22 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `fib` — recursive `fib(35)`, ~30 M calls | **91.01** | 21.71 | 89.50 | 1283.16 | 130.13 |
-| `loop` — 20 M iterations, add/compare/branch | **81.89** | 21.37 | 51.59 | 2261.26 | 51.16 |
-| `array` — 12 000 bubble passes over 1 024 ints | **46.07** | 15.50 | 34.64 | 491.97 | 58.22 |
+| `fib` — recursive `fib(35)`, ~30 M calls | **87.58** | 24.38 | 84.35 | 1259.04 | 134.18 |
+| `loop` — 20 M iterations, add/compare/branch | **80.16** | 21.82 | 51.41 | 2315.02 | 50.35 |
+| `array` — 12 000 bubble passes over 1 024 ints | **49.60** | 15.09 | 35.02 | 495.98 | 57.50 |
 
 As ratios against `gcc -O2` (how many times slower; below 1.0 is faster):
 
 | benchmark | Indus-0 | C `-O0` | Python 3.11 | Node 22 |
 | --- | ---: | ---: | ---: | ---: |
-| `fib` | 4.2× | 4.1× | 59.1× | 6.0× |
-| `loop` | 3.8× | 2.4× | 105.8× | 2.4× |
-| `array` | 3.0× | 2.2× | 31.7× | 3.8× |
+| `fib` | 3.6× | 3.5× | 51.6× | 5.5× |
+| `loop` | 3.7× | 2.4× | 106.1× | 2.3× |
+| `array` | 3.3× | 2.3× | 32.9× | 3.8× |
 
-Indus-0 is faster than Node on `fib` (91 ms against 130 ms) and on `array`
-(46 ms against 58 ms), slower on `loop` (82 ms against 51 ms).
+Indus-0 is faster than Node on `fib` (88 ms against 134 ms) and on `array`
+(50 ms against 58 ms), slower on `loop` (80 ms against 50 ms).
 
 ### The toolchain itself
 
 | step | ms |
 | --- | ---: |
-| `/bin/true` — process start, for reference | 2.45 |
-| `pe_loader exit0.exe` — loader plus an empty program | 1.45 |
-| `indus.exe < stage2/compiler.indus > x.exe` — the whole 2 230-line compiler | 3.08 |
-| `indus.exe < stage3/lang.indus > lang.exe` — the 1 474-line language compiler | 3.19 |
-| `lang.exe < examples/lang/primes.lang > primes.indus` — Indus-0 → assembly | 1.98 |
-| `indus.exe < primes.indus > primes.exe` — assembly → PE32 | 2.26 |
+| `/bin/true` — process start, for reference | 2.31 |
+| `pe_loader exit0.exe` — loader plus an empty program | 1.72 |
+| `indus.exe < stage2/compiler.indus > x.exe` — the whole 2 238-line compiler | 2.95 |
+| `indus.exe < stage3/lang.indus > lang.exe` — the 1 919-line language compiler | 2.55 |
+| `lang.exe < examples/lang/primes.lang > primes.indus` — Indus-0 → assembly | 1.62 |
+| `indus.exe < primes.indus > primes.exe` — assembly → PE32 | 1.73 |
 
-Two things are worth reading off that table. The loader costs **1.45 ms per
+Two things are worth reading off that table. The loader costs **1.7 ms per
 run**, and `exe` output is produced in about the time it takes to start a
-process — so the ~1.5 ms of loader in every Indus-0 number above is 1.6 % of
-`fib` and 3 % of `array`, and the compile steps are mostly process start-up, not
+process — so that 1.7 ms in every Indus-0 number above is 2 % of `fib` and
+3.5 % of `array`, and the compile steps are mostly process start-up, not
 compilation.
 
 ## The programs
@@ -99,11 +99,18 @@ code generator does badly:
    `lea esi, [ebx+v_a]` then `mov eax, [esi+eax*4]`, because the assembler wants
    `[<reg>+<reg>*4]` and there is no absolute-plus-index form. Two instructions
    instead of one, and a `lea` on the critical path.
-4. **Fixed frames, no reuse.** A call always reserves 256 bytes with
+4. **Every array access pays a bounds check.** `a[i]` compares the index against
+   the declared length twice (below zero, at or above `n`) before it loads, and
+   jumps to a trap that prints `indus: array index out of bounds` and exits 3.
+   That is deliberate — a silent memory corruption is worse than two
+   instructions — and it costs about 8 % on `array`: the same benchmark measured
+   46.1 ms before the checks landed and 49.6 ms after. `fib` and `loop` contain
+   no indexed access and did not move.
+5. **Fixed frames, no reuse.** A call always reserves 256 bytes with
    `sub esp, 256` and always restores `esp` from `ebp`; locals are never
    coalesced. Cheap per call, but it means the stack footprint of `fib(35)` is
    9 KB where a real compiler would use a fraction of that.
-5. **Nothing is peepholed.** `mov [ebp-4], eax` immediately followed by
+6. **Nothing is peepholed.** `mov [ebp-4], eax` immediately followed by
    `mov eax, [ebp-4]` appears wherever a variable is assigned and read back, and
    every `if` emits a `cmp eax, 0` even when the comparison just produced 0 or 1.
 
@@ -161,7 +168,7 @@ each `.lang` through the real two-step pipeline, and times whole processes with
 | C compiler | `cc` = GCC 12.2.0 (Debian 12.2.0-14+deb12u1), `-std=c99` |
 | Python | 3.11.2 |
 | Node | 22.22.3 |
-| Indus-0 | `stage3/lang.indus` (1 474 lines) built by `bootstrap/indus.exe`, run under `tests/pe_loader` |
+| Indus-0 | `stage3/lang.indus` (1 919 lines) built by `bootstrap/indus.exe`, run under `tests/pe_loader` |
 
 The comparison is against the languages that were actually installed on that
 machine. `clang`, `tcc`, `rustc` and `go` are not installed, so they are not in

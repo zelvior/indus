@@ -71,7 +71,7 @@ Statements:
 | `let <name> = <expr>;` | declare a variable (32-bit signed integer) and initialise it |
 | `let <name>[<n>];` | declare an array of `n` integers, zeroed |
 | `<name>[<expr>]` | read an element |
-| `<name>[<expr>] = <expr>;` | write an element |
+| `<name>[<expr>] = <expr>;` | write an element; the index is checked against the declared size |
 | `print "<text>";` | write a string literal, escapes decoded, no newline added |
 | `<name> = <expr>;` | assign to a variable that was declared |
 | `print <expr>;` | write the value in decimal, then CRLF |
@@ -207,6 +207,24 @@ subset has a scaled index:
   mov [esi+eax*4], ecx        # a[i] = value, with the index pushed meanwhile
 ```
 
+Every one of those accesses is preceded by two compares and a jump, because the
+compiler knows the length: `let a[10]` records 40 bytes in the variable table,
+so `a[i]` emits
+
+```
+  cmp eax, 0
+  jl Lbad
+  cmp eax, 10
+  jge Lbad
+```
+
+before the load or the store, and `Lbad` is a label the runtime always carries:
+it prints `indus: array index out of bounds` and exits 3. The check touches
+nothing but the flags, so it slots between computing an index and using it
+without disturbing the value in `eax` or the value being stored in `ecx`. It
+costs about 8 % on the array benchmark and buys the property that an
+out-of-range access is a clean failure instead of silent corruption.
+
 A string literal is deferred: the code for `print "text"` is emitted where the
 statement is, but its `bytes` line belongs in the data section, so the compiler
 collects those lines in a buffer and splices them in after the variables, in
@@ -281,7 +299,7 @@ Stated plainly, because the gap list is the roadmap:
 
 | missing | consequence | what it needs |
 | --- | --- | --- |
-| bounds checking, dynamic arrays | `a[i]` past the end corrupts memory silently | a length per array and a comparison per access |
+| dynamic arrays | a size is a compile-time constant; `let a[n];` does not take a variable | array descriptors, or a heap |
 | string variables (only literals exist) | you cannot build a string | a heap, or a fixed buffer type and a length |
 | arrays as parameters | a function reaches an array through a global | a calling convention for pointers; the subset has the instructions |
 | short-circuit `&&` `||` | both sides are always evaluated | harmless today (an expression cannot assign), but a jump over the right operand is the honest fix |
@@ -297,7 +315,7 @@ a conventional code generator reaches for, frames included.
 
 ## 7. What the suite proves
 
-`sh tests/phase6.sh` — **129 checks**, all passing:
+`sh tests/phase6.sh` — **136 checks**, all passing:
 
 | claim | how |
 | --- | --- |
@@ -312,6 +330,7 @@ a conventional code generator reaches for, frames included.
 | a function can see a global | reads and writes a top-level variable, and a parameter of the same name shadows it without touching it |
 | strings are right | escapes, an escaped quote, the empty literal, `#`/`;` inside a literal, two literals in one program, a literal followed by a number |
 | arrays are right | zeroed start, independent elements, expressions as indices, a loop over an array, `a[i] = a[i] + 1`, and an indexed load inside an assignment to a different variable |
+| bounds are checked | a read past the end, a write past the end, a negative index, a computed index, and an access from inside a function all print the message and exit 3; the first and last elements stay in range, and a thousand writes to element 0 of a one-element array are fine |
 | the examples are right | 5050 / 338350, the first twelve Fibonacci numbers, the primes below 50, 111 steps of Collatz, a hello programme, a filled array printed backwards with its sum (285), recursive and iterative Fibonacci agreeing, and a bubble sort through helper functions (1 3 4 7 11 19 23 42 56 88) |
 | exit status | `exit 7` leaves status 7, an expression works, falling off the end is 0 |
 | bad source is refused | twelve fixtures: exit 2, a message on stderr, nothing on stdout — two of them check the message text, and two more check that the *assembler* refuses what the front end does not |

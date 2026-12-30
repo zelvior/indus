@@ -21,12 +21,12 @@ every later stage are the same binary. Above it sits **Indus-0**
 (`stage3/lang.indus`), a compiler for a small but real language — integers,
 variables, arrays, string literals, expressions with precedence, `&&`/`||`/`!`,
 `if`/`else`, `while`, signed division, **functions with parameters, locals,
-`return` and recursion**, and `print` — written in the same subset and built by
-the same binary, so
+`return` and recursion**, bounds-checked arrays and `print` — written in the
+same subset and built by the same binary, so
 `examples/lang/primes.lang` is source code in a programming language, compiled by
 self-hosted Indus, running natively (`docs/PHASE6.md`).
 What does *not* exist yet: types, and the bottom rung of the build is still
-binutils. The language runs **3–4× slower than `gcc -O2` and level with
+binutils. The language runs **3.6× slower than `gcc -O2` and within 1.5× of
 `gcc -O0`** on three integer benchmarks, which are measured in `BENCHMARKS.md`
 rather than asserted here (three programs, five implementations, one
 machine — and the numbers say exactly what the compiler does not do yet).
@@ -186,7 +186,7 @@ tests/phase0.sh          110-check seed/container suite
 tests/phase1.sh          225-check compiler suite
 tests/phase3.sh          163-check self-hosting suite (byte identity + fixpoint)
 tests/phase4.sh          66-check deployment suite (shipped binary, no-binutils path)
-tests/phase6.sh          129-check language suite (Indus-0 programs, run end to end)
+tests/phase6.sh          136-check language suite (Indus-0 programs, run end to end)
 tests/pe_rules.sh        shared Windows-loader conformance predicates
 tests/pe_loader.s        PE loader harness source (i386 asm, test bench only)
 tests/pe_loader          harness binary (ELF32 i386, static, no libc)
@@ -206,7 +206,7 @@ sh tests/phase1.sh        # 225 checks: compiler, emitted binaries, error report
 sh tests/phase2.sh        # 103 checks: the Phase 2 front end, written in Indus
 sh tests/phase3.sh        # 163 checks: the compiler in Indus, byte identity, fixpoint
 sh tests/phase4.sh        # 66 checks: the shipped PE32 compiler, self-regeneration
-sh tests/phase6.sh        # 129 checks: Indus-0, compiled and run end to end
+sh tests/phase6.sh        # 136 checks: Indus-0, compiled and run end to end
 sh bench/run.sh           # the benchmarks in BENCHMARKS.md, from scratch
 sha256sum -c SHA256SUMS
 ```
@@ -249,10 +249,10 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
 * **Phase 6 (started)** — the Indus language on the backend Phases 1–3 proved.
   **Indus-0 is done**: a compiler for integers, variables, expressions with
   precedence, comparisons as values, `&&`/`||`/`!`, `if`/`else`, `while`, signed
-  `/` and `%`, arrays, string literals, **functions with parameters, locals,
-  `return` and recursion**, `print` and `exit`, written in the subset
+  `/` and `%`, bounds-checked arrays, string literals, **functions with
+  parameters, locals, `return` and recursion**, `print` and `exit`, written in the subset
   (`stage3/lang.indus`) and verified by running eight example programs end to end
-  (`docs/PHASE6.md`). Next in the language: bounds checking and string variables
+  (`docs/PHASE6.md`). Next in the language: string variables and dynamic arrays
   (`docs/PHASE6.md` §6 lists each gap and what it needs), then the backend work
   that `BENCHMARKS.md` prices: a two-operand `imul` and a peephole pass, which
   are the two cheapest wins between here and `gcc -O0`-beating code.

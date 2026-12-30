@@ -201,6 +201,40 @@ lang_run "$TMP/a.lang"; out_is "a[i] = a[i] + 1, and two arrays stay separate" "
 printf 'let a[2];\nlet total = 0;\ntotal = total + a[1];\nprint total;\n' > "$TMP/a.lang"
 lang_run "$TMP/a.lang"; out_is "an indexed load does not clobber the assignment target" "0"
 
+# Bounds: every indexed access is a range check against the declared size, and
+# an index outside 0 .. n-1 jumps to a trap that prints a message and exits 3.
+trap_is() {   # <label> <source> -- expects the trap message and exit 3
+    printf '%s\n' "$2" > "$TMP/t.lang"
+    lang_run "$TMP/t.lang"
+    rc=$?
+    msg=$(tr -d '\r' < "$TMP/out" | tail -1)
+    if [ "$rc" = 3 ] && [ "$msg" = "indus: array index out of bounds" ]; then
+        ok "$1"
+    else
+        no "$1" "exit $rc, last line [$msg]"
+    fi
+}
+
+trap_is "a read past the end traps" 'let a[3];
+a[0] = 1;
+print a[3];'
+trap_is "a write past the end traps" 'let a[2];
+a[2] = 9;
+print 0;'
+trap_is "a negative index traps" 'let a[4];
+print a[0 - 1];'
+trap_is "an index computed at run time traps" 'let a[4];
+let i = 0;
+while i < 4 { a[i] = i; i = i + 1; }
+print a[i];'
+trap_is "an access from inside a function is checked too" 'let a[4];
+fn get(i) { return a[i]; }
+print get(4);'
+printf 'let a[4];\na[0] = 1; a[1] = 2; a[2] = 3; a[3] = 4;\nprint a[0]; print a[3];\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "the first and last elements are both in range" "1|4"
+printf 'let a[1];\nlet i = 0;\nwhile i < 1000 { a[0] = i; i = i + 1; }\nprint a[0];\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "a thousand writes to element 0 stay in range" "999"
+
 section "8. functions and stack frames"
 
 printf 'fn add(a, b) { return a + b; }\nprint add(2, 3);\nprint add(10, 20);\n' > "$TMP/a.lang"

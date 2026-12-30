@@ -11,15 +11,21 @@
 #
 #      # comment
 #      let x = 1 + 2 * 3;
+#      let a[10];
 #      x = x - 1;
+#      a[i] = a[j];
 #      print x;
+#      print "text";
 #      exit 0;
 #      if x < 10 { ... } else { ... }
 #      while x < 10 { ... }
+#      fn name(a, b) { ... return ... }
+#      x = name(1, 2 + 3);
 #
-#  Expression precedence, loosest first: comparison (< <= > >= == !=, which
-#  yields 0 or 1), + -, then * / % (left associative), then unary -, then
-#  literals, names and parentheses.  Values are 32-bit signed integers.
+#  Expression precedence, loosest first: ||, &&, comparison (< <= > >= == !=),
+#  + -, * / % (left associative), then unary - and !, then literals, names,
+#  calls and parentheses.  Every value is a 32-bit signed integer and every
+#  array index is range checked against the declared size.
 #
 #  Conventions in this file:
 #    * ebx is the data base and is never modified.
@@ -76,6 +82,8 @@ top_loop:
   lea esi, [ebx+r_rtd8]
   call eline
   lea esi, [ebx+r_rtd9]
+  call eline
+  lea esi, [ebx+r_rtd10]
   call eline
   call emit_vars
   call flush_data
@@ -666,10 +674,14 @@ gp_name:
 # a block of zeroed data, so ebx+v_<name> is its first element.
 gp_load:
   call save_idx
+  call arrlen
+  push eax                  # the element count, safe across the index parse
   call adv
   call genor
   mov edx, 93
   call expect
+  pop eax
+  call bche
   lea esi, [ebx+idxbuf]
   call set_addr
   lea esi, [ebx+r_lda]
@@ -1101,6 +1113,11 @@ ps_assign:
 # index back and store through [esi+eax*4].
 ps_a_store:
   call adv
+  lea esi, [ebx+destbuf]     # the array name, before the index parse reuses namebuf
+  lea edi, [ebx+namebuf]
+  call scopy
+  call arrlen
+  push eax
   call genor
   mov edx, 93
   call expect
@@ -1113,6 +1130,8 @@ ps_a_store:
   call eline
   lea esi, [ebx+r_pop]
   call eline
+  pop eax
+  call bche
   lea esi, [ebx+destbuf]
   call set_addr
   lea esi, [ebx+r_lda]
@@ -1622,6 +1641,61 @@ scp_loop:
 scp_done:
   ret
 
+# arrlen looks namebuf up in the variable table and returns its element count,
+# or 0 when the name is unknown (an undeclared name is the assembler's problem,
+# not mine).
+arrlen:
+  mov ecx, 0
+al_loop:
+  cmp ecx, [ebx+vcnt]
+  jae al_none
+  mov eax, ecx
+  imul eax, eax, 16
+  lea edi, [ebx+vartab]
+  add edi, eax
+  push ecx
+  lea esi, [ebx+namebuf]
+  call scmp
+  pop ecx
+  cmp eax, 0
+  jne al_hit
+  inc ecx
+  jmp al_loop
+al_hit:
+  mov eax, ecx
+  imul eax, eax, 4
+  lea edi, [ebx+varsz]
+  add edi, eax
+  mov eax, [edi]
+  shr eax, 2
+  ret
+al_none:
+  mov eax, 0
+  ret
+
+# bche emits the range check for an access to the array whose element count is
+# in eax (compile time).  The index the previous genor left in eax at run time
+# is compared against it, and anything outside 0 .. n-1 jumps to the trap that
+# emit_rt appends.  The check touches no register but the flags, so it slots
+# between computing an index and using it.
+bche:
+  cmp eax, 0
+  je bche_done
+  push eax
+  lea esi, [ebx+r_cmp0]
+  call eline
+  lea esi, [ebx+r_jlbad]
+  call eline
+  lea esi, [ebx+r_cmpeax]
+  call puts
+  pop eax
+  call putnum
+  call nl
+  lea esi, [ebx+r_jgebad]
+  call eline
+bche_done:
+  ret
+
 # emit_vars writes one "v_<name>: dword 0" line per declared variable.
 emit_vars:
   mov [ebx+vi], 0
@@ -1690,6 +1764,8 @@ emit_rt:
   lea esi, [ebx+r_rt_m]
   call eline
   lea esi, [ebx+r_rt_n]
+  call eline
+  lea esi, [ebx+r_rt_o]
   call eline
   ret
 
@@ -1816,6 +1892,9 @@ r_jg: bytes "  jg L\0"
 r_jge: bytes "  jge L\0"
 r_je: bytes "  je L\0"
 r_jne: bytes "  jne L\0"
+r_jlbad: bytes "  jl Lbad\0"
+r_jgebad: bytes "  jge Lbad\0"
+r_cmpeax: bytes "  cmp eax, \0"
 
 r_rtd1: bytes "pbuf: zero 12\0"
 r_rtd2: bytes "pwritten: dword 0\0"
@@ -1826,6 +1905,7 @@ r_rtd6: bytes "pminus: bytes \"-\"\0"
 r_rtd7: bytes "pnl: bytes \"\\r\\n\"\0"
 r_rtd8: bytes "pstr: dword 0\0"
 r_rtd9: bytes "plen: dword 0\0"
+r_rtd10: bytes "m_oob: bytes \"indus: array index out of bounds\\r\\n\\0\"\0"
 r_rt_a: bytes "p_mul:\n  mov edi, 0\n  mov esi, 0\n  cmp eax, 0\n  jge m_a\n  neg eax\n  mov esi, 1\0"
 r_rt_b: bytes "m_a:\n  cmp ecx, 0\n  jge m_b\n  neg ecx\n  xor esi, 1\nm_b:\n  cmp ecx, 0\n  je m_out\0"
 r_rt_c: bytes "m_loop:\n  mov edx, ecx\n  and edx, 1\n  cmp edx, 0\n  je m_skip\n  add edi, eax\nm_skip:\n  add eax, eax\n  shr ecx, 1\n  cmp ecx, 0\n  jne m_loop\0"
@@ -1840,5 +1920,6 @@ r_rt_k: bytes "ps0_len:\n  movzx eax, [esi]\n  cmp eax, 0\n  je ps0_w\n  inc esi
 r_rt_l: bytes "ps0_w:\n  mov [ebx+plen], ecx\n  push -11\n  call import0\n  mov [ebx+pout], eax\n  push 0\n  lea eax, [ebx+pwritten]\n  push eax\0"
 r_rt_m: bytes "  mov eax, [ebx+plen]\n  push eax\n  mov eax, [ebx+pstr]\n  push eax\n  mov eax, [ebx+pout]\n  push eax\n  call import1\n  ret\0"
 r_rt_n: bytes "\0"
+r_rt_o: bytes "Lbad:\n  lea edi, [ebx+m_oob]\n  call p_str0\n  push 3\n  call import2\0"
 end
 end
