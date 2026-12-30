@@ -56,8 +56,8 @@ section "1. the Indus-0 compiler is an ordinary Indus program"
 asm stage3/lang.indus "$TMP/lang.exe" 2> "$TMP/lang.err"
 eq "the shipped compiler assembles stage3/lang.indus (exit 0)" "$?" "0"
 eq "no diagnostics on stderr" "$(wc -c < "$TMP/lang.err" | tr -d ' ')" "0"
-eq "the compiler image is a PE32 of 41472 bytes" \
-   "$(stat -c %s "$TMP/lang.exe")" "41472"
+eq "the compiler image is a PE32 of 45568 bytes" \
+   "$(stat -c %s "$TMP/lang.exe")" "45568"
 eq "with the PE signature where the loader expects it" \
    "$(od -An -tx1 -j 64 -N 2 "$TMP/lang.exe" | tr -d ' \n')" "5045"
 "$LD" "$TMP/lang.exe" < /dev/null > "$TMP/empty.out" 2>/dev/null
@@ -420,6 +420,216 @@ eq "a global array store is one instruction" \
 eq "and no lea is spent on the base" \
    "$(tr -d '\r' < "$TMP/ar.asm" | grep -c '  lea esi, \[ebx+v_a\]')" "0"
 
+# --- the right operand folds into the operator --------------------------
+# `x + 5` is `add eax, 5`, `x + y` is `add eax, [v_y]`, `x * 37` is
+# `imul eax, eax, 37`: one instruction where the ecx path costs three, or a
+# call.  What folds, what must not, and the arithmetic either way.
+section "8d. a leaf right operand folds into the operator"
+
+cat > "$TMP/fold.lang" <<'FOLD'
+let a = 5;
+let b = 7;
+let y = 2;
+print y * 37;
+print a + -5;
+print a - -5;
+print a * b;
+print 100 / y;
+print 100 % y;
+print a < -5;
+print a > b;
+FOLD
+lang_run "$TMP/fold.lang"
+out_is "every folded form computes the right answer" "74|0|10|35|50|0|0|0"
+"$LD" "$TMP/lang.exe" < "$TMP/fold.lang" > "$TMP/fold.asm" 2>/dev/null
+eq "a multiply by a literal is one imul" \
+   "$(tr -d '\r' < "$TMP/fold.asm" | grep -c '^  imul eax, eax, 37$')" "1"
+eq "a multiply by a variable still calls p_mul" \
+   "$(tr -d '\r' < "$TMP/fold.asm" | grep -c '^  call p_mul$')" "1"
+eq "adding a negative literal is a subtraction" \
+   "$(tr -d '\r' < "$TMP/fold.asm" | grep -c '^  sub eax, 5$')" "1"
+eq "and subtracting one is an addition" \
+   "$(tr -d '\r' < "$TMP/fold.asm" | grep -c '^  add eax, 5$')" "1"
+eq "a comparison against a variable is a memory operand" \
+   "$(tr -d '\r' < "$TMP/fold.asm" | grep -c '^  cmp eax, \[ebx+v_b\]$')" "1"
+eq "and a negated comparison declines the fold" \
+   "$(tr -d '\r' < "$TMP/fold.asm" | grep -c '^  neg ecx$')" "1"
+eq "division keeps its idiv" \
+   "$(tr -d '\r' < "$TMP/fold.asm" | grep -c '^  idiv ecx$')" "2"
+
+# the operator is read from the saved copy, not from eax: adv clobbers eax, and
+# an early version compared the wrong register and silently never folded `*`
+printf 'let z = 6;\nprint z * 3;\n' > "$TMP/fold.lang"
+lang_run "$TMP/fold.lang"
+out_is "a multiply folds after the operator has been saved" "18"
+
+# --- loop variables in registers (gate 8e): a `while` body that assigns one or
+# two scalars and calls nothing keeps them in esi and edi for the length of the
+# loop, so the loop body reads and writes registers instead of memory.
+section "8e. a loop keeps its variables in registers"
+
+cat > "$TMP/reg.lang" <<'REG'
+let s = 0;
+let i = 1;
+while i <= 100 {
+  s = s + i;
+  i = i + 1;
+}
+print s;
+REG
+lang_run "$TMP/reg.lang"
+out_is "a register loop computes the same sum" "5050"
+"$LD" "$TMP/lang.exe" < "$TMP/reg.lang" > "$TMP/reg.asm" 2>/dev/null
+regasm() { tr -d '\r' < "$TMP/reg.asm"; }
+eq "each promoted variable is loaded exactly once" \
+   "$(regasm | grep -c '^  mov esi, \[ebx+v_s\]$')$(regasm | grep -c '^  mov edi, \[ebx+v_i\]$')" "11"
+eq "the condition compares a register" \
+   "$(regasm | grep -c '^  cmp edi, 100$')" "1"
+eq "the addition is done in place, not through eax" \
+   "$(regasm | grep -c '^  add esi, edi$')" "1"
+eq "and so is the increment" \
+   "$(regasm | grep -c '^  add edi, 1$')" "1"
+eq "each variable is stored back exactly once" \
+   "$(regasm | grep -c '^  mov \[ebx+v_s\], esi$')$(regasm | grep -c '^  mov \[ebx+v_i\], edi$')" "11"
+eq "the loop body is five instructions" \
+   "$(regasm | sed -n '/^L1:$/,/^L2:$/p' | grep -c '^  ')" "5"
+
+# a call may clobber esi and edi, so a body with one is left exactly as it was
+cat > "$TMP/reg.lang" <<'REG'
+let i = 0;
+while i < 3 {
+  print i;
+  i = i + 1;
+}
+REG
+lang_run "$TMP/reg.lang"
+out_is "a body that prints still counts" "0|1|2"
+"$LD" "$TMP/lang.exe" < "$TMP/reg.lang" > "$TMP/reg.asm" 2>/dev/null
+eq "a call in the body declines the promotion" \
+   "$(regasm | sed -n '/^start:/,/^p_print:/p' | grep -c '^  mov esi, \[')" "0"
+eq "so the loop counter stays in memory" \
+   "$(regasm | grep -c '^  mov eax, \[ebx+v_i\]$')" "3"
+
+# a nested loop would want the same two registers, so only the inner one is done
+cat > "$TMP/reg.lang" <<'REG'
+let a = 0;
+let t = 0;
+while a < 3 {
+  let b = 0;
+  while b < 3 {
+    b = b + 1;
+    t = t + b;
+  }
+  a = a + 1;
+}
+print t;
+REG
+lang_run "$TMP/reg.lang"
+out_is "a nested loop still computes the right answer" "18"
+"$LD" "$TMP/lang.exe" < "$TMP/reg.lang" > "$TMP/reg.asm" 2>/dev/null
+eq "the outer loop declines and the inner one does not" \
+   "$(regasm | grep -c '^  mov esi, \[ebx+v_a\]$')$(regasm | grep -c '^  mov esi, \[ebx+v_b\]$')" "01"
+
+# an array in a function reaches itself through esi only when it is a local
+cat > "$TMP/reg.lang" <<'REG'
+let g[64];
+fn f(n) {
+  let i = 0;
+  while i < n {
+    g[i] = i;
+    i = i + 1;
+  }
+  return 0;
+}
+print f(8);
+print g[7];
+REG
+lang_run "$TMP/reg.lang"
+out_is "a global array can still be indexed from a promoted loop" "0|7"
+"$LD" "$TMP/lang.exe" < "$TMP/reg.lang" > "$TMP/reg.asm" 2>/dev/null
+eq "and the counter in that loop is a register" \
+   "$(regasm | grep -c '^  mov esi, \[ebp-4\]$')" "1"
+
+cat > "$TMP/reg.lang" <<'REG'
+fn f(n) {
+  let b[8];
+  let i = 0;
+  while i < n {
+    b[i] = i;
+    i = i + 1;
+  }
+  return b[1];
+}
+print f(4);
+REG
+lang_run "$TMP/reg.lang"
+out_is "a local array in a function still works" "1"
+"$LD" "$TMP/lang.exe" < "$TMP/reg.lang" > "$TMP/reg.asm" 2>/dev/null
+eq "but a local array declines the promotion" \
+   "$(regasm | grep -c '^  mov esi, \[ebp-4\]$')" "0"
+
+# a local declared inside the body goes out of scope at the brace, so the store
+# back after the loop would name a variable that no longer exists
+cat > "$TMP/reg.lang" <<'REG'
+let i = 0;
+let s = 0;
+while i < 4 {
+  let x = i * 3;
+  s = s + x;
+  i = i + 1;
+}
+print s;
+REG
+lang_run "$TMP/reg.lang"
+out_is "a variable declared inside the body is left in memory" "18"
+"$LD" "$TMP/lang.exe" < "$TMP/reg.lang" > "$TMP/reg.asm" 2>/dev/null
+eq "and is not promoted" \
+   "$(regasm | grep -c '^  mov e[ds]i, \[ebx+v_x\]$')" "0"
+
+# only two registers are in reach: a third assigned variable stays in memory,
+# and the program is still right
+cat > "$TMP/reg.lang" <<'REG'
+let p = 0;
+let q = 0;
+let r = 0;
+while p < 5 {
+  p = p + 1;
+  q = q + p;
+  r = r + q;
+}
+print p;
+print q;
+print r;
+REG
+lang_run "$TMP/reg.lang"
+out_is "a third assigned variable stays in memory and is still right" "5|15|35"
+"$LD" "$TMP/lang.exe" < "$TMP/reg.lang" > "$TMP/reg.asm" 2>/dev/null
+eq "exactly two loads happen before the loop" \
+   "$(regasm | sed -n '/^L1:$/q;p' | grep -c '^  mov e[ds]i, \[')" "2"
+
+# the same code on the other container: the promotion does not care which
+{ printf 'target linux;\n'; cat "$TMP/reg.lang"; } > "$TMP/reg.elf.lang"
+"$LD" "$TMP/lang.exe" < "$TMP/reg.elf.lang" > "$TMP/reg.elf.asm" 2>/dev/null
+eq "the ELF target promotes the same loop" \
+   "$(tr -d '\r' < "$TMP/reg.elf.asm" | sed -n '/^L1:$/q;p' | grep -c '^  mov e[ds]i, \[')" "2"
+
+# a function whose loop holds esi and edi must not disturb its caller, and a
+# caller must not expect them to survive a call
+cat > "$TMP/reg.lang" <<'REG'
+fn f(n) {
+  let i = 0;
+  let s = 0;
+  while i < n {
+    s = s + i;
+    i = i + 1;
+  }
+  return s;
+}
+print f(3) + f(4);
+REG
+lang_run "$TMP/reg.lang"
+out_is "the registers do not leak out of a function" "9"
+
 # --- the peephole (gate 4d): a store followed by a load of the same slot
 section "8b. the emitter drops loads it has just made redundant"
 
@@ -453,8 +663,8 @@ count_ins() {
 # operand is built in ecx instead of over the machine stack.  Each of those is
 # a different change; the number here is the total, and the two sections below
 # are the ones that say which change did what.
-eq "the fixture costs 45 instructions, down from 72 before gate 4" \
-   "$(count_ins "$TMP/heavy.asm")" "45"
+eq "the fixture costs 38 instructions, down from 72 before gate 4" \
+   "$(count_ins "$TMP/heavy.asm")" "38"
 eq "and no emitted store is followed by a load of the same slot" \
    "$(tr -d '\r' < "$TMP/heavy.asm" | awk '
         /^p_mul:/ { exit }
@@ -484,10 +694,10 @@ lang_run "$TMP/leaf.lang"
 out_is "a function computing n - 1 still returns 40" "40"
 "$LD" "$TMP/lang.exe" < "$TMP/leaf.lang" > "$TMP/leaf.asm" 2>/dev/null
 body() { tr -d '\r' < "$1" | awk '/^p_sub1:/ { on = 1 } on { print } /^L2:/ { exit }'; }
-eq "a literal right operand is one mov ecx" \
-   "$(body "$TMP/leaf.asm" | grep -c '^  mov ecx, 1$')" "1"
-eq "and the subtraction is one instruction" \
-   "$(body "$TMP/leaf.asm" | grep -c '^  sub eax, ecx$')" "1"
+eq "a literal right operand folds into the subtraction" \
+   "$(body "$TMP/leaf.asm" | grep -c '^  sub eax, 1$')" "1"
+eq "and no value is passed through ecx to do it" \
+   "$(body "$TMP/leaf.asm" | grep -c '^  mov ecx')" "0"
 eq "with no push eax left in the body" \
    "$(body "$TMP/leaf.asm" | grep -c '^  push eax$')" "0"
 eq "and no pop eax" \
@@ -497,8 +707,8 @@ printf 'let a = 5;\nlet b = 7;\nprint a + b;\n' > "$TMP/leaf.lang"
 lang_run "$TMP/leaf.lang"
 out_is "a variable right operand still adds up" "12"
 "$LD" "$TMP/lang.exe" < "$TMP/leaf.lang" > "$TMP/leaf.asm" 2>/dev/null
-eq "a variable right operand loads straight into ecx" \
-   "$(tr -d '\r' < "$TMP/leaf.asm" | grep -c '^  mov ecx, \[ebx+v_b\]$')" "1"
+eq "a variable right operand becomes a memory operand" \
+   "$(tr -d '\r' < "$TMP/leaf.asm" | grep -c '^  add eax, \[ebx+v_b\]$')" "1"
 
 # a right operand that is a whole term keeps its operators: `a + b * c` must
 # not become `(a + b) * c`, which is what consuming only `b` would have done
@@ -519,10 +729,12 @@ fib_body() { tr -d '\r' < "$1" | awk '/^p_fib:/ { on = 1 } on { print } /^L2:/ {
 eq "with two calls, exactly one result is pushed" \
    "$(fib_body "$TMP/leaf.asm" | grep -c '^  push eax$')" "3"
 eq "and popped once" "$(fib_body "$TMP/leaf.asm" | grep -c '^  pop eax$')" "1"
-# the comparison's 2 and both n - k arguments are literals, so all three are
-# built in ecx: only the two call results need the stack at all
-eq "while the comparison and both arguments are stack-free literals" \
-   "$(fib_body "$TMP/leaf.asm" | grep -c '^  mov ecx, [0-9]*$')" "3"
+# the comparison and both n - k arguments are literals, so all three become
+# operands: only the two call results touch the stack at all
+eq "the comparison folds to cmp eax, 2" \
+   "$(fib_body "$TMP/leaf.asm" | grep -c '^  cmp eax, 2$')" "1"
+eq "and both arguments fold into their subtractions" \
+   "$(fib_body "$TMP/leaf.asm" | grep -c '^  sub eax, [12]$')" "2"
 
 # evaluation order is left to right, and a leaf on the right must not be read
 # before a call on the left has run

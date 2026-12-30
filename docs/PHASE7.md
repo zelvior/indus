@@ -376,10 +376,86 @@ drift.
 | --- | ---: | --- |
 | `bootstrap/indus.exe` | 14 848 B | +512: the new operand kind's encoder |
 | `bootstrap/indus` | 24 576 B | unchanged |
-| `lang.exe` (from `stage3/lang.indus`) | 41 472 B | +512 for 4e's encoder, +512 for the leaf operand |
+| `lang.exe` (from `stage3/lang.indus`) | 45 568 B | +512 for 4e's encoder, +512 for the leaf operand, +4 096 for 4.4 |
 
 Both shipped images still rebuild each other byte for byte, and each still
 rebuilds itself with `as` and `ld` removed from `PATH`.
+
+### 4.4 Loop variables in registers
+
+The leaf operand made one operator cheap.  It did not change the fact that every
+*statement* reloads everything: `loop`'s body was still
+
+```
+L1: mov eax, [ebx+v_i]
+    cmp eax, 20000000
+    jg L2
+    mov eax, [ebx+v_s]
+    add eax, [ebx+v_i]
+    mov [ebx+v_s], eax
+    ...
+    mov eax, [ebx+v_i]
+    add eax, 1
+    mov [ebx+v_i], eax
+    jmp L1
+```
+
+eleven instructions for a counter, an accumulator and a bound.  A register
+allocator is the general answer and it is a codegen rewrite; the honest narrow
+answer is the shape the benchmarks are actually made of: a `while` body that
+assigns one or two scalars and calls nothing keeps them in `esi` and `edi` for
+the length of the loop.
+
+```
+  mov esi, [ebx+v_s]
+  mov edi, [ebx+v_i]
+L1: cmp edi, 100
+    jg L2
+    add esi, edi
+    add edi, 1
+    jmp L1
+L2: mov [ebx+v_s], esi
+    mov [ebx+v_i], edi
+```
+
+Five instructions per trip instead of eleven, and no memory traffic at all in
+the body.  Three pieces make it work:
+
+* **A scan, not a guess.**  Before compiling the loop, the compiler walks the
+  region from the condition to the matching `}` and promotes the variables the
+  loop *assigns*, up to two.  It refuses — leaving the loop byte-for-byte as it
+  was — on anything that could observe or clobber the registers behind its
+  back: a call (`(` straight after a name), `print`, `return`, a nested `while`,
+  a string literal, an index into a *local* array (a local array reaches itself
+  through `esi`), and any variable declared by `let` inside the body, because
+  such a local goes out of scope at the brace and the store back happens after
+  it.  A global array, even indexed inside a function, is reached with `eax`
+  alone, so it is allowed.
+* **Three places that read a variable.**  The read path emits `mov eax, esi`; a
+  leaf operand emits `mov ecx, esi` or `add esi, edi`; a comparison emits
+  `cmp esi, 100`.  Each of them asks the same promotion table, which compares
+  the name *and* whether it resolves to a local of the current function, so a
+  local and a global spelled the same are not confused.
+* **In-place assignment.**  `s = s + i` is not a load, an add and a store: when
+  the left side is the variable being assigned and the right side is that
+  variable and one leaf, the operator is done on the register — `add esi, edi`.
+  The same lookahead serves a loop condition: `<promoted var> <rel> <leaf>` is
+  one `cmp` and one branch.  Anything else — a negated leaf, a right side that
+  is a whole expression, a different left operand — restores the source position
+  having emitted nothing and takes the old path.
+
+Measured interleaved against the compiler of `c95a1ef` in one session, elf32,
+minimum of seven rounds, with `gcc -O2` as the drift control: `loop` 19.30 →
+12.06 ms (−38 %), `array` 17.88 → 14.37 ms (−20 %), `fib` 51.77 → 51.62 ms
+(unchanged, and it should be: `fib` has no loop).  `BENCHMARKS.md` has the full
+tables.  Two bugs the suites caught while it was being built are worth writing
+down because they are the shape of the risk: the first draft emitted the folded
+operand *and* the caller's original operator, and the promotion table looked up
+locals with a stale address buffer, so every local read fell back to memory and
+`sort` in the array benchmark still worked — one instruction slower than it
+should have been rather than wrong.  The wrong-answer bug, `collatz` returning
+90 steps instead of 111, came from dispatching on the leaf *kind* instead of the
+register index.
 
 ## 5. Gate 5 — the bootstrap floor, and why it is still there
 
@@ -400,7 +476,7 @@ bootstrap. So the gate shipped the honest part instead:
 * `tests/phase5.sh` (28 checks) pins the floor's hash, size and error-code count,
   proves the "above the floor, no assembler" property twice more, proves the
   floor still rebuilds bit-identically with binutils, and pins the census
-  (1 981 / 2 278 instruction lines, 29 mnemonics) so the blocker in
+  (1 981 / 2 965 instruction lines, 29 mnemonics) so the blocker in
   `docs/PHASE5.md` cannot stop being true quietly;
 * nothing named `seed2` exists in the tree, and the suite fails if one appears
   without the documents that would have to describe it.
@@ -417,10 +493,10 @@ The ladder is therefore: hand bytes → binutils → **everything above is Indus
 | `tests/phase3.sh` | 173 |
 | `tests/phase4.sh` | 67 |
 | `tests/phase5.sh` | 28 |
-| `tests/phase6.sh` | 269 |
+| `tests/phase6.sh` | 301 |
 | `tests/phase7.sh` | 60 |
 | `tests/elf_rules.sh` | 84 |
-| **total** | **1 264**, 0 failed |
+| **total** | **1 296**, 0 failed |
 
 Nothing in this document claims a result that a suite does not check, and nothing
 here says anything about real Windows or real XP: the pe32 side of every

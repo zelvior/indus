@@ -1290,6 +1290,18 @@ us_s_late:
   call use_add
 us_s_done:
   lea esi, [ebx+namebuf]
+  call promo_look
+  cmp eax, 0
+  je gp_plain
+  lea esi, [ebx+r_ldesi]
+  cmp eax, 1
+  je gp_reg
+  lea esi, [ebx+r_ldedi]
+gp_reg:
+  call eline
+  ret
+gp_plain:
+  lea esi, [ebx+namebuf]
   call set_addr
   call peep_hit
   cmp eax, 0
@@ -1496,12 +1508,29 @@ gp_err:
 # catches: consuming `n` there would leave `- 1 - i` to be read as a statement.
 leaf_ecx:
   mov eax, 1
-  mov [ebx+lmode], eax
-  jmp le_start
+  mov [ebx+lguard], eax
+  call rhs_parse
+  cmp eax, 0
+  je le_no
+  jmp le_emit
 leaf_ecc:
   mov eax, 2
-  mov [ebx+lmode], eax
-le_start:
+  mov [ebx+lguard], eax
+  call rhs_parse
+  cmp eax, 0
+  je le_no
+  jmp le_emit
+
+# rhs_parse reads one leaf-shaped right operand -- a literal, or the name of a
+# declared scalar -- into lnum or addrname, and checks the character after it
+# against the guard level in lguard (1: a term follows, so `*` `/` `%` belong to
+# the caller's own parse of it; 2: an expression follows, so `+` and `-` do
+# too).  It emits nothing: on 0 the source position is put back and the caller
+# falls back to the stack, so declining costs no output to repair.
+#
+# lneg records a leading unary minus, which is what lets `x + -5` become
+# `sub eax, 5` instead of a negate.
+rhs_parse:
   mov eax, [ebx+pos]
   mov [ebx+lpos], eax
   mov eax, [ebx+lineno]
@@ -1542,8 +1571,20 @@ le_name:
   jne le_fail
   lea esi, [ebx+namebuf]
   call set_addr
+  mov eax, 0
+  mov [ebx+lreg], eax
+  lea esi, [ebx+namebuf]
+  call promo_look
+  cmp eax, 0
+  je le_mem
+  mov [ebx+lreg], eax
+  mov eax, 2
+  mov [ebx+lkind], eax
+  jmp le_after_shape
+le_mem:
   mov eax, 1
   mov [ebx+lkind], eax
+le_after_shape:
 le_check:
   call skipws
   call peek
@@ -1553,34 +1594,14 @@ le_check:
   je le_fail
   cmp eax, 37
   je le_fail
-  mov ecx, [ebx+lmode]
+  mov ecx, [ebx+lguard]
   cmp ecx, 2
-  jne le_shape
+  jne le_ok
   cmp eax, 43
   je le_fail
   cmp eax, 45
   je le_fail
-le_shape:
-  mov eax, [ebx+lkind]
-  cmp eax, 0
-  jne le_emit_name
-  mov eax, [ebx+lnum]
-  lea esi, [ebx+r_meci]
-  call elinen
-  jmp le_tail
-le_emit_name:
-  lea esi, [ebx+r_mecl]
-  call puts
-  call put_addr
-  lea esi, [ebx+r_rb]
-  call eline
-le_tail:
-  mov eax, [ebx+lneg]
-  cmp eax, 0
-  je le_yes
-  lea esi, [ebx+r_negecx]
-  call eline
-le_yes:
+le_ok:
   mov eax, 1
   ret
 le_fail:
@@ -1588,6 +1609,339 @@ le_fail:
   mov [ebx+pos], eax
   mov eax, [ebx+lline]
   mov [ebx+lineno], eax
+  mov eax, 0
+  ret
+
+# le_emit builds the leaf in ecx, which is what a right operand that cannot be
+# folded into the operator itself still needs.
+le_emit:
+  mov eax, [ebx+lkind]
+  cmp eax, 0
+  jne leo_name
+  mov eax, [ebx+lnum]
+  lea esi, [ebx+r_meci]
+  call elinen
+  jmp leo_tail
+leo_reg:
+  lea esi, [ebx+r_meced]
+  cmp eax, 1
+  jne leo_regl
+  lea esi, [ebx+r_meces]
+leo_regl:
+  call eline
+  jmp leo_tail
+leo_name:
+  mov eax, [ebx+lkind]
+  cmp eax, 2
+  jne leo_mem
+  mov eax, [ebx+lreg]
+  jmp leo_reg
+leo_mem:
+  mov eax, [ebx+lkind]
+  lea esi, [ebx+r_mecl]
+  call puts
+  call put_addr
+  lea esi, [ebx+r_rb]
+  call eline
+leo_tail:
+  mov eax, [ebx+lneg]
+  cmp eax, 0
+  je leo_yes
+  lea esi, [ebx+r_negecx]
+  call eline
+leo_yes:
+  mov eax, 1
+  ret
+le_no:
+  mov eax, 0
+  ret
+
+# emit_regop writes `<add|sub|cmp> <reg>, <operand>` for an operation done
+# in place.  rop3 is 1 for add, 2 for sub, 3 for cmp; lreg2 is the destination
+# register (1 = esi, 2 = edi) and the operand comes from the leaf already
+# parsed into lkind/lnum/addrname/lreg.  The pieces are emitted as fragments
+# because there are only a handful of them, and a table of every combination
+# would be sixteen strings that all say the same thing.
+emit_regop:
+  mov eax, [ebx+rop3]
+  cmp eax, 2
+  je er_sub
+  cmp eax, 3
+  je er_cmp
+  lea esi, [ebx+r_fadd]
+  jmp er_pre
+er_sub:
+  lea esi, [ebx+r_fsub]
+  jmp er_pre
+er_cmp:
+  lea esi, [ebx+r_fcmp]
+er_pre:
+  call puts
+  mov eax, [ebx+lreg2]
+  cmp eax, 1
+  jne er_dedi
+  lea esi, [ebx+r_esi]
+  jmp er_dgo
+er_dedi:
+  lea esi, [ebx+r_edi]
+er_dgo:
+  call puts
+  lea esi, [ebx+r_comma]
+  call puts
+  mov eax, [ebx+lkind]
+  cmp eax, 0
+  je er_imm
+  cmp eax, 2
+  je er_reg
+  lea esi, [ebx+r_fob]
+  call puts
+  call put_addr
+  lea esi, [ebx+r_rb]
+  call puts
+  call nl
+  ret
+er_reg:
+  mov eax, [ebx+lreg]
+  cmp eax, 1
+  jne er_regd
+  lea esi, [ebx+r_esi]
+  jmp er_reggo
+er_regd:
+  lea esi, [ebx+r_edi]
+er_reggo:
+  call puts
+  call nl
+  ret
+er_imm:
+  mov eax, [ebx+lnum]
+  call putnum
+  call nl
+  ret
+
+# selfop compiles the hot shape `v = v <op> <leaf>` in place when `v` is in a
+# register: `s = s + i` is `add esi, edi`, not a load, an add and a store.  It
+# runs where the right-hand side would be parsed, and on any doubt -- a
+# different left operand, an operator that is not + or -, a leaf that is not
+# the whole right side -- it puts the source position back and returns 0
+# without having emitted anything.
+selfop:
+  lea esi, [ebx+destbuf]
+  call promo_look
+  cmp eax, 0
+  je so_no
+  mov [ebx+lreg2], eax
+  mov eax, [ebx+pos]
+  mov [ebx+psave], eax
+  call skipws
+  call readname
+  cmp eax, 0
+  je so_undo
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+destbuf]
+  call scmp
+  cmp eax, 0
+  je so_undo
+  call skipws
+  call peek
+  cmp eax, 43
+  je so_op
+  cmp eax, 45
+  jne so_undo
+so_op:
+  mov [ebx+rop], eax
+  call adv
+  mov eax, 2
+  mov [ebx+lguard], eax
+  call rhs_parse
+  cmp eax, 0
+  je so_undo
+  call skipws
+  call peek
+  cmp eax, 59
+  jne so_undo
+  mov eax, 1
+  mov [ebx+rop3], eax
+  mov eax, [ebx+rop]
+  cmp eax, 43
+  jne so_is_sub
+  mov eax, [ebx+lneg]
+  cmp eax, 0
+  je so_emit
+  mov eax, 2
+  mov [ebx+rop3], eax
+  jmp so_emit
+so_is_sub:
+  mov eax, [ebx+lneg]
+  cmp eax, 0
+  je so_sub_set
+so_emit:
+  call emit_regop
+  mov eax, 1
+  ret
+so_sub_set:
+  mov eax, 2
+  mov [ebx+rop3], eax
+  call emit_regop
+  mov eax, 1
+  ret
+so_undo:
+  mov eax, [ebx+psave]
+  mov [ebx+pos], eax
+so_no:
+  mov eax, 0
+  ret
+
+# rhs_alu folds the right operand into the operator itself: `x + 5` becomes
+# `add eax, 5` and `x + y` becomes `add eax, [v_y]`, one instruction instead of
+# the three the ecx path costs.  rop holds the operator ('+' or '-').  A
+# negated leaf swaps the operator instead of needing a negative immediate, so
+# `x + -5` is `sub eax, 5` and `x - -y` is `add eax, [v_y]`.
+rhs_alu:
+  mov eax, 1
+  mov [ebx+lguard], eax
+  call rhs_parse
+  cmp eax, 0
+  je ra_no
+  mov eax, [ebx+rop]
+  cmp eax, 43
+  jne ra_is_sub
+  mov eax, [ebx+lneg]
+  cmp eax, 0
+  jne ra_as_sub
+  jmp ra_as_add
+ra_is_sub:
+  mov eax, [ebx+lneg]
+  cmp eax, 0
+  je ra_as_sub
+ra_as_add:
+  mov eax, [ebx+lkind]
+  cmp eax, 2
+  je ra_addreg
+  cmp eax, 0
+  jne ra_addm
+  lea esi, [ebx+r_addi]
+  jmp ra_num
+ra_addm:
+  lea esi, [ebx+r_addm]
+  jmp ra_mem
+ra_as_sub:
+  mov eax, [ebx+lkind]
+  cmp eax, 2
+  je ra_subreg
+  cmp eax, 0
+  jne ra_subm
+  lea esi, [ebx+r_subi]
+  jmp ra_num
+ra_subm:
+  lea esi, [ebx+r_subm]
+ra_mem:
+  call puts
+  call put_addr
+  lea esi, [ebx+r_rb]
+  call eline
+  mov eax, 1
+  ret
+ra_addreg:
+  lea esi, [ebx+r_added]
+  mov eax, [ebx+lreg]
+  cmp eax, 1
+  jne ra_reggo
+  lea esi, [ebx+r_addes]
+  jmp ra_reggo
+ra_subreg:
+  lea esi, [ebx+r_subed]
+  mov eax, [ebx+lreg]
+  cmp eax, 1
+  jne ra_reggo
+  lea esi, [ebx+r_subes]
+ra_reggo:
+  call eline
+  mov eax, 1
+  ret
+ra_num:
+  mov eax, [ebx+lnum]
+  call elinen
+  mov eax, 1
+  ret
+ra_no:
+  mov eax, 0
+  ret
+
+# rhs_cmp is the comparison's version: `cmp eax, <imm>` or `cmp eax, [v_y]`.
+# A negated leaf is declined (a relation cannot be swapped by negating one
+# side), so `x < -5` still goes through the ecx path.
+rhs_cmp:
+  mov eax, 2
+  mov [ebx+lguard], eax
+  call rhs_parse
+  cmp eax, 0
+  je rc_no
+  mov eax, [ebx+lneg]
+  cmp eax, 0
+  jne rc_undo
+  mov eax, [ebx+lkind]
+  cmp eax, 2
+  je rc_reg
+  cmp eax, 0
+  jne rc_mem
+  mov eax, [ebx+lnum]
+  lea esi, [ebx+r_cmpi]
+  call elinen
+  mov eax, 1
+  ret
+rc_reg:
+  lea esi, [ebx+r_cmped]
+  mov eax, [ebx+lreg]
+  cmp eax, 1
+  jne rc_reggo
+  lea esi, [ebx+r_cmpes]
+rc_reggo:
+  call eline
+  mov eax, 1
+  ret
+rc_mem:
+  lea esi, [ebx+r_cmpm]
+  call puts
+  call put_addr
+  lea esi, [ebx+r_rb]
+  call eline
+  mov eax, 1
+  ret
+rc_undo:
+  mov eax, [ebx+lpos]
+  mov [ebx+pos], eax
+  mov eax, [ebx+lline]
+  mov [ebx+lineno], eax
+rc_no:
+  mov eax, 0
+  ret
+
+# rhs_mul replaces `call p_mul` with one `imul eax, eax, <imm>` when the right
+# operand of `*` is a literal.  A variable is left to the ecx path: the
+# two-operand imul does not take a memory source in this subset.
+rhs_mul:
+  mov eax, 1
+  mov [ebx+lguard], eax
+  call rhs_parse
+  cmp eax, 0
+  je rm_no
+  mov eax, [ebx+lkind]
+  cmp eax, 0
+  jne rm_undo
+  mov eax, [ebx+lneg]
+  cmp eax, 0
+  jne rm_undo
+  mov eax, [ebx+lnum]
+  lea esi, [ebx+r_muli]
+  call elinen
+  mov eax, 1
+  ret
+rm_undo:
+  mov eax, [ebx+lpos]
+  mov [ebx+pos], eax
+  mov eax, [ebx+lline]
+  mov [ebx+lineno], eax
+rm_no:
   mov eax, 0
   ret
 
@@ -1605,7 +1959,17 @@ gt_loop:
   ret
 gt_op:
   push eax
+  mov [ebx+rop], eax
   call adv
+  mov eax, [ebx+rop]
+  cmp eax, 42
+  jne gt_no_mul
+  call rhs_mul
+  cmp eax, 0
+  je gt_no_mul
+  pop eax
+  jmp gt_loop
+gt_no_mul:
   call leaf_ecx
   cmp eax, 0
   jne gt_have
@@ -1648,7 +2012,14 @@ ge_loop:
   ret
 ge_op:
   push eax
+  mov [ebx+rop], eax
   call adv
+  call rhs_alu
+  cmp eax, 0
+  je ge_no_alu
+  pop eax
+  jmp ge_loop
+ge_no_alu:
   call leaf_ecx
   cmp eax, 0
   jne ge_have
@@ -1900,12 +2271,78 @@ gencond:
   call gencond_leaf
   ret
 
+# condreg compiles `<promoted var> <rel> <leaf>` straight into
+# `cmp <reg>, <operand>` and the branch, which is what a loop condition is
+# nine times out of ten.  Anything else -- a negated leaf, which a relation
+# cannot absorb, an operand that is a whole expression, a non-promoted left
+# side -- restores the position and returns 0, having emitted nothing.
+condreg:
+  mov eax, [ebx+prn]
+  cmp eax, 0
+  je cr_no
+  mov eax, [ebx+pos]
+  mov [ebx+psave], eax
+  call skipws
+  call readname
+  cmp eax, 0
+  je cr_undo
+  lea esi, [ebx+namebuf]
+  call promo_look
+  cmp eax, 0
+  je cr_undo
+  mov [ebx+lreg2], eax
+  call parse_rel
+  cmp ecx, 0
+  je cr_undo
+  push ecx
+  mov eax, 2
+  mov [ebx+lguard], eax
+  call rhs_parse
+  cmp eax, 0
+  je cr_popundo
+  mov eax, [ebx+lneg]
+  cmp eax, 0
+  jne cr_popundo
+  call skipws
+  call peek
+  cmp eax, 123
+  jne cr_popundo
+  mov eax, 3
+  mov [ebx+rop3], eax
+  call emit_regop
+  pop ecx
+  mov eax, [ebx+condpol]
+  cmp eax, 0
+  jne cr_keep
+  call cond_neg_cc
+cr_keep:
+  mov eax, [ebx+condlbl]
+  call emit_cc
+  mov eax, 1
+  ret
+cr_popundo:
+  pop ecx
+cr_undo:
+  mov eax, [ebx+psave]
+  mov [ebx+pos], eax
+cr_no:
+  mov eax, 0
+  ret
+
 gencond_leaf:
+  call condreg
+  cmp eax, 0
+  jne gcl_done
   call genexpr
   call parse_rel
   cmp ecx, 0
   je gcl_value
   push ecx
+  call rhs_cmp
+  cmp eax, 0
+  je gcl_leaf
+  jmp gcl_flags
+gcl_leaf:
   call leaf_ecc
   cmp eax, 0
   jne gcl_cmp
@@ -1919,6 +2356,7 @@ gencond_leaf:
 gcl_cmp:
   lea esi, [ebx+r_cmp]
   call eline
+gcl_flags:
   pop ecx
   mov eax, [ebx+condpol]
   cmp eax, 0
@@ -1927,6 +2365,8 @@ gcl_cmp:
 gcl_keep:
   mov eax, [ebx+condlbl]
   call emit_cc
+  ret
+gcl_done:
   ret
 gcl_value:
   lea esi, [ebx+r_cmp0]
@@ -1983,6 +2423,11 @@ gencmp:
   cmp ecx, 0
   je gc_done
   push ecx
+  call rhs_cmp
+  cmp eax, 0
+  je gc_leaf
+  jmp gc_flags
+gc_leaf:
   call leaf_ecc
   cmp eax, 0
   jne gc_cmp
@@ -1996,6 +2441,7 @@ gencmp:
 gc_cmp:
   lea esi, [ebx+r_cmp]
   call eline
+gc_flags:
   lea esi, [ebx+r_zero]
   call eline
   call newlabel
@@ -2131,8 +2577,12 @@ ua_s_late:
 ua_s_done:
   mov edx, 61
   call expect
+  call selfop
+  cmp eax, 0
+  jne ua_s_put
   call genor
   call store
+ua_s_put:
   call expect_semi
   mov eax, 0
   ret
@@ -2182,8 +2632,443 @@ ua_stored:
   mov eax, 0
   ret
 
+# ------------------------------------------------ loop variables in registers
+# A `while` body whose variables never leave it can keep them in registers for
+# the length of the loop.  This is not a general register allocator: it is the
+# one shape the benchmarks are made of, done soundly.
+#
+# The rule.  Before compiling a `while`, promo_scan walks the region from the
+# condition to the matching `}` and promotes up to two scalar variables that the
+# loop *assigns*.  It refuses, leaving the loop exactly as it was, when the body
+# contains anything that could observe or clobber a register behind the
+# compiler's back:
+#
+#   * a call -- `(` straight after a name.  Every routine, including the
+#     generated p_print and p_str0, may clobber esi and edi.  A `(` after an
+#     operator is grouping, which changes nothing, and `*` on two variables is
+#     only `imul eax, ecx` inside p_mul, which touches neither;
+#   * a `[` on a *local* array inside a function, because a local array reaches
+#     itself through esi (`mov esi, ebp`, `sub esi, <bytes>`.  A global array,
+#     even one indexed inside a function, is reached with eax alone -- the
+#     gate-4e form is `mov eax, [ebx+v_a+eax*4]` -- so it is allowed;
+#   * `print` (a call), `return` (which would leave without storing back),
+#     a nested `while` (which would want the same registers), and any string
+#     literal (which is built through edi);
+#   * a variable declared by `let` inside the body, because such a local goes
+#     out of scope at the closing brace, and the store back happens after it.
+#
+# Then the code is: load each promoted variable once before the loop, read and
+# write it in its register inside, store it back once after the exit label.  The
+# only way out of the body is the exit label, because the subset has no break,
+# no continue and -- by the rule above -- no return inside a promoted loop.
+#
+# Name matching compares the name *and* whether it resolves to a local of the
+# current function, so a local and a global spelled the same are not confused.
+promo_ch:
+  mov eax, [ebx+pcur]
+  cmp eax, [ebx+srclen]
+  jae pch_end
+  lea edi, [ebx+src]
+  add edi, eax
+  movzx eax, [edi]
+  ret
+pch_end:
+  mov eax, 0
+  ret
+
+# promo_prev is the last character before pcur that is not a space or a tab:
+# a `(` that follows a name is a call, one that follows an operator is only
+# grouping.
+promo_prev:
+  mov ecx, [ebx+pcur]
+pvp_loop:
+  cmp ecx, 0
+  je pvp_none
+  dec ecx
+  lea edi, [ebx+src]
+  add edi, ecx
+  movzx eax, [edi]
+  cmp eax, 32
+  je pvp_loop
+  cmp eax, 9
+  je pvp_loop
+  ret
+pvp_none:
+  mov eax, 0
+  ret
+
+promo_adv:
+  mov eax, [ebx+pcur]
+  inc eax
+  mov [ebx+pcur], eax
+  ret
+
+promo_idc:
+  cmp eax, 95
+  je pidc_yes
+  cmp eax, 48
+  jb pidc_no
+  cmp eax, 57
+  jbe pidc_yes
+  cmp eax, 65
+  jb pidc_no
+  cmp eax, 90
+  jbe pidc_yes
+  cmp eax, 97
+  jb pidc_no
+  cmp eax, 122
+  jbe pidc_yes
+pidc_no:
+  mov eax, 0
+  ret
+pidc_yes:
+  mov eax, 1
+  ret
+
+promo_word:
+  mov eax, 0
+  mov [ebx+namelen], eax
+pwd_loop:
+  call promo_ch
+  call promo_idc
+  cmp eax, 0
+  je pwd_done
+  call promo_ch
+  mov ecx, [ebx+namelen]
+  cmp ecx, 15
+  jae pwd_skip
+  lea edi, [ebx+nbuf]
+  add edi, ecx
+  mov [edi], al
+  inc ecx
+  mov [ebx+namelen], ecx
+pwd_skip:
+  call promo_adv
+  jmp pwd_loop
+pwd_done:
+  mov ecx, [ebx+namelen]
+  lea edi, [ebx+nbuf]
+  add edi, ecx
+  mov eax, 0
+  mov [edi], al
+  ret
+
+promo_add:
+  lea esi, [ebx+nbuf]
+  lea edi, [ebx+namebuf]
+  call scopy
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+addrname]
+  call scopy
+  mov eax, 0
+  mov [ebx+plocal], eax
+  call findlocal
+  cmp eax, 0
+  je pca_glob
+  mov eax, 1
+  mov [ebx+plocal], eax
+pca_glob:
+  mov eax, [ebx+prn]
+  cmp eax, 1
+  je pca_one
+  cmp eax, 0
+  jne pca_out
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+pr0n]
+  call scopy
+  mov eax, [ebx+plocal]
+  mov [ebx+pr0l], eax
+  mov eax, 1
+  mov [ebx+prn], eax
+  ret
+pca_one:
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+pr0n]
+  call scmp
+  cmp eax, 0
+  jne pca_out
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+pr1n]
+  call scopy
+  mov eax, [ebx+plocal]
+  mov [ebx+pr1l], eax
+  mov eax, 2
+  mov [ebx+prn], eax
+pca_out:
+  ret
+
+promo_cand:
+  call promo_word
+  lea esi, [ebx+nbuf]
+  lea edi, [ebx+k_let]
+  call scmp
+  cmp eax, 0
+  je pcnd_notlet
+  mov eax, 1
+  mov [ebx+plet], eax
+  ret
+pcnd_notlet:
+  mov eax, [ebx+plet]
+  cmp eax, 0
+  je pcnd_kw
+  mov eax, 0
+  mov [ebx+plet], eax
+  ret
+pcnd_kw:
+  lea esi, [ebx+nbuf]
+  lea edi, [ebx+k_print]
+  call scmp
+  cmp eax, 0
+  jne psc_bad
+  lea esi, [ebx+nbuf]
+  lea edi, [ebx+k_return]
+  call scmp
+  cmp eax, 0
+  jne psc_bad
+  lea esi, [ebx+nbuf]
+  lea edi, [ebx+k_while]
+  call scmp
+  cmp eax, 0
+  jne psc_bad
+  mov eax, [ebx+pcur]
+  mov [ebx+psave2], eax
+pcnd_sp:
+  call promo_ch
+  cmp eax, 32
+  je pcnd_spadv
+  cmp eax, 9
+  je pcnd_spadv
+  jmp pcnd_eq
+pcnd_spadv:
+  call promo_adv
+  jmp pcnd_sp
+pcnd_eq:
+  cmp eax, 61
+  jne pcnd_back
+  call promo_adv
+  call promo_ch
+  cmp eax, 61
+  je pcnd_back
+  call promo_add
+  ret
+pcnd_back:
+  mov eax, [ebx+psave2]
+  mov [ebx+pcur], eax
+  ret
+
+promo_scan:
+  mov eax, [ebx+pos]
+  mov [ebx+psave], eax
+  mov [ebx+pcur], eax
+  mov eax, [ebx+lineno]
+  mov [ebx+prline], eax
+  mov eax, 0
+  mov [ebx+prn], eax
+  mov [ebx+prbad], eax
+  mov [ebx+pdepth], eax
+  mov [ebx+plet], eax
+psc_loop:
+  call promo_ch
+  cmp eax, 0
+  je psc_end
+  cmp eax, 123
+  je psc_open
+  cmp eax, 125
+  je psc_close
+  cmp eax, 34
+  je psc_bad
+  cmp eax, 40
+  je psc_paren
+  cmp eax, 91
+  je psc_brack
+  cmp eax, 35
+  je psc_comm
+  call promo_idc
+  cmp eax, 0
+  je psc_step
+  call promo_cand
+  jmp psc_loop
+psc_step:
+  call promo_adv
+  jmp psc_loop
+psc_open:
+  mov eax, [ebx+pdepth]
+  inc eax
+  mov [ebx+pdepth], eax
+  call promo_adv
+  jmp psc_loop
+psc_close:
+  mov eax, [ebx+pdepth]
+  dec eax
+  mov [ebx+pdepth], eax
+  mov [ebx+plocal], eax
+  call promo_adv
+  mov eax, [ebx+plocal]
+  cmp eax, 0
+  jne psc_loop
+  jmp psc_end
+psc_comm:
+  call promo_ch
+  cmp eax, 0
+  je psc_end
+  cmp eax, 10
+  je psc_step
+  call promo_adv
+  jmp psc_comm
+psc_paren:
+  call promo_prev
+  call promo_idc
+  cmp eax, 0
+  jne psc_bad
+  call promo_adv
+  jmp psc_loop
+psc_brack:
+  mov eax, [ebx+infn]
+  cmp eax, 0
+  je psc_brack_ok
+  lea esi, [ebx+nbuf]
+  lea edi, [ebx+addrname]
+  call scopy
+  call findlocal
+  cmp eax, 0
+  jne psc_bad
+psc_brack_ok:
+  call promo_adv
+  jmp psc_loop
+psc_bad:
+  mov eax, 1
+  mov [ebx+prbad], eax
+psc_end:
+  mov eax, [ebx+psave]
+  mov [ebx+pos], eax
+  mov eax, [ebx+prline]
+  mov [ebx+lineno], eax
+  ret
+
+promo_begin:
+  mov eax, [ebx+prbad]
+  cmp eax, 0
+  jne pb_none
+  mov eax, [ebx+prn]
+  cmp eax, 0
+  je pb_none
+  lea esi, [ebx+pr0n]
+  call set_addr
+  lea esi, [ebx+r_lesi]
+  call puts
+  call put_addr
+  lea esi, [ebx+r_rb]
+  call eline
+  mov eax, [ebx+prn]
+  cmp eax, 1
+  jbe pb_done
+  lea esi, [ebx+pr1n]
+  call set_addr
+  lea esi, [ebx+r_ledi]
+  call puts
+  call put_addr
+  lea esi, [ebx+r_rb]
+  call eline
+pb_done:
+  ret
+pb_none:
+  mov eax, 0
+  mov [ebx+prn], eax
+  ret
+
+promo_look:
+  mov eax, [ebx+prn]
+  cmp eax, 0
+  je pk_no
+  lea edi, [ebx+namebuf]
+  call scopy
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+pr0n]
+  call scmp
+  cmp eax, 0
+  je pk_s1
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+addrname]
+  call scopy
+  mov eax, 0
+  mov [ebx+plocal], eax
+  call findlocal
+  cmp eax, 0
+  je pk_z0
+  mov eax, 1
+pk_z0:
+  cmp eax, [ebx+pr0l]
+  jne pk_s1
+  mov eax, 1
+  ret
+pk_s1:
+  mov eax, [ebx+prn]
+  cmp eax, 2
+  jne pk_no
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+pr1n]
+  call scmp
+  cmp eax, 0
+  je pk_no
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+addrname]
+  call scopy
+  mov eax, 0
+  mov [ebx+plocal], eax
+  call findlocal
+  cmp eax, 0
+  je pk_z1
+  mov eax, 1
+pk_z1:
+  cmp eax, [ebx+pr1l]
+  jne pk_no
+  mov eax, 2
+  ret
+pk_no:
+  mov eax, 0
+  ret
+
+promo_end:
+  mov eax, [ebx+prn]
+  cmp eax, 0
+  je pe_done
+  lea esi, [ebx+pr0n]
+  call set_addr
+  lea esi, [ebx+r_stv]
+  call puts
+  call put_addr
+  lea esi, [ebx+r_stve]
+  call eline
+  mov eax, [ebx+prn]
+  cmp eax, 1
+  jbe pe_clear
+  lea esi, [ebx+pr1n]
+  call set_addr
+  lea esi, [ebx+r_stv]
+  call puts
+  call put_addr
+  lea esi, [ebx+r_stvd]
+  call eline
+pe_clear:
+  mov eax, 0
+  mov [ebx+prn], eax
+pe_done:
+  ret
+
 # store emits the assignment of eax into the variable named in namebuf.
 store:
+  lea esi, [ebx+destbuf]
+  call promo_look
+  cmp eax, 0
+  je st_plain
+  lea esi, [ebx+r_stesi]
+  cmp eax, 1
+  je st_reg
+  lea esi, [ebx+r_stedi]
+st_reg:
+  call eline
+  ret
+st_plain:
   lea esi, [ebx+destbuf]
   call set_addr
   lea esi, [ebx+r_stv]
@@ -2456,6 +3341,8 @@ pf_namlong:
   jmp err_namlong
 
 ps_while:
+  call promo_scan
+  call promo_begin
   call newlabel
   push eax                    # the loop top
   call putlab
@@ -2483,6 +3370,7 @@ gcw_done:
   call jmp_lab
   mov eax, [ebx+tmp2]
   call putlab
+  call promo_end
   mov eax, 0
   ret
 
@@ -3023,6 +3911,24 @@ lneg: dword 0
 lkind: dword 0
 lnum: dword 0
 lmode: dword 0
+lguard: dword 0
+rop: dword 0
+prn: dword 0
+plet: dword 0
+prbad: dword 0
+pcur: dword 0
+pdepth: dword 0
+psave: dword 0
+psave2: dword 0
+plocal: dword 0
+prline: dword 0
+pr0l: dword 0
+pr1l: dword 0
+pr0n: zero 16
+lreg: dword 0
+lreg2: dword 0
+rop3: dword 0
+pr1n: zero 16
 nbuf: zero 16
 namebuf: zero 16
 destbuf: zero 16
@@ -3133,6 +4039,36 @@ r_mov_ecx: bytes "  mov ecx, eax\0"
 r_meci: bytes "  mov ecx, \0"
 r_mecl: bytes "  mov ecx, [\0"
 r_negecx: bytes "  neg ecx\0"
+r_addi: bytes "  add eax, \0"
+r_subi: bytes "  sub eax, \0"
+r_addm: bytes "  add eax, [\0"
+r_subm: bytes "  sub eax, [\0"
+r_cmpi: bytes "  cmp eax, \0"
+r_cmpm: bytes "  cmp eax, [\0"
+r_muli: bytes "  imul eax, eax, \0"
+r_lesi: bytes "  mov esi, [\0"
+r_ledi: bytes "  mov edi, [\0"
+r_stve: bytes "], esi\0"
+r_stvd: bytes "], edi\0"
+r_ldesi: bytes "  mov eax, esi\0"
+r_ldedi: bytes "  mov eax, edi\0"
+r_stesi: bytes "  mov esi, eax\0"
+r_stedi: bytes "  mov edi, eax\0"
+r_meces: bytes "  mov ecx, esi\0"
+r_meced: bytes "  mov ecx, edi\0"
+r_addes: bytes "  add eax, esi\0"
+r_added: bytes "  add eax, edi\0"
+r_subes: bytes "  sub eax, esi\0"
+r_subed: bytes "  sub eax, edi\0"
+r_cmpes: bytes "  cmp eax, esi\0"
+r_cmped: bytes "  cmp eax, edi\0"
+r_fadd: bytes "  add \0"
+r_fsub: bytes "  sub \0"
+r_fcmp: bytes "  cmp \0"
+r_esi: bytes "esi\0"
+r_edi: bytes "edi\0"
+r_comma: bytes ", \0"
+r_fob: bytes "[\0"
 r_eax_edx: bytes "  mov eax, edx\0"
 r_add: bytes "  add eax, ecx\0"
 r_sub: bytes "  sub eax, ecx\0"
