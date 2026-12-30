@@ -1327,14 +1327,26 @@ ul_a_done:
   call bche
   lea esi, [ebx+idxbuf]
   call set_addr
+  mov [ebx+abkind], 0
   call abase
+  cmp eax, 0
+  jne gpn_loaded
   lea esi, [ebx+r_ldx]
   call eline
+gpn_loaded:
   ret
-# abase puts the address of the array named in addrname into esi.  A global is
-# `lea esi, [ebx+v_<name>]`; a local array cannot use lea (the subset's lea only
-# takes [ebx+label]), so it is `mov esi, ebp` then `sub esi, <frame bytes>` --
-# two instructions that address the same block without widening the ISA.
+# abase emits the address half of an array access on the array named in
+# addrname, and returns 1 when it emitted the whole access and 0 when the caller
+# still has to do the indexed step through esi.
+#
+# A global array is one instruction now: the gate-4e operand form
+# `[ebx+<label>+<reg>*<scale>]` gives `mov eax, [ebx+v_a+eax*4]` and
+# `mov [ebx+v_a+eax*4], ecx` directly, instead of a lea into esi and a second
+# indexed access.  abkind selects the load or the store spelling.
+#
+# A local array is still two steps, because its base is ebp rather than ebx:
+# `mov esi, ebp` then `sub esi, <frame bytes>`.  The subset's lea only takes
+# [ebx+label], and the new form is defined for a base of ebx.
 abase:
   call findlocal
   cmp eax, 0
@@ -1347,13 +1359,26 @@ abase:
   neg eax
   call putnum
   call nl
+  mov eax, 0
   ret
 ab_glob:
-  lea esi, [ebx+r_lda]
+  mov eax, [ebx+abkind]
+  cmp eax, 0
+  jne ab_glob_store
+  lea esi, [ebx+r_ldv]
   call puts
   call put_addr
-  lea esi, [ebx+r_rb]
+  lea esi, [ebx+r_sib]
   call eline
+  mov eax, 1
+  ret
+ab_glob_store:
+  lea esi, [ebx+r_stv]
+  call puts
+  call put_addr
+  lea esi, [ebx+r_sibst]
+  call eline
+  mov eax, 1
   ret
 
 # findlocal looks addrname up in the local table and returns 1 when it is there,
@@ -2010,9 +2035,13 @@ ua_a_done:
   call bche
   lea esi, [ebx+destbuf]
   call set_addr
+  mov [ebx+abkind], 1
   call abase
+  cmp eax, 0
+  jne ua_stored
   lea esi, [ebx+r_stx]
   call eline
+ua_stored:
   call expect_semi
   mov eax, 0
   ret
@@ -2797,6 +2826,7 @@ wrote: dword 0
 lineno: dword 1
 dry: dword 0
 peepok: dword 0
+abkind: dword 0
 peepaddr: zero 16
 condlbl: dword 0
 condpol: dword 0
@@ -2927,6 +2957,8 @@ r_size: bytes ": zero \0"
 r_bcol: bytes ": bytes \0"
 
 r_lda: bytes "  lea esi, [\0"
+r_sib: bytes "+eax*4]\0"
+r_sibst: bytes "+eax*4], ecx\0"
 r_movesebp: bytes "  mov esi, ebp\0"
 r_subesi: bytes "  sub esi, \0"
 r_ldx: bytes "  mov eax, [esi+eax*4]\0"

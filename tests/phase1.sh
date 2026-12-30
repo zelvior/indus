@@ -545,6 +545,23 @@ end
 TGT
 expect_error "target is not an instruction" "$TMP/tgt_notmn.indus" E_TARGET_POS 5
 
+# ------------------------------- 6h. [ebx+<label>+<reg>*<scale>] (gate 4e)
+section "6i. disp32 + SIB: a label, an index and a scale in one operand"
+
+printf 'unit si\nentry start\ntext\nstart:\n  mov eax,[ebx+tab+ecx*4]\n  mov [ebx+tab+ecx*4],eax\n  mov eax,[ebx+tab+edx*1]\n  mov eax,[ebx+tab+esi*8]\n  mov eax,[ebx+tab+ebx]\n  ret\ndata\ntab: zero 48\nend\nend\n' > "$TMP/sib.indus"
+"$CC" < "$TMP/sib.indus" > "$TMP/sib.exe" 2>/dev/null
+eq "the label+index form compiles" "$?" "0"
+# 8B 84 <SIB> <disp32> ... : mod 10, rm 100, SIB = scale<<6 | index<<3 | base=ebx
+eq "8B/89 with mod 10, a SIB byte and a disp32" \
+   "$(od -An -tx1 -j 524 -N 35 "$TMP/sib.exe" | tr -d ' \n')" \
+   "8b848b0030000089848b003000008b8413003000008b84f3003000008b841b00300000"
+
+# the scale is one of 1, 2, 4, 8 -- the parser refuses anything else
+printf 'unit si\nentry start\ntext\nstart:\n  mov eax,[ebx+tab+ecx*3]\n  ret\ndata\ntab: zero 8\nend\nend\n' > "$TMP/sib3.indus"
+expect_error "a scale of 3" "$TMP/sib3.indus" E_OPERAND 5
+printf 'unit si\nentry start\ntext\nstart:\n  mov eax,[ecx+tab+eax*4]\n  ret\ndata\ntab: zero 8\nend\nend\n' > "$TMP/sib4.indus"
+expect_error "a label on a base other than ebx" "$TMP/sib4.indus" E_OPERAND 5
+
 section "7. determinism"
 
 "$CC" < examples/hello.indus > "$TMP/hello2.exe" 2>/dev/null

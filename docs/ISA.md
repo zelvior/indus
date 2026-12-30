@@ -68,10 +68,20 @@ Imports are called as `call import0` … `call import3` and expand to
 | 1 | `[ebx+<label>]` | mod 10, `0x80 \| reg<<3 \| 3` | `disp32` fixup resolved from the label table |
 | 2 | `[<reg>+<imm>]` / `[<reg>-<imm>]` | mod 10, `0x80 \| reg<<3 \| base` | `disp32` literal; base `esp` adds SIB `0x24` |
 | 3 | `[<reg>+<reg>(*s)]`, `s` in 1/2/4/8 | mod 00, rm 100 | SIB `scale<<6 \| index<<3 \| base`; index `esp` refused; base `ebp` switches to mod 10 plus a zero `disp32` |
+| 4 | `[ebx+<label>+<reg>(*s)]`, `s` in 1/2/4/8 | mod 10, `0x80 \| reg<<3 \| 4` | SIB `scale<<6 \| index<<3 \| 3`, then a `disp32` fixup resolved from the label table |
 
-A label displacement is only encodable against `ebx` (kind 1); `[eax+msg]` is
-`E_OPERAND`, because the fixup machinery records an absolute RVA and only the
-`ebx`-relative form has a slot in it.
+A label displacement is only encodable against `ebx` (kinds 1 and 4);
+`[eax+msg]` is `E_OPERAND`, because the fixup machinery records an absolute RVA
+and only the `ebx`-relative form has a slot in it.
+
+Kind 4 is the one gate 4e added: a label *and* an index in a single operand, so
+an array element is one instruction. `mov eax, [ebx+tab+ecx*4]` is
+`8B 84 8B <disp32>` — mod 10 (a disp32 follows), rm 100 (a SIB follows), SIB =
+`2<<6 | 1<<3 | 3`. The base is `ebx` by construction, the index may not be
+`esp`, and the scale is checked by the verifier (1, 2, 4, 8) before either
+encoder sees the line. Without it, stage 3 emitted `lea esi, [ebx+tab]` and then
+`mov eax, [esi+eax*4]`: the same address, one instruction more, and `esi` spent
+on it.
 
 ## 2. Encoder invariants
 

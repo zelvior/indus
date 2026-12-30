@@ -56,8 +56,8 @@ section "1. the Indus-0 compiler is an ordinary Indus program"
 asm stage3/lang.indus "$TMP/lang.exe" 2> "$TMP/lang.err"
 eq "the shipped compiler assembles stage3/lang.indus (exit 0)" "$?" "0"
 eq "no diagnostics on stderr" "$(wc -c < "$TMP/lang.err" | tr -d ' ')" "0"
-eq "the compiler image is a PE32 of 40448 bytes" \
-   "$(stat -c %s "$TMP/lang.exe")" "40448"
+eq "the compiler image is a PE32 of 40960 bytes" \
+   "$(stat -c %s "$TMP/lang.exe")" "40960"
 eq "with the PE signature where the loader expects it" \
    "$(od -An -tx1 -j 64 -N 2 "$TMP/lang.exe" | tr -d ' \n')" "5045"
 "$LD" "$TMP/lang.exe" < /dev/null > "$TMP/empty.out" 2>/dev/null
@@ -408,6 +408,17 @@ lang_run "$TMP/a.lang"; out_is "a local array is loadable and storable" "0|1|4|9
 printf 'fn bad(n) { let a[2]; return a[n]; }\nprint bad(2);\n' > "$TMP/a.lang"
 lang_run "$TMP/a.lang"
 eq "a local array is still bounds checked" "$?" "3"
+
+# --- array addressing (gate 4e): one instruction, and only for globals
+printf 'let a[4];\nlet i = 0;\nwhile i < 4 { a[i] = i * 3; i = i + 1; }\ni = 0;\nwhile i < 4 { print a[i]; i = i + 1; }\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "a global array is stored and loaded in a loop" "0|3|6|9"
+"$LD" "$TMP/lang.exe" < "$TMP/a.lang" > "$TMP/ar.asm" 2>/dev/null
+eq "a global array load is one instruction (disp32 + SIB)" \
+   "$(tr -d '\r' < "$TMP/ar.asm" | grep -c '^  mov eax, \[ebx+v_a+eax\*4\]$')" "1"
+eq "a global array store is one instruction" \
+   "$(tr -d '\r' < "$TMP/ar.asm" | grep -c '^  mov \[ebx+v_a+eax\*4\], ecx$')" "1"
+eq "and no lea is spent on the base" \
+   "$(tr -d '\r' < "$TMP/ar.asm" | grep -c '  lea esi, \[ebx+v_a\]')" "0"
 
 # --- the peephole (gate 4d): a store followed by a load of the same slot
 section "8b. the emitter drops loads it has just made redundant"

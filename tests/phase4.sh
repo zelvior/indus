@@ -56,7 +56,7 @@ CC1="$TMP/cc1.exe"
 section "1. the shipped compiler is what the ladder produces"
 
 eq "bootstrap/indus.exe exists"           "$([ -f "$BOOT" ] && echo yes || echo no)" "yes"
-eq "it is an i386 PE32 image of 14336 B"  "$(stat -c %s "$BOOT")" "14336"
+eq "it is an i386 PE32 image of 14848 B"  "$(stat -c %s "$BOOT")" "14848"
 
 "$CC" < "$SRC" > "$CC1" 2> "$TMP/cc1.err"
 eq "stage 1 rebuilds it (exit 0)"         "$?" "0"

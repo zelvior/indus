@@ -51,7 +51,7 @@ section "1. stage 1 assembles the Indus compiler"
 "$CC" < "$SRC" > "$CC1" 2> "$TMP/cc1.err"
 eq "stage 1 assembles stage2/compiler.indus (exit 0)" "$?" "0"
 eq "no diagnostics on stderr" "$(wc -c < "$TMP/cc1.err" | tr -d ' ')" "0"
-eq "stage 2 image is 14336 bytes" "$(stat -c %s "$CC1")" "14336"
+eq "stage 2 image is 14848 bytes" "$(stat -c %s "$CC1")" "14848"
 
 SEED="$CC1"
 eq "machine is i386 (0x014C)"       "$(le16 68)"  "014c"
@@ -203,6 +203,8 @@ err_case "esp as an index"         "$(printf "$HDR"; printf '  mov eax, [eax+esp
 err_case "scale factor that does not exist" "$(printf "$HDR"; printf '  mov eax, [ecx+eax*3]\n'; printf "$END")" E_OPERAND
 err_case "label displacement off ebx" "$(printf "$HDR"; printf '  mov eax, [ecx+foo]\n'; printf "$END")" E_OPERAND
 err_case "unknown first term"      "$(printf "$HDR"; printf '  mov eax, [foo]\n'; printf "$END")" E_OPERAND
+err_case "label plus index off ebx" "$(printf "$HDR"; printf '  mov eax, [ecx+tab+eax*4]\n'; printf "$END"; printf 'data\ntab: zero 8\nend\n')" E_OPERAND
+err_case "scale in the label form" "$(printf "$HDR"; printf '  mov eax, [ebx+tab+eax*5]\n'; printf "$END"; printf 'data\ntab: zero 8\nend\n')" E_OPERAND
 
 # cap boundaries: the same table sizes must trip in both stages
 awk 'BEGIN{ printf "unit u\nentry start\ntext\nstart:\n"; for(i=0;i<1100;i++) printf "L%d: nop\n", i; printf "end\nend\n" }' > "$TMP/many.indus"
