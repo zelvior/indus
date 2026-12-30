@@ -262,6 +262,18 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   copy of the tree with `PATH=/nonexistent` and no `compiler/` directory at all.
   The GAS floor `compiler/indus.s` stays, frozen and pinned, as **LEGACY** — it is
   what defines the phase-1 corpus, not what builds the toolchain. `docs/PHASE5.md`.
+* **Phase 8 (started)** — the code generator again, with the assembler frozen:
+  no new mnemonics, directives or operand forms, because seed2's CORE is fixed
+  by what `stage1` calls for. Gate 8.1 is done and it is a measurement, not a
+  plan: `tests/phase8.sh` puts sentinels in `eax ecx edx esi edi` and records
+  what survives every call a generated program can make — both imports, both
+  containers, and the four runtime routines read out of their own emitted
+  source. Only `ebx`, `ebp` and `esp` survive all of them, which is why a
+  register cache that outlives a call is a calling-convention decision
+  (`docs/PHASE8.md` §1). Gates 8.2–8.4 — the cache, array parameters, block
+  scoping with `break`/`continue` — are not started, and the deferred list
+  (`for`, string variables, dynamic arrays, type annotations) is written down
+  there rather than implied.
 * **Phase 6 (started)** — the Indus language on the backend Phases 1–3 proved.
   **Indus-0 is done**: a compiler for integers, variables, expressions with
   precedence, comparisons as values, `&&`/`||`/`!`, `if`/`else`, `while`, signed
