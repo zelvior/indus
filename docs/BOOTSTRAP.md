@@ -81,9 +81,9 @@ interchangeable compilers rather than merely similar ones. `sh tests/phase3.sh`
 asserts all of it, including an end-to-end self-hosted build (`stage 3` → `hello.exe`
 → runs). Details, and the bugs byte-identity exposed, are in `docs/PHASE3.md`.
 
-What this does *not* yet remove is the bottom rung: `compiler/indus` is still an
-i386 ELF assembled by binutils, because something has to assemble the first
-`.indus` file. That was Phase 5, and Phase 5 did not remove it -- see below.
+That leaves the bottom rung: something has to assemble the first `.indus` file.
+Phase 5 removed it from the path -- the bottom is now shipped bytes -- and keeps
+the GAS floor only as the definition of the phase-1 corpus. See below.
 
 ## Phase 4 — the compiler you deploy (done)
 
@@ -101,46 +101,38 @@ indus.exe < hello.indus > hello.exe
 ```
 
 `sh tests/phase4.sh` (67 checks) asserts all of it. `docs/PHASE4.md` §3 states the
-remaining dependency exactly -- one binutils step, needed only to rebuild
-`compiler/indus` from `compiler/indus.s` -- and §4 lists the three routes to remove
-it.
+remaining dependency exactly — one binutils step, needed only to rebuild the
+legacy `compiler/indus` from `compiler/indus.s` — and Phase 5 has since taken that
+step out of the path entirely (below).
 
-## Phase 5 — the floor, attempted and still standing (blocked)
+## Phase 5 — the binutils rung, retired (done)
 
-Gate 5 of phase 7 asked for `seed2`: a hand-authored bootstrap assembler in
-machine-code bytes (`seed2.hex` as the source of truth, a PE32 and an ELF32
-image, a full disassembly) that assembles `stage2/compiler.indus` into the
-shipped pair and retires the one binutils step.
+The rung below `stage1` is bytes now, not build steps. `bootstrap/seed2.hex`
+(14 336 bytes PE32 / 24 576 ELF32) is the source of truth; `bootstrap/seed2.indus`
+is the CORE-only source it reproduces, and `DISASSEMBLY-seed2.md` is those bytes
+disassembled. The ladder is
 
-**It was not written, and no placeholder is shipped.** The job is not a small
-one: `seed2` must accept the whole 29-mnemonic subset with its four memory
-operand kinds, five data directives, two container formats and 18 structured
-diagnostics, and must be byte-identical to the images `SHA256SUMS` pins. The
-floor's own size is the honest estimate — 410 routines, 2 631 lines of i386
-assembly, 21 896 bytes of code — and a hand-encoded replacement is the same
-order: 15–20 KB of bytes, every displacement and offset computed by hand.
+```
+seed2  ->  stage1/compiler.indus  ->  stage2/compiler.indus  ->  bootstrap/indus.exe
+```
 
-A partial `seed2` would retire nothing, and a `seed2.hex` produced by stage 1
-would not be a bootstrap at all. `docs/PHASE5.md` states this with the
-measurements and lists the four steps route 2 needs, of which the hand-authored
-core is the blocker. What gate 5 did ship:
+with every arrow byte-identical and every arrow re-runnable with no `as`, no `ld`,
+no `compiler/indus` and no host language anywhere in reach (`tests/phase5.sh`,
+59 checks, runs it under `PATH=/nonexistent`).
 
-* `compiler/indus.s` is **frozen** (banner in the file, sha256 pinned);
-* `tests/phase5.sh` — 28 checks pinning the floor's hash, size and error-code
-  count, re-proving that everything above the floor needs no assembler, and
-  pinning the census behind the blocker so it cannot stop being true quietly;
-* no file named `seed2` exists, and the suite fails if one appears undescribed.
+What CORE means here: the 29 mnemonics (of which `stage1` names 26), the four
+memory operand kinds, five directives, 512 labels, 1 536 fixups, both containers,
+and the structured errors a malformed `.indus` can reach. Nine mnemonics the full
+assembler carries — `test jg and not movsx idiv cdq int nop` — are cut, together
+with their encoders and keyword strings; a program that names one gets
+`E_UNKNOWN_INSTRUCTION`.
 
-The ladder today: hand bytes (`seed.exe`) → binutils → **everything above is
-Indus**.
+Where the first bytes came from is stated, not implied: the CORE source was cut
+mechanically from `stage1`, assembled **once** in development by the legacy floor,
+and dumped to `.hex`. That single step is in seed2's history; it is not in its
+path. `docs/PHASE5.md` §3 has the full disclosure.
 
-## Constraints that never relax
+`compiler/indus.s` is now **LEGACY** (superseded by `bootstrap/seed2`), still
+frozen and hash-pinned, still rebuildable with binutils, still the oracle the
+phase-1 corpus is checked against — and off the path from source to toolchain.
 
-* Name **Indus**, extension `.indus` (never `.ind`), English keywords only.
-* One canonical grammar: no synonyms, no optional syntax, no aliases.
-* AI-agent-first: every error machine-readable, every construct unambiguous.
-* Compile-time verification only, zero runtime cost.
-* No Python, Rust, C, Go, JS in the toolchain — not at any stage, not temporarily.
-* Peak memory reported from tests at every phase; 1 GB is the hard ceiling, not the
-  target.
-* No speed claims until a native backend is benchmarked on the target hardware.

@@ -1,11 +1,18 @@
-/* compiler/indus.s -- Indus stage-1 assembler (bootstrap rung 1)
+/* compiler/indus.s -- Indus stage-1 assembler (the legacy floor)
  *
- * FROZEN.  This file is the bootstrap floor and is not to grow.  Gate 5 of
- * phase 7 (docs/PHASE5.md) found that the rung cannot be retired without a
- * hand-authored assembler of about this size, and until that is written this
- * file stays exactly as it is: bug fixes only, no new grammar, no new
- * encodings, no new directives.  tests/phase5.sh pins its sha256 so that an
- * edit is a deliberate act with a diff to review, not a drift.
+ * LEGACY.  Superseded by bootstrap/seed2: phase 5 (docs/PHASE5.md) is done and
+ * the path from source to toolchain no longer crosses this file.  seed2 --
+ * shipped as bytes in bootstrap/seed2.hex, with its source in
+ * bootstrap/seed2.indus -- assembles stage1/compiler.indus, and stage 1
+ * assembles stage 2; as, ld and this program are not in that path at all.
+ *
+ * It stays, frozen, for two reasons and no others: the phase-1 corpus in
+ * tests/phase1.sh is defined by what this assembler accepts (it implements nine
+ * mnemonics the Indus subset does not, and examples/bits.indus uses them), and
+ * tests/phase5.sh still rebuilds it from this source with binutils as a
+ * regression on the corpus that defines the language.  Bug fixes only: no new
+ * grammar, no new encodings, no new directives.  Its sha256 stays pinned so
+ * that an edit is a deliberate act with a diff to review, not a drift.
  *
  * Reads an Indus *assembly subset* program on stdin and writes a complete i386
  * PE32 executable on stdout. No libc, no CRT, no host-language runtime: the only

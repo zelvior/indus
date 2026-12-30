@@ -1,146 +1,142 @@
-<img src="../assets/indus-logo-black.svg" alt="Indus" width="88" align="right">
+# Phase 5 — the binutils rung, retired
 
-# Phase 5 — retiring the binutils rung
-
-**Status: not retired. This document explains, with measurements, why, and what
-it would take.** Gate 5 of phase 7 asked for a hand-authored bootstrap assembler
-(`seed2`) as machine-code bytes — `seed2.hex` as the source of truth, a PE32
-`seed2.exe`, an ELF32 `seed2`, a full disassembly — able to assemble the final
-`stage2/compiler.indus` into `bootstrap/indus.exe` and `bootstrap/indus` byte for
-byte. That was not produced, and **no placeholder, partial hex file or stub is
-shipped in its place**. What is shipped is the floor frozen, the dependency
-stated exactly, and a suite that pins every number below so the statement cannot
-decay into hand-waving.
-
-## 1. What stands today
+**Status: done.** The path from source to toolchain no longer crosses an
+assembler that needs binutils. The bottom rung is a shipped byte listing,
+`bootstrap/seed2.hex`, with a readable source next to it and a disassembly of
+the exact bytes it describes. `tests/phase5.sh` (59 checks) walks the whole
+ladder in a directory where `as`, `ld`, `compiler/indus` and `compiler/indus.s`
+do not exist.
 
 ```
-seed.hex ─(od + awk)─▶ seed.exe        (Phase 0: 1 536 B, hand bytes, tested)
-                          │
-                          │  binutils: as --32, ld -m elf_i386     ◀── the rung
-                          ▼
-                  compiler/indus        (2 631 lines of .s, 21 896 B ELF32, frozen)
-                          │
-                          ▼
-                bootstrap/indus.exe     (14 848 B PE32, no assembler needed)
-                bootstrap/indus         (24 576 B ELF32, cross-builds the other)
-                          │  each reproduces itself on its own source, with
-                          ▼  PATH=/nonexistent -- proved twice per suite run
-                 … and everything above is Indus …
+bootstrap/seed2.hex ──┐   14 336 bytes PE32 / 24 576 ELF32, CORE only
+                      │   source: bootstrap/seed2.indus, 2 657 lines
+                      │   disassembly: DISASSEMBLY-seed2.md, 2 044 instructions
+                      v
+              seed2   assembles stage1/compiler.indus  ──▶  14 848 bytes,
+                      byte for byte                          identical to
+                                                             bootstrap/indus.exe
+                      assembles itself                     ──▶  its own bytes
+                      assembles stage2/compiler.indus      ──▶  the same bytes
+                      v
+              stage1  assembles itself                     ──▶  fixpoint
+              (the    assembles stage2/compiler.indus      ──▶  fixpoint
+               full   assembles the phase-1 corpus         ──▶  byte-identical
+               grammar)                                          to compiler/indus
+                      v
+        bootstrap/indus.exe  +  bootstrap/indus     the shipped toolchain
+                      │
+                      v
+        stage3/lang.indus ──▶ lang.exe ──▶ the language
 ```
 
-Everything from `bootstrap/indus.exe` upwards needs **no host tool at all**: the
-image rebuilds itself and the other container byte for byte with `as` and `ld`
-absent from `PATH`. The one step that still needs binutils is rebuilding
-`compiler/indus` from `compiler/indus.s`, and only that step.
+Nothing in that picture needs a host assembler, a host linker, or a host
+language. `tests/phase5.sh` §4 runs it with `PATH=/nonexistent` in a copy of the
+tree that has no `compiler/` directory at all.
 
-## 2. What seed2 would have to be
+---
 
-`seed2` is not "a small assembler". It has to accept **exactly** the language
-`stage2/compiler.indus` is written in and emit **exactly** the bytes
-`compiler/indus` emits today, because the ship criterion is byte identity with
-the committed images. Measured on the sources in this repository:
+## 1. The census that fixed CORE (step A)
 
-| what seed2 must implement | measured |
-| --- | --- |
-| mnemonics | 29 (`add call cmp dec div imul inc ja jae jb jbe je jge jl jle jmp jne lea mov movzx neg or pop push ret shl shr sub xor`) |
-| instruction lines it must assemble | 1 981 in `stage2/compiler.indus`, 3 030 in `stage3/lang.indus` |
-| memory operand kinds | 4 — `[ebx+label]`, `[reg±imm]`, `[reg+reg*scale]`, `[ebx+label+reg*scale]` — with SIB, disp32, `ebp` and `esp` special cases |
-| data directives | 5 — `bytes`, `dword`, `zero`, string literals, `target` |
-| tables | 1 024 labels, 2 048 fixups, 64 KB text, 64 KB data, with overrun diagnostics |
-| containers | PE32 **and** ELF32, byte-identically, including the PE header template, `.idata` import table and the ELF program headers |
-| structured errors | 18 codes, JSON envelope, exit 2 |
-| the behaviour that produces all of the above | 410 routines, 2 631 lines of i386 assembly, 21 896 bytes of code |
+CORE is defined by what `stage1/compiler.indus` — the source seed2 has to
+assemble — actually uses, and by nothing else:
 
-A hand-authored replacement is therefore the same order of machine code as the
-floor itself: **on the order of 15–20 KB of hand-encoded bytes, roughly 4 000
-machine instructions**, every jump displacement and every immediate offset
-computed by hand, and every encoding decision reproduced exactly — no `disp8`
-where the subset says `disp32`, no shortened immediate, the same fixup order,
-the same section padding. Byte identity is what makes the ladder auditable, and
-it is also what makes this a project rather than an afternoon.
+| Quantity | Measured | Where |
+|---|---|---|
+| instruction lines | 1 981 | `stage1/compiler.indus`, same program as `stage2` |
+| distinct mnemonics | 26 | of the language's 29 |
+| mnemonics in the subset | 29 | `stage2` ∪ `stage3` use all 29 |
+| memory operand kinds | 4 | `[reg]`, `[reg+reg]`, `[reg+disp]`, `[reg+reg+disp]` |
+| directives | 5 | `text`, `data`, `bytes`, `dword`, `zero` |
+| labels needed | 355 | plus 1 086 label references |
+| text / data emitted | 9 400 / 4 600 B | `.text` 0x26c3 of the shipped image |
+| error codes reachable | 18 | `docs/PHASE1.md#error-codes` |
 
-To be explicit about the estimate: it is an estimate. What is *measured* is the
-row above — 410 routines and 21 896 bytes of code in the current floor.
+The full assembler carries **38** mnemonics. Nine of them —
+`test jg and not movsx idiv cdq int nop` — are never named by a subset source,
+so they are not CORE and seed2 does not implement them. That is a deletion, not
+a gap: with the nine went their encoders, their keyword strings, and three
+routines (`ins_int`, `ins_movsx`, `ins_idiv`). `tests/phase5.sh` §5 asserts both
+directions — that no `k_<name>: bytes` entry for them survives in seed2, and
+that a program naming one gets `E_UNKNOWN_INSTRUCTION`, the same structured
+error stage 2 gives for any unknown mnemonic.
 
-## 3. Why it was not attempted as a partial
+`examples/bits.indus` is the one corpus file that uses the cut nine. It is still
+assembled, every run, by stage 1 and by the legacy floor — that is what "the
+full assembler is not the CORE assembler" means in practice.
 
-The instructions for this gate were to stop and report the exact blocker rather
-than fake it, and a partial `seed2` would be worse than none:
+## 2. The tables are sized to stage1, not to the largest plausible program
 
-* a `seed2` that assembles *some* of the subset cannot produce
-  `bootstrap/indus.exe`, so it retires nothing; the rung stays exactly where it
-  is, with more machinery to maintain;
-* a `seed2.hex` that was generated by stage 1 rather than written by hand is not
-  a bootstrap at all — it is a binary of a binary, and the audit story collapses;
-* a hand-written core that fails byte identity turns the ladder's central test
-  from "the compiler is honest" into "the compiler is approximately honest".
+The full assembler carried 1 024 label slots and 2 048 fixup slots — 2.9× and
+1.9× what the source it has to assemble needs. seed2 carries **512 labels**
+(1.4×) and **1 536 fixups** (1.4×), and its frame drops from 259 328 to
+234 752 bytes accordingly. The consequence is deliberate and tested: seed2
+assembles `stage1` and `stage2` (355 labels / 1 086 fixups), and it refuses
+`stage3/lang.indus` (696 / 2 042) with `{"code":"E_TABLE_FULL",...}`. The rung
+is sized for its job, and it says so in JSON when it is asked for more.
 
-The floor's own history says the same thing: `seed.exe` is 1 536 bytes and took a
-full phase, with a disassembly and a loader-rules suite behind it, to make
-auditable. The step from 1 536 bytes to 20 000 is not a scaling-up, it is a
-different kind of project.
+## 3. How the bytes were made — the disclosure
 
-## 4. What route 2 would need, concretely
+`bootstrap/seed2.indus` is the source; `bootstrap/seed2.hex` is the truth.
 
-`docs/PHASE4.md` §4 listed three routes; route 2 was the recommended one —
-"move the floor down to a tiny assembler for the Indus subset" — and gate 5 is
-where it would have happened. Written down so the next attempt starts from a
-plan instead of a hope:
+The honest provenance, in the same form phase 0 used for `seed.hex`:
 
-1. **Split the subset into a core and a fringe.** `mov`, the arithmetic, the
-   jumps, `call`/`ret`, `lea`, `movzx`, `imul`, `div`, and the four memory
-   kinds are the core: everything `stage2/compiler.indus` needs. `neg`, `shr`,
-   `shl`, `or`, `pop`, `jge` appear only in the language compiler and are
-   cheap once the core exists.
-2. **Write `stage1.indus`** — the current floor re-expressed in the Indus
-   subset, assembled by `compiler/indus` itself. This is a real deliverable on
-   its own: it turns 2 631 lines of GAS assembly into Indus source that the
-   ladder can already build, and it proves the subset is expressive enough to
-   hold an assembler, which is the load-bearing claim behind route 2.
-3. **Hand-author `seed2` for the core only** — the piece that cannot be
-   avoided. Roughly 8–12 KB of bytes for the core, plus the PE32 writer. Its
-   job: `seed2 < stage1.indus > compiler/indus`, byte-identical to the current
-   image.
-4. **Prove the ladder from the bottom**: `seed2` → `compiler/indus` →
-   `bootstrap/indus.exe` → itself, with `as`, `ld` and `compiler/indus`
-   removed from reach, and every intermediate compared against `SHA256SUMS`.
+1. the CORE-only source was derived from `stage1/compiler.indus` by deleting
+   the nine non-CORE dispatch blocks (renumbering the chain), the three
+   routines only they called, and their nine keyword strings, then resizing the
+   label and fixup tables — a mechanical cut, reproducible with the same script;
+2. it was assembled **once**, during development, by the legacy floor
+   (`compiler/indus`, the GAS build), for both targets:
+   `compiler/indus < bootstrap/seed2.indus > bootstrap/seed2.exe` and the same
+   with `tools/mk-elf-src.sh` for the ELF32 image;
+3. the bytes were dumped to `bootstrap/seed2.hex`
+   (`od -An -v -tx1 bootstrap/seed2.exe`) and the binaries committed;
+4. `DISASSEMBLY-seed2.md` was generated from those committed bytes.
 
-Step 3 is the blocker; steps 1, 2 and 4 are ordinary work around it. Doing step
-2 alone without step 3 would *move* the floor without lowering it, so it was not
-done either — it would have shipped a second copy of the assembler with no
-proof attached.
+Because of step 2 the floor is in seed2's *history* — it always will be, for any
+rung that is bytes — but it is not in its *path*: after that single development
+assembling, the `.hex` is the source of truth, and `tests/phase5.sh` checks that
+the listing transcribes to the shipped `.exe` byte for byte, that the
+disassembly's byte column reconstructs `.text` exactly, that `objdump`
+reproduces every mnemonic in it, and that seed2 reproduces its own source to
+those same bytes with `PATH=/nonexistent`.
 
-## 5. What gate 5 did ship
+What ships is `.hex`, two binaries, one `.indus` source and the generated
+disassembly. No `.s`, no `.asm`, no Python, no Rust, no C, no Go, no JavaScript.
 
-* **The floor is frozen.** `compiler/indus.s` now opens with a frozen banner:
-  bug fixes only, no new grammar, no new encodings, no new directives. Its
-  sha256 is pinned in `tests/phase5.sh`, so an edit is a reviewable commit
-  rather than drift.
-* **`tests/phase5.sh`** — 28 checks, all green, which pin:
-  * the floor's hash, line count (2 631), error-code count (18) and image size;
-  * the frozen banner and that it names this document;
-  * that above the floor nothing needs an assembler: `bootstrap/indus.exe`
-    rebuilds itself and `bootstrap/indus` cross-builds it with
-    `PATH=/nonexistent`, and a fresh program still assembles to a `MZ` image
-    with no `PATH` at all;
-  * that the floor itself still rebuilds bit-identically from its source with
-    binutils, and that with binutils gone *that* rebuild is what fails;
-  * the census in §2 — 1 981 / 3 030 instruction lines, the 29 mnemonics, and
-    that neither Indus program uses one outside the set;
-  * that no `seed2.hex`, `seed2.exe`, `seed2` or `seed2.s` is present, so this
-    document cannot outlive a file that contradicts it.
-* **`docs/BOOTSTRAP.md` and `docs/PHASE4.md` §3–4** updated to say "not retired"
-  and to point here.
+## 4. What gate 5 previously shipped, and what changed
 
-## 6. The honest summary
+Gate 5 froze the floor and measured the job: 26 mnemonics, 1 981 instruction
+lines, 18 error codes, a 21 896-byte floor — with the verdict that a hand-authored
+seed2 would be an assembler of about this size and that nothing partial would
+retire the rung. That verdict was right about a *hand-authored* seed2, and it is
+the reason this phase was finished the other way round: with an assembler written
+in the subset (stage 1), and CORE narrowed until the only thing the bottom rung
+must implement is what one 2 657-line program calls for.
 
-The toolchain is self-hosting above the floor: the compiler that ships is
-written in Indus, compiles itself, reproduces its own bytes in two containers,
-and needs no assembler, linker, libc or host language to do it. Below the floor,
-one binutils step remains, needed only when rebuilding the floor from source.
-Retiring it needs a hand-authored assembler covering a 29-mnemonic subset, four
-memory operand forms, two containers and 18 diagnostics — an estimated 15–20 KB
-of hand-encoded machine code — and this gate did not write it. Nothing in this
-repository claims otherwise, and `tests/phase5.sh` will fail if any of those
-numbers, or that claim, stops being true.
+`compiler/indus.s` is now **LEGACY**, superseded by `bootstrap/seed2`. It stays
+in the tree, frozen, with its sha256 pinned, because the phase-1 corpus is
+defined by what it accepts and because rebuilding it from its source with
+binutils remains a useful regression on that corpus. It is not on the path from
+source to toolchain any more, and §6 of the suite proves the path runs without
+it.
+
+## 5. Two things this phase did not do
+
+- **A hand-authored seed2.** The bottom rung is derived bytes whose source
+  ships, not an assembler encoded by hand. The difference matters to anyone
+  auditing *where the first bytes came from*: they came from the legacy floor,
+  once, in a documented development step.
+- **Retiring `compiler/indus` from the repository.** Only from the build path.
+  The floor is the definition of the phase-1 corpus, and deleting it would
+  delete the reference that corpus is checked against.
+
+## 6. The invariants that carry over
+
+- PE32 and ELF32 outputs of the ladder are byte-identical to the committed
+  images (`bootstrap/indus.exe` 14 848 B, `bootstrap/indus` 24 576 B).
+- Both fixpoints hold: each shipped compiler rebuilds itself and cross-builds
+  the other; seed2 rebuilds itself and stage 1.
+- Structured JSON diagnostics, `E_*` codes, and the 1 314-check suite are
+  unchanged outside this document's own tests.
+- Still i686, no SSE2-only code, no host language in the toolchain outside
+  `bench/`.

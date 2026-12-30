@@ -2,8 +2,8 @@
 
 # Phase 4 — the compiler you deploy
 
-**Status: done** (route 3, and route 2 attempted in phase 7 gate 5 and blocked —
-see `docs/PHASE5.md`). The toolchain is one file. `bootstrap/indus.exe` is a 14 848-byte
+**Status: done** (route 3; route 2 followed in phase 5 — see `docs/PHASE5.md`).
+The toolchain is one file. `bootstrap/indus.exe` is a 14 848-byte
 i386 PE32 executable — the exact image the bootstrap ladder produces from
 `stage2/compiler.indus` — and it rebuilds itself from its own source:
 
@@ -115,13 +115,18 @@ options:
 Phase 4 takes route 3 as far as it goes — the binary is reproducible from both
 directions and tested that way — and leaves the choice between routes 1 and 2 open.
 
-**Update, phase 7 gate 5.** Route 2 was attempted and is blocked, not abandoned:
-`seed2` has to re-implement the whole 29-mnemonic subset, four memory operand
-kinds, two containers and 18 diagnostics as hand-encoded bytes, byte-identically
-— an estimated 15–20 KB of machine code — and a partial one retires nothing. The
-measurements, the plan that would get there, and what was shipped instead (the
-floor frozen, `tests/phase5.sh`, `docs/PHASE5.md`) are in `docs/PHASE5.md`. The
-floor's source is frozen at 2 631 lines with its hash pinned in that suite.
+**Update, phase 5.** Route 2 was taken and is done: stage 1 exists in the subset
+(`stage1/compiler.indus`), and under it a **CORE-only** `seed2` shipped as bytes
+(`bootstrap/seed2.hex`, 14 336 bytes PE32 / 24 576 ELF32, with its source in
+`bootstrap/seed2.indus` and its disassembly in `DISASSEMBLY-seed2.md`) assembles
+it byte-identically. CORE is the 29 mnemonics, four memory operand kinds, five
+directives, 512 labels and 1 536 fixups that stage 1's own source calls for —
+nine mnemonics the full assembler carries are cut from seed2, not from stage 1.
+The floor `compiler/indus.s` is **LEGACY**: superseded, still frozen and
+hash-pinned at 2 638 lines, still rebuildable with binutils, and off the path from
+source to toolchain. `docs/PHASE5.md` has the ladder and the disclosure of where
+the first bytes came from; `tests/phase5.sh` (59 checks) walks it with no binutils
+and no `compiler/` directory present at all.
 
 ## 5. How it is verified
 
@@ -157,12 +162,13 @@ The suite's four sections:
   there are no types, functions or expressions yet — that is Phase 6.
 * **No performance claims.** Byte-identity with stage 1 is the goal here; speed is
   measured only on the target, and only later.
-* **The floor is not gone.** One binutils step remains in the from-scratch rebuild;
-  §3 states it, §4 lists the ways out.
+* **The floor is off the path.** One binutils step remains only to rebuild the
+  legacy `compiler/indus` from `compiler/indus.s`; the ladder from source to
+  toolchain now starts at shipped bytes (`docs/PHASE5.md`).
 
 ## 7. Next
 
-* **Phase 5** — remove the last rung, most likely via route 2 (§4): stage 1 rewritten
-  in the Indus subset with a small hand-authored PE32 assembler underneath it.
+* **Phase 5 (done)** — route 2, as listed in §4: stage 1 in the subset with a
+  CORE-only `seed2` underneath it, shipped as bytes. `docs/PHASE5.md`.
 * **Phase 6** — the Indus language proper (types, functions, expressions) on the
   backend Phases 1–3 proved, then peephole work on the encoder.
