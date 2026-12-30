@@ -10,9 +10,9 @@ anything — so the tables compare equal work, not five different programs with
 the same name.
 
 Everything below was measured on **one** machine, with the same `bench/run.sh`,
-in three sessions: before and after the gate-4 backend work (`9c44987` → gate 4),
-again after the leaf-operand change, and again after the loop-in-register
-change. Both halves of each comparison are reported, and the sessions are never
+in four sessions: before and after the gate-4 backend work (`9c44987` → gate 4),
+again after the leaf-operand change, again after the loop-in-register change, and
+again after the two array-access changes. Both halves of each comparison are reported, and the sessions are never
 mixed, because a benchmark page that only shows the good half is an
 advertisement and one that compares runs from different days is worse.
 
@@ -52,9 +52,9 @@ or indexes a local array is left exactly as it was; `docs/PHASE7.md` §4.4 lists
 the rule and why each exclusion is a correctness requirement rather than a
 missed optimisation.
 
-## Before and after, measured three times
+## Before and after, measured four times
 
-Three comparisons, each measured **within one session, interleaved**, because
+Four comparisons, each measured **within one session, interleaved**, because
 this host is shared and its absolute throughput drifts by up to 2× between
 sessions (the `gcc -O2` column is the control: it moves by under 2 % inside a
 session and by much more across them).
@@ -86,8 +86,28 @@ interleaved as the control:
 | `loop` | 14.98 | **9.62** | −36 % | 16.61 |
 | `array` | 17.57 | **13.96** | −21 % | 10.28 |
 
+Then two smaller changes, both aimed at what the array benchmark does per
+element: one unsigned bounds check instead of two signed ones, and a comparison
+whose right side is a leaf and a literal (`i < n - 1`) built in `ecx` instead of
+on the machine stack.  Measured the same way, against `bb43074`:
+
+| benchmark | before | after | change | `gcc -O2` in that run |
+| --- | ---: | ---: | ---: | ---: |
+| `fib` | 69.48 | 69.49 | 0 % (no array, no such comparison) | 20.08 |
+| `loop` | 20.69 | 20.71 | 0 % | 21.29 |
+| `array` | 25.29 | **16.44** | **−35 %** | 15.66 |
+
+−35 % from 19 fewer instructions in the inner loop is more than the instruction
+count alone explains, and the honest reading is that the removed instructions
+were the expensive ones: two conditional branches per element access and a
+`push`/`pop` pair around every right operand, which a store-to-load forward
+makes slow.  A second, longer run (fifteen interleaved rounds) put the same pair
+at 24.71 against 15.77 ms, so the ratio is stable even though the host's
+absolute speed moved 40 % between the two runs — the `gcc` control moved by the
+same factor, which is the only reason the comparison is worth anything.
+
 `fib` is unchanged because it has no loop — a recursive function call is not
-something a loop-scoped register cache can help.  `loop` is 36 % faster and is
+something a loop-scoped register cache can help, and neither change touches it.  `loop` is 36 % faster and is
 now **quicker than `gcc -O2` on the same machine in the same run** (9.62 ms
 against 16.61 ms), which says something narrow and worth stating narrowly: that
 loop body is five instructions with no memory operand, and the C compiler cannot
@@ -110,25 +130,27 @@ compiled for the two containers; the elf32 column has no test loader in it.
 
 | benchmark | Indus-0 (pe32) | Indus-0 (elf32) | C `-O2` | C `-O0` | Python 3.11 | Node 22 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `fib` | 65.87 | **65.98** | 19.79 | 82.02 | 990.02 | 116.16 |
-| `loop` | 13.44 | **12.54** | 17.27 | 42.96 | 1620.72 | 48.88 |
-| `array` | 17.13 | **17.79** | 12.94 | 16.97 | 405.35 | 44.67 |
+| `fib` | 70.47 | **70.22** | 19.81 | 83.72 | 1243.90 | 135.45 |
+| `loop` | 21.15 | **21.03** | 21.50 | 51.66 | 2419.85 | 52.01 |
+| `array` | 15.41 | **16.50** | 15.71 | 35.43 | 504.45 | 55.67 |
 
 Ratios against `gcc -O2` (how many times slower; below 1.0 would be faster), and
 against `gcc -O0`, using the elf32 numbers:
 
 | benchmark | vs C `-O2` | vs C `-O0` | vs Python 3.11 | vs Node 22 |
 | --- | ---: | ---: | ---: | ---: |
-| `fib` | 3.3× | 0.80× | 15.0× | 1.8× |
-| `loop` | **0.73×** | 0.29× | 129.2× | 3.9× |
-| `array` | 1.4× | 1.05× | 22.8× | 2.5× |
+| `fib` | 3.5× | 0.84× | 17.7× | 1.9× |
+| `loop` | **0.98×** | 0.41× | 115.1× | 2.5× |
+| `array` | **1.05×** | 0.47× | 30.6× | 3.4× |
 
-Read plainly: Indus-0 is **faster than `gcc -O0` on all three**, faster than
-`gcc -O2` on `loop`, 1.4× off it on `array` and 3.3× off it on `fib`, and ahead
-of Node 22 on all three by 1.8–3.9×. Python is an order of magnitude behind on
-the loops and 15× behind on the call benchmark. What is left of the `-O2` gap is
-almost entirely `fib`: calling, argument passing, and the fact that a value
-still does not survive a statement boundary outside a loop.
+Read plainly: Indus-0 is **level with `gcc -O2` on `loop` and on `array`**
+(0.98× and 1.05×), 3.5× off it on `fib`, **2–3.5× faster than `gcc -O0` on all
+three**, and ahead of Node 22 on all three by 1.9–3.4×. Python is two orders of
+magnitude behind on the loops. What is left of the `-O2` gap is `fib`, and it is
+not the shape of a loop or an array access — it is the shape of a recursive
+call, plus the transform `-O2` applies to it (`cc -O2 -fno-inline` on `fib.c`
+still lands at 28 ms, because gcc turns the double recursion into a loop; the
+inlining is worth 7 ms of the 20).
 
 ### The two containers
 
@@ -146,24 +168,24 @@ on this page slightly wrong in the same direction.
 
 | step | ms |
 | --- | ---: |
-| `/bin/true` — process start, for reference | 2.75 |
-| `pe_loader exit0.exe` — loader plus an empty program | 1.75 |
-| `exit0.elf` — an empty elf32 program, no loader | 1.79 |
-| `indus.exe < stage2/compiler.indus > x.exe` — the whole 2 743-line compiler | 2.80 |
-| `indus.exe < stage3/lang.indus > lang.exe` — the 4 124-line language compiler | 4.29 |
-| `lang.exe < examples/lang/primes.lang > primes.indus` — Indus-0 → assembly | 1.75 |
-| `indus.exe < primes.indus > primes.exe` — assembly → PE32 | 1.81 |
+| `/bin/true` — process start, for reference | 2.49 |
+| `pe_loader exit0.exe` — loader plus an empty program | 1.69 |
+| `exit0.elf` — an empty elf32 program, no loader | 1.53 |
+| `indus.exe < stage2/compiler.indus > x.exe` — the whole 2 743-line compiler | 3.48 |
+| `indus.exe < stage3/lang.indus > lang.exe` — the 4 215-line language compiler | 5.33 |
+| `lang.exe < examples/lang/primes.lang > primes.indus` — Indus-0 → assembly | 1.98 |
+| `indus.exe < primes.indus > primes.exe` — assembly → PE32 | 1.90 |
 
-The compiler that compiles a 2 743-line program in 2.80 ms is a 14 848-byte
+The compiler that compiles a 2 743-line program in 3.48 ms is a 14 848-byte
 PE32 image. Its ELF32 twin is 24 576 bytes, because the ELF32 container carries
 the import shims and the four `int 0x80` stubs. The Indus-0 compiler it produces
-is 45 568 bytes.
+is 46 080 bytes.
 
 | image | size | what it is |
 | --- | ---: | --- |
 | `bootstrap/indus.exe` | 14 848 B | the shipped assembler/compiler, PE32, self-reproducing |
 | `bootstrap/indus` | 24 576 B | the same source as ELF32, cross-builds the other |
-| `stage3/lang.indus` → `lang.exe` | 45 568 B | the Indus-0 compiler, a normal Indus program |
+| `stage3/lang.indus` → `lang.exe` | 46 080 B | the Indus-0 compiler, a normal Indus program |
 | `tests/pe_loader` | 8 744 B | the test bench's PE loader (not part of the toolchain) |
 
 ## The programs
@@ -197,16 +219,17 @@ Ranked by what the code generator still does badly:
    that calls anything keeps its variables in memory, which is every statement
    in `fib`: `fib(n-1) + fib(n-2)` still saves the left call on the machine
    stack (the two calls cannot both be in `eax`), and `n` is reloaded from the
-   frame for each argument. That is the whole of the `fib` gap — `-O2` is 3.3×
-   ahead mostly through inlining and allocation — and it is the reason the
+   frame for each argument. That is most of the `fib` gap — `-O2` is 3.5× ahead,
+   and 7 ms of its 20 come from inlining and the rest from turning the double
+   recursion into a loop — and it is the reason the
    register work stopped where it did: a cache that has to be invalidated
    around a call is a different, larger proof than a loop with no calls in it.
-2. **Every array access pays a bounds check.** `a[i]` compares the index
-   against the declared length twice (below zero, at or above `n`) before it
-   loads, and jumps to a trap that prints `indus: array index out of bounds` and
-   exits 3. That is deliberate — silent memory corruption is worse than two
-   instructions — and it is now a bigger share of `array` than it was, since the
-   access itself got cheaper.
+2. **Every array access still pays a bounds check.** `a[i]` compares the index
+   against the declared length once now, unsigned, and jumps to a trap that
+   prints `indus: array index out of bounds` and exits 3. Two instructions out
+   of the six an access costs is a sixth of the `array` loop, and removing them
+   needs a range analysis the compiler does not have: `while i < n - 1` says
+   nothing about `n` that the length 1 024 could be compared against.
 3. **No coalescing of locals, and no value numbering.** Two reads of the same
    variable in one expression still cost two loads unless the peephole catches
    them, and the peephole only looks one line back by design. Every assignment

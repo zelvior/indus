@@ -56,8 +56,8 @@ section "1. the Indus-0 compiler is an ordinary Indus program"
 asm stage3/lang.indus "$TMP/lang.exe" 2> "$TMP/lang.err"
 eq "the shipped compiler assembles stage3/lang.indus (exit 0)" "$?" "0"
 eq "no diagnostics on stderr" "$(wc -c < "$TMP/lang.err" | tr -d ' ')" "0"
-eq "the compiler image is a PE32 of 45568 bytes" \
-   "$(stat -c %s "$TMP/lang.exe")" "45568"
+eq "the compiler image is a PE32 of 46080 bytes" \
+   "$(stat -c %s "$TMP/lang.exe")" "46080"
 eq "with the PE signature where the loader expects it" \
    "$(od -An -tx1 -j 64 -N 2 "$TMP/lang.exe" | tr -d ' \n')" "5045"
 "$LD" "$TMP/lang.exe" < /dev/null > "$TMP/empty.out" 2>/dev/null
@@ -629,6 +629,79 @@ print f(3) + f(4);
 REG
 lang_run "$TMP/reg.lang"
 out_is "the registers do not leak out of a function" "9"
+
+# --- one unsigned bounds check (gate 8f): `cmp eax, n; jae Lbad` traps both a
+# negative index and one at or above the count, so the signed lower-bound test
+# is not needed.
+section "8f. an index is checked once, and unsigned"
+
+printf 'let a[4];\nlet i = 2;\nprint a[i];\n' > "$TMP/b.lang"
+"$LD" "$TMP/lang.exe" < "$TMP/b.lang" > "$TMP/b.asm" 2>/dev/null
+eq "an indexed load compares once against the length" \
+   "$(tr -d '\r' < "$TMP/b.asm" | grep -c '^  cmp eax, 4$')" "1"
+eq "and traps on above-or-equal, which covers the negative side too" \
+   "$(tr -d '\r' < "$TMP/b.asm" | grep -c '^  jae Lbad$')" "1"
+eq "the signed lower-bound check is gone" \
+   "$(tr -d '\r' < "$TMP/b.asm" | grep -c '^  jl Lbad$')" "0"
+eq "an indexed store is checked the same way" \
+   "$(printf 'let a[7];\na[1] = 2;\n' > "$TMP/b2.lang"; "$LD" "$TMP/lang.exe" < "$TMP/b2.lang" 2>/dev/null | tr -d '\r' | grep -c '^  jae Lbad$')" "1"
+
+trap_is "an index equal to the count traps" 'let a[4];
+a[4] = 1;
+print 0;'
+trap_is "an index of 0 - 1 still traps through the unsigned test" 'let a[9];
+print a[0 - 1];'
+trap_is "a promoted loop counter that runs past the array traps" 'let a[3];
+let i = 0;
+while i < 5 {
+  a[i] = i;
+  i = i + 1;
+}
+print 0;'
+
+# --- a comparison's right side may be a leaf and a literal (gate 8g):
+# `i < n - 1` builds `n - 1` in ecx and compares registers, instead of saving
+# the left side on the machine stack around a whole sub-expression.
+section "8g. a leaf and a literal on the right of a comparison"
+
+printf 'let n = 5;\nlet i = 2;\nprint i < n - 1;\nprint i <= n - 1;\nprint i > n - 1;\nprint i == n - 1;\n' > "$TMP/g.lang"
+lang_run "$TMP/g.lang"
+out_is "every relation computes the same answer through the new path" "1|1|0|0"
+"$LD" "$TMP/lang.exe" < "$TMP/g.lang" > "$TMP/g.asm" 2>/dev/null
+eq "the literal is subtracted in ecx" \
+   "$(tr -d '\r' < "$TMP/g.asm" | grep -c '^  sub ecx, 1$')" "4"
+eq "and the comparison is between registers" \
+   "$(tr -d '\r' < "$TMP/g.asm" | grep -c '^  cmp eax, ecx$')" "4"
+eq "which leaves nothing for the machine stack" \
+   "$(tr -d '\r' < "$TMP/g.asm" | awk '/^p_mul:/ { exit } { print }' | grep -c '^  push eax$')" "0"
+
+# a right side that is more than one operator declines: `n - 1 - 1` is not a
+# leaf and a literal, and the old path still computes it
+printf 'let n = 5;\nlet i = 2;\nprint i < n - 1 - 1;\n' > "$TMP/g.lang"
+lang_run "$TMP/g.lang"
+out_is "a chain of two subtractions is still right" "1"
+"$LD" "$TMP/lang.exe" < "$TMP/g.lang" > "$TMP/g.asm" 2>/dev/null
+eq "and declines the fold, keeping the stack path" \
+   "$(tr -d '\r' < "$TMP/g.asm" | awk '/^p_mul:/ { exit } { print }' | grep -c '^  push eax$')" "1"
+
+# `n * 2` is not a leaf either
+printf 'let n = 5;\nlet i = 2;\nprint i < n * 2;\n' > "$TMP/g.lang"
+lang_run "$TMP/g.lang"
+out_is "a product on the right is still right" "1"
+
+# the shape the benchmarks use: a loop condition over a computed bound
+printf 'let s = 0;\nlet i = 0;\nlet n = 6;\nwhile i < n - 1 {\n  s = s + i;\n  i = i + 1;\n}\nprint s;\nprint i;\n' > "$TMP/g.lang"
+lang_run "$TMP/g.lang"
+out_is "a loop over n - 1 iterates n - 1 times" "10|5"
+"$LD" "$TMP/lang.exe" < "$TMP/g.lang" > "$TMP/g.asm" 2>/dev/null
+eq "and its condition is four instructions plus the branch" \
+   "$(tr -d '\r' < "$TMP/g.asm" | sed -n '/^L1:$/,/^  jge L2$/p' | grep -c '^  ')" "5"
+eq "with the bound built in ecx, once per iteration" \
+   "$(tr -d '\r' < "$TMP/g.asm" | grep -c '^  sub ecx, 1$')" "1"
+
+printf 'let i = 0;\nlet s = 0;\nlet n = 5;\nwhile i < n - 1 && s < 3 {\n  s = s + i;\n  i = i + 1;\n}\nprint s;\n' > "$TMP/g.lang"
+lang_run "$TMP/g.lang"
+out_is "and it composes with the short-circuit form" "3"
 
 # --- the peephole (gate 4d): a store followed by a load of the same slot
 section "8b. the emitter drops loads it has just made redundant"
