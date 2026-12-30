@@ -25,6 +25,12 @@ no()  { FAIL=$((FAIL + 1)); printf '  FAIL  %s\n' "$1"; [ $# -gt 1 ] && printf '
 eq()  { if [ "$2" = "$3" ]; then ok "$1"; else no "$1" "expected [$3] got [$2]"; fi; }
 section() { printf '\n%s\n' "$1"; }
 
+# The import table is read out of the bytes (tests/pe_imports.awk), not out of
+# objdump's text: an assertion about objdump's formatting is not an assertion
+# about the image, and it passes vacuously when objdump is missing.
+pe_dlls() { od -An -tu1 -v "$1" | awk -f tests/pe_imports.awk | sed -n 's/^dll //p'; }
+pe_syms() { od -An -tu1 -v "$1" | awk -f tests/pe_imports.awk | sed -n 's/^sym //p'; }
+
 TMP=$(mktemp -d) || exit 1
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
@@ -42,6 +48,7 @@ eq "stage 1 is ELF32 i386" "$(readelf -h $CC | sed -n 's/.*Machine:[[:space:]]*/
 eq "stage 1 links no shared library" "$(readelf -d $CC 2>/dev/null | grep -c NEEDED)" "0"
 
 if command -v as >/dev/null 2>&1 && command -v ld >/dev/null 2>&1; then
+    # Object must be named indus.o: ld records that basename in the image.
     as --32 -o "$TMP/indus.o" compiler/indus.s 2>/dev/null &&
         ld -m elf_i386 -static -nostdlib -o "$TMP/indus" "$TMP/indus.o" 2>/dev/null
     if cmp -s "$TMP/indus" "$CC"; then
@@ -116,15 +123,17 @@ eq "import directory size = 0xA0"                     "$(le32 196)" "000000a0"
 eq "IAT RVA = 0x203C"                                 "$(le32 280)" "0000203c"
 eq "IAT size = 0x10 (four slots)"                     "$(le32 284)" "00000010"
 
-IMPS=$(objdump -p "$TMP/hello.exe" 2>/dev/null | grep -E "^[[:space:]]+[0-9a-f]{4}[[:space:]]+[0-9]+[[:space:]]{2}[A-Za-z]" | awk '{print $NF}')
-eq "four imports (stdin + stdout + exit)" "$(printf '%s\n' "$IMPS" | grep -c .)" "4"
+eq "four imports (stdin + stdout + exit)" "$(pe_syms "$TMP/hello.exe" | grep -c .)" "4"
+eq "in ILT order: GetStdHandle, WriteFile, ExitProcess, ReadFile" \
+   "$(pe_syms "$TMP/hello.exe" | tr '\n' ' ')" "GetStdHandle WriteFile ExitProcess ReadFile "
 for sym in GetStdHandle WriteFile ExitProcess ReadFile; do
-    if printf '%s\n' "$IMPS" | grep -qx "$sym"; then
+    if pe_syms "$TMP/hello.exe" | grep -qx "$sym"; then
         ok "import $sym"
     else
         no "import $sym"
     fi
 done
+eq "one DLL: KERNEL32.dll" "$(pe_dlls "$TMP/hello.exe" | tr '\n' ' ')" "KERNEL32.dll "
 
 section "3. emitted binary passes the Phase 0 loader gate"
 
@@ -308,19 +317,8 @@ eq "and its raw data is all zeroes" \
    "$(od -An -tx1 -j 1536 -N 8 "$TMP/zero.exe" | tr -d ' \n')" "0000000000000000"
 
 # ------------------------------------------------------------ 7. determinism
-section "7. determinism"
 
-"$CC" < examples/hello.indus > "$TMP/hello2.exe" 2>/dev/null
-if cmp -s "$TMP/hello.exe" "$TMP/hello2.exe"; then
-    ok "same source -> byte-identical executable"
-else
-    no "same source -> byte-identical executable"
-fi
-eq "emitted TimeDateStamp is 0 (reproducible)" "$(le32 72)" "00000000"
-
-# ---------------------------------------------------------- 7. error reports
-section "8. structured errors (JSON on stderr, exit 2)"
-
+# expect_error <label> <source> <code> <line> -- asserted by section 6f and 8
 expect_error() {  # <label> <source-file> <code> <line>
     "$CC" < "$2" > "$TMP/e.out" 2> "$TMP/e.err"
     _rc=$?
@@ -340,6 +338,226 @@ expect_error() {  # <label> <source-file> <code> <line>
     fi
     eq "$1: no partial executable written" "$(wc -c < "$TMP/e.out" | tr -d ' ')" "0"
 }
+
+# ------------------------------------------- 6f. int and the two-operand imul
+section "6f. int <imm> and imul <reg>, <reg>"
+
+# Fixed encodings, byte for byte.  The first line is the regression fixture:
+# every form that existed before this gate is encoded exactly as it was, so the
+# new mnemonics cannot have moved an old opcode.
+printf 'unit w\nentry start\ntext\nstart:\n  and eax,255\n  or ecx,-1\n  xor esi,4096\n  not eax\n  neg edi\n  shl eax,3\n  shr ebx,2\n  nop\nend\nend\n' > "$TMP/reg.indus"
+"$CC" < "$TMP/reg.indus" > "$TMP/reg.exe" 2>/dev/null
+eq "old forms unchanged: and/or/xor/not/neg/shl/shr/nop" \
+   "$(od -An -tx1 -j 524 -N 29 "$TMP/reg.exe" | tr -d ' \n')" \
+   "81e0ff00000081c9ffffffff81f600100000f7d0f7dfc1e003c1eb0290"
+printf 'unit w\nentry start\ntext\nstart:\n  imul eax, ecx, 7\n  imul edx, ebx, -2\nend\nend\n' > "$TMP/reg2.indus"
+"$CC" < "$TMP/reg2.indus" > "$TMP/reg2.exe" 2>/dev/null
+eq "old form unchanged: imul reg, reg, imm is 69 /r id" \
+   "$(od -An -tx1 -j 524 -N 12 "$TMP/reg2.exe" | tr -d ' \n')" \
+   "69c10700000069d3feffffff"
+
+printf 'unit n\nentry start\ntext\nstart:\n  imul eax, ecx\n  imul edx, ebx\n  imul esi, esi\nend\nend\n' > "$TMP/new1.indus"
+"$CC" < "$TMP/new1.indus" > "$TMP/new1.exe" 2>/dev/null
+eq "imul reg, reg compiles" "$?" "0"
+eq "imul reg, reg is 0F AF /r with the destination in reg" \
+   "$(od -An -tx1 -j 524 -N 9 "$TMP/new1.exe" | tr -d ' \n')" \
+   "0fafc10fafd30faff6"
+printf 'unit n\nentry start\ntext\nstart:\n  int 0x80\n  int 128\n  int 0\n  int 255\nend\nend\n' > "$TMP/new2.indus"
+"$CC" < "$TMP/new2.indus" > "$TMP/new2.exe" 2>/dev/null
+eq "int <imm> compiles" "$?" "0"
+eq "int <imm> is CD ib, decimal and hex alike" \
+   "$(od -An -tx1 -j 524 -N 8 "$TMP/new2.exe" | tr -d ' \n')" \
+   "cd80cd80cd00cdff"
+
+# the two forms are told apart by the comma, so a register is never a number
+printf 'unit n\nentry start\ntext\nstart:\n  imul eax, 7\nend\nend\n' > "$TMP/bad1.indus"
+expect_error "imul reg, imm is not a form" "$TMP/bad1.indus" "E_OPERAND" 5
+printf 'unit n\nentry start\ntext\nstart:\n  int 256\nend\nend\n' > "$TMP/bad2.indus"
+expect_error "int 256 is out of range" "$TMP/bad2.indus" "E_RANGE" 5
+printf 'unit n\nentry start\ntext\nstart:\n  int -1\nend\nend\n' > "$TMP/bad3.indus"
+expect_error "int -1 is out of range" "$TMP/bad3.indus" "E_RANGE" 5
+printf 'unit n\nentry start\ntext\nstart:\n  int\nend\nend\n' > "$TMP/bad4.indus"
+expect_error "int without an immediate" "$TMP/bad4.indus" "E_OPERAND" 5
+printf 'unit n\nentry start\ntext\nstart:\n  imul eax\nend\nend\n' > "$TMP/bad5.indus"
+expect_error "imul with one operand" "$TMP/bad5.indus" "E_OPERAND" 5
+printf 'unit n\nentry start\ntext\nstart:\n  int 5, 6\nend\nend\n' > "$TMP/bad6.indus"
+expect_error "int takes exactly one operand" "$TMP/bad6.indus" "E_UNKNOWN_STATEMENT" 5
+
+# a program that actually executes one of them: int 3 is a debugger trap on
+# Windows, so use int 0x90-free arithmetic instead -- imul eax, eax squares a
+# value, which is observable.
+printf 'unit q\nentry start\ntext\nstart:\n  mov eax, 7\n  imul eax, eax\n  push eax\n  call import2\nend\nend\n' > "$TMP/sq.indus"
+"$CC" < "$TMP/sq.indus" > "$TMP/sq.exe" 2>/dev/null
+tests/pe_loader "$TMP/sq.exe" > /dev/null 2>&1
+eq "imul eax, eax squares 7 and exits 49" "$?" "49"
+
+# ------------------------------------------- 6g. target pe32|elf32
+section "6g. the optional target line, and the two containers it selects"
+
+# The directive is legal only as the first statement after `unit`. These are the
+# two accepted spellings, checked by the bytes that come out of them: pe32 is the
+# Phase 0 container (MZ, PE signature at 0x40) and elf32 is the Phase 7 one
+# (7f ELF). Omitting the line is the same as writing pe32.
+cat > "$TMP/tgt_pe.indus" <<'TGT'
+unit t
+target pe32
+entry start
+text
+start:
+  push 3
+  call import2
+end
+end
+TGT
+cat > "$TMP/tgt_elf.indus" <<'TGT'
+unit t
+target elf32
+entry start
+text
+start:
+  push 3
+  call import2
+end
+end
+TGT
+cat > "$TMP/tgt_none.indus" <<'TGT'
+unit t
+entry start
+text
+start:
+  push 3
+  call import2
+end
+end
+TGT
+
+"$CC" < "$TMP/tgt_pe.indus" > "$TMP/tgt_pe.exe" 2> "$TMP/tgt.err"
+eq "target pe32 is accepted" "$?" "0"
+eq "target pe32 writes an MZ image" "$(od -An -tx1 -v -j 0 -N 2 "$TMP/tgt_pe.exe" | tr -d ' \n')" "4d5a"
+eq "target pe32 puts the PE signature at 0x40" \
+   "$(od -An -tx1 -v -j 64 -N 4 "$TMP/tgt_pe.exe" | tr -d ' \n')" "50450000"
+
+"$CC" < "$TMP/tgt_elf.indus" > "$TMP/tgt_elf.bin" 2> "$TMP/tgt.err"
+eq "target elf32 is accepted" "$?" "0"
+eq "target elf32 writes an ELF image" \
+   "$(od -An -tx1 -v -j 0 -N 4 "$TMP/tgt_elf.bin" | tr -d ' \n')" "7f454c46"
+eq "target elf32 sets e_type ET_EXEC and e_machine EM_386" \
+   "$(od -An -tx1 -v -j 16 -N 4 "$TMP/tgt_elf.bin" | tr -d ' \n')" "02000300"
+
+"$CC" < "$TMP/tgt_none.indus" > "$TMP/tgt_none.exe" 2> "$TMP/tgt.err"
+eq "no target line is accepted" "$?" "0"
+cmp -s "$TMP/tgt_none.exe" "$TMP/tgt_pe.exe" &&
+    ok "no target line is byte-identical to target pe32" ||
+    no "no target line is byte-identical to target pe32" "images differ"
+
+# a blank line and a comment between unit and target are not statements
+cat > "$TMP/tgt_gap.indus" <<'TGT'
+unit t
+
+# the target line may follow a comment
+target elf32
+entry start
+text
+start:
+  push 3
+  call import2
+end
+end
+TGT
+"$CC" < "$TMP/tgt_gap.indus" > "$TMP/tgt_gap.bin" 2> "$TMP/tgt.err"
+eq "a comment between unit and target is allowed" "$?" "0"
+cmp -s "$TMP/tgt_gap.bin" "$TMP/tgt_elf.bin" &&
+    ok "and it selects the same container" ||
+    no "and it selects the same container" "images differ"
+
+# refusals: unknown name, duplicate, misplaced, missing name
+cat > "$TMP/tgt_bad1.indus" <<'TGT'
+unit t
+target arm64
+entry start
+text
+start:
+  ret
+end
+end
+TGT
+cat > "$TMP/tgt_bad2.indus" <<'TGT'
+unit t
+target pe32
+target elf32
+entry start
+text
+start:
+  ret
+end
+end
+TGT
+cat > "$TMP/tgt_bad3.indus" <<'TGT'
+unit t
+entry start
+target elf32
+text
+start:
+  ret
+end
+end
+TGT
+cat > "$TMP/tgt_bad4.indus" <<'TGT'
+unit t
+target
+entry start
+text
+start:
+  ret
+end
+end
+TGT
+cat > "$TMP/tgt_bad5.indus" <<'TGT'
+unit t
+text
+target elf32
+start:
+  ret
+end
+end
+TGT
+
+expect_error "target arm64" "$TMP/tgt_bad1.indus" E_TARGET_UNKNOWN 2
+expect_error "two target lines" "$TMP/tgt_bad2.indus" E_TARGET_DUP 3
+expect_error "target after entry" "$TMP/tgt_bad3.indus" E_TARGET_POS 3
+expect_error "target with no name" "$TMP/tgt_bad4.indus" E_TARGET_UNKNOWN 2
+expect_error "target inside a section" "$TMP/tgt_bad5.indus" E_TARGET_POS 3
+
+# a rejected program writes nothing at all
+"$CC" < "$TMP/tgt_bad1.indus" > "$TMP/tgt_bad.out" 2>/dev/null
+eq "a rejected program writes no executable" "$(stat -c %s "$TMP/tgt_bad.out")" "0"
+
+# the directive is not a mnemonic: `target` in .text is still an error, and
+# `push target` still names a label, not a keyword
+cat > "$TMP/tgt_notmn.indus" <<'TGT'
+unit t
+entry start
+text
+start:
+  target elf32
+end
+end
+TGT
+expect_error "target is not an instruction" "$TMP/tgt_notmn.indus" E_TARGET_POS 5
+
+section "7. determinism"
+
+"$CC" < examples/hello.indus > "$TMP/hello2.exe" 2>/dev/null
+if cmp -s "$TMP/hello.exe" "$TMP/hello2.exe"; then
+    ok "same source -> byte-identical executable"
+else
+    no "same source -> byte-identical executable"
+fi
+eq "emitted TimeDateStamp is 0 (reproducible)" "$(le32 72)" "00000000"
+
+# ---------------------------------------------------------- 7. error reports
+section "8. structured errors (JSON on stderr, exit 2)"
+
 
 cat > "$TMP/junk.indus" <<'EOF'
 unit junk

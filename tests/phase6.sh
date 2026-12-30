@@ -56,8 +56,8 @@ section "1. the Indus-0 compiler is an ordinary Indus program"
 asm stage3/lang.indus "$TMP/lang.exe" 2> "$TMP/lang.err"
 eq "the shipped compiler assembles stage3/lang.indus (exit 0)" "$?" "0"
 eq "no diagnostics on stderr" "$(wc -c < "$TMP/lang.err" | tr -d ' ')" "0"
-eq "the compiler image is a PE32 of 31744 bytes" \
-   "$(stat -c %s "$TMP/lang.exe")" "31744"
+eq "the compiler image is a PE32 of 39936 bytes" \
+   "$(stat -c %s "$TMP/lang.exe")" "39936"
 eq "with the PE signature where the loader expects it" \
    "$(od -An -tx1 -j 64 -N 2 "$TMP/lang.exe" | tr -d ' \n')" "5045"
 "$LD" "$TMP/lang.exe" < /dev/null > "$TMP/empty.out" 2>/dev/null
@@ -327,10 +327,12 @@ bad "unknown statement" 'frobnicate 3;'
 bad "assignment to nothing" '= 5;'
 printf 'print 5\n' > "$TMP/a.lang"
 "$LD" "$TMP/lang.exe" < "$TMP/a.lang" > /dev/null 2> "$TMP/msg"
-eq "a missing semicolon says so" "$(tr -d '\r' < "$TMP/msg")" "lang: syntax error"
+eq "a missing semicolon is a syntax error" \
+   "$(sed -n 's/.*"code":"\([A-Z_]*\)".*/\1/p' "$TMP/msg")" "E_SYNTAX"
 printf 'print ;\n' > "$TMP/a.lang"
 "$LD" "$TMP/lang.exe" < "$TMP/a.lang" > /dev/null 2> "$TMP/msg"
-eq "a missing value says so" "$(tr -d '\r' < "$TMP/msg")" "lang: expected a value"
+eq "a missing value is an expression error" \
+   "$(sed -n 's/.*"code":"\([A-Z_]*\)".*/\1/p' "$TMP/msg")" "E_EXPRESSION"
 
 bad "unterminated string literal" 'print "abc;'
 bad "array declaration without a size" 'let a[] = 1;'
@@ -340,18 +342,17 @@ bad "seventeen parameters" 'fn a(x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x
 bad "a function name longer than twelve characters" 'fn averylongfunction(x) { return x; }'
 
 printf 'let x = 1;\ny = 2;\n' > "$TMP/bad.lang"
-"$LD" "$TMP/lang.exe" < "$TMP/bad.lang" > "$TMP/bad.asm" 2>/dev/null
-asm "$TMP/bad.asm" "$TMP/bad.exe" 2> "$TMP/bad.err"
-eq "an undeclared name is caught by the assembler, not the front end" "$?" "2"
-grep -q 'E_UNDEFINED_LABEL' "$TMP/bad.err" && \
-    ok "and it names the missing label" || no "and it names the missing label"
+"$LD" "$TMP/lang.exe" < "$TMP/bad.lang" > "$TMP/bad.asm" 2> "$TMP/bad.err"
+eq "an undeclared name is caught by the front end now" "$?" "2"
+eq "and it emits no assembly at all" "$(wc -c < "$TMP/bad.asm" | tr -d ' ')" "0"
+grep -q 'E_UNDEFINED_NAME' "$TMP/bad.err" && \
+    ok "and it names the missing name" || no "and it names the missing name"
 
 printf 'fn a() { return 1; }\nfn a() { return 2; }\nprint a();\n' > "$TMP/bad.lang"
-"$LD" "$TMP/lang.exe" < "$TMP/bad.lang" > "$TMP/dup.asm" 2>/dev/null
-asm "$TMP/dup.asm" "$TMP/dup.exe" 2> "$TMP/dup.err"
-eq "a duplicate function name is caught by the assembler" "$?" "2"
-grep -q 'E_DUP_LABEL' "$TMP/dup.err" && ok "and it is a duplicate label" \
-    || no "and it is a duplicate label"
+"$LD" "$TMP/lang.exe" < "$TMP/bad.lang" > "$TMP/dup.asm" 2> "$TMP/dup.err"
+eq "a duplicate function name is caught by the front end now" "$?" "2"
+grep -q 'E_DUPLICATE_FUNCTION' "$TMP/dup.err" && ok "and it says which" \
+    || no "and it says which"
 
 section "12. determinism"
 
@@ -363,6 +364,144 @@ asm "$TMP/d1.asm" "$TMP/d1.exe" 2>/dev/null
 asm "$TMP/d2.asm" "$TMP/d2.exe" 2>/dev/null
 cmp -s "$TMP/d1.exe" "$TMP/d2.exe" && ok "and the same executable" \
    || no "and the same executable"
+
+
+# ------------------------------------------------- 13. the target directive
+section "13. target linux; -- a second backend chosen in the language"
+
+# the compiler only writes the directive; the assembler does the rest, so these
+# check the text and leave running to section 15.
+printf '# the target comes first\ntarget linux;\nprint 1;\n' > "$TMP/t.lang"
+"$LD" "$TMP/lang.exe" < "$TMP/t.lang" > "$TMP/mid.asm" 2> "$TMP/mid.err"
+eq "a comment before the directive is not a statement" "$?" "0"
+eq "target linux; emits target elf32 on line 2" \
+   "$(sed -n '2p' "$TMP/mid.asm" | tr -d '\r')" "target elf32"
+eq "and the prologue still says unit" "$(sed -n '1p' "$TMP/mid.asm" | tr -d '\r')" "unit prog"
+eq "and the directive is the only added line" \
+   "$(grep -c '^target' "$TMP/mid.asm")" "1"
+
+printf 'target windows;\nprint 1;\n' > "$TMP/t.lang"
+"$LD" "$TMP/lang.exe" < "$TMP/t.lang" > "$TMP/mid.asm" 2>/dev/null
+grep -q '^target' "$TMP/mid.asm" && no "target windows; emits no target line" \
+    || ok "target windows; emits no target line"
+
+printf 'print 1;\n' > "$TMP/t.lang"
+"$LD" "$TMP/lang.exe" < "$TMP/t.lang" > "$TMP/plain.asm" 2>/dev/null
+grep -q '^target' "$TMP/plain.asm" && no "an omitted target emits no target line" \
+    || ok "an omitted target emits no target line"
+cmp -s "$TMP/mid.asm" "$TMP/plain.asm" &&
+    ok "target windows; is byte-identical to leaving it out" ||
+    no "target windows; is byte-identical to leaving it out"
+
+# the refusals: one-line JSON on stderr, exit 2, nothing on stdout
+tg_err() {  # <label> <source> <code>
+    printf '%s\n' "$2" > "$TMP/t.lang"
+    "$LD" "$TMP/lang.exe" < "$TMP/t.lang" > "$TMP/t.out" 2> "$TMP/t.err"
+    rc=$?
+    eq "$1: exit 2" "$rc" "2"
+    eq "$1: nothing on stdout" "$(wc -c < "$TMP/t.out" | tr -d ' ')" "0"
+    eq "$1: code" "$(sed -n 's/.*"code":"\([A-Z_]*\)".*/\1/p' "$TMP/t.err")" "$3"
+    if grep -q '"line":[1-9]' "$TMP/t.err" && grep -q '"expected":"' "$TMP/t.err" &&
+       grep -q '"actual":"' "$TMP/t.err" &&
+       grep -q '"fix":"docs/PHASE6.md#error-codes"' "$TMP/t.err"; then
+        ok "$1: line, expected, actual and fix are all there"
+    else
+        no "$1: line, expected, actual and fix are all there" "got $(cat "$TMP/t.err")"
+    fi
+}
+tg_err "target bsd;" 'target bsd;
+print 1;' E_TARGET_UNKNOWN
+tg_err "target with no name" 'target;
+print 1;' E_TARGET_UNKNOWN
+tg_err "a target after the first statement" 'print 1;
+target linux;' E_SYNTAX
+
+# ---------------------------------------- 14. the verifier, before emission
+section "14. names, kinds and arities are checked before anything is emitted"
+
+verr() { tg_err "$1" "$2" "$3"; }   # same contract, nicer name in this section
+
+verr "undefined name" 'print y;' E_UNDEFINED_NAME
+verr "assign to an undeclared name" 'z = 1;' E_UNDEFINED_NAME
+verr "duplicate name" 'let x = 1;
+let x = 2;' E_DUPLICATE_NAME
+verr "index a scalar" 'let x = 1;
+print x[0];' E_KIND
+verr "use an array bare" 'let a[4];
+print a;' E_KIND
+verr "return outside a function" 'return 1;' E_RETURN_OUTSIDE_FUNCTION
+verr "call with too many arguments" 'fn f(a) { return a; }
+print f(1, 2);' E_ARITY
+verr "call with too few arguments" 'fn f(a, b) { return a + b; }
+print f(1);' E_ARITY
+verr "undefined function" 'print h(1);' E_UNDEFINED_FUNCTION
+verr "duplicate function" 'fn f(a) { return a; }
+fn f(b) { return b; }' E_DUPLICATE_FUNCTION
+verr "frame overflow" 'fn f(a) { let q[100]; return a; }' E_FRAME_FULL
+
+# the reported line is the offender's own, not the end of the file
+printf 'let x = 1;\nlet x = 2;\nlet x = 3;\n' > "$TMP/line.lang"
+"$LD" "$TMP/lang.exe" < "$TMP/line.lang" > /dev/null 2> "$TMP/line.err"
+eq "the reported line is the duplicate's own" \
+   "$(sed -n 's/.*"line":\([0-9]*\).*/\1/p' "$TMP/line.err")" "2"
+
+# what the verifier must keep accepting
+vok() {  # <label> <source>
+    printf '%s\n' "$2" > "$TMP/ok.lang"
+    lang_run "$TMP/ok.lang"
+    if [ "$?" = 0 ] && [ -s "$TMP/mid.asm" ]; then ok "$1"
+    else no "$1" "got: $(tr -d '\r' < "$TMP/mid.err")"; fi
+}
+vok "recursion is legal" 'fn f(n) {
+  if n < 1 { return 0; }
+  return f(n - 1);
+}
+print f(3);'
+vok "mutual recursion is legal" 'fn even(n) { if n < 1 { return 1; } return odd(n - 1); }
+fn odd(n) { if n < 1 { return 0; } return even(n - 1); }
+print even(10);'
+vok "a call may appear inside a call's arguments" 'fn f(x) { return x * x; }
+print f(f(2));'
+vok "a function may use a global declared later" 'fn f(i) { return g[i]; }
+let g[4];
+print f(0);'
+vok "a local may shadow a global" 'let x = 1;
+fn f(a) {
+  let x = 2;
+  return x + a;
+}
+print f(x);'
+
+# ---------------------------- 15. both targets, byte for byte, for every example
+section "15. every .lang example runs identically on pe32 and elf32"
+
+EX_OK=0
+EX_N=0
+for f in examples/lang/*.lang; do
+    EX_N=$((EX_N + 1))
+    name=$(basename "$f" .lang)
+
+    "$LD" "$TMP/lang.exe" < "$f" > "$TMP/$name.win.asm" 2>/dev/null
+    asm "$TMP/$name.win.asm" "$TMP/$name.win.exe" 2>/dev/null
+    w=$("$LD" "$TMP/$name.win.exe" < /dev/null 2>/dev/null | od -An -tx1 -v | tr -d ' \n')
+    wr=$("$LD" "$TMP/$name.win.exe" < /dev/null > /dev/null 2>&1; echo $?)
+
+    { printf 'target linux;\n'; cat "$f"; } > "$TMP/$name.lin.lang"
+    "$LD" "$TMP/lang.exe" < "$TMP/$name.lin.lang" > "$TMP/$name.lin.asm" 2>/dev/null
+    ./bootstrap/indus < "$TMP/$name.lin.asm" > "$TMP/$name.elf" 2>/dev/null
+    chmod +x "$TMP/$name.elf"
+    l=$("$TMP/$name.elf" < /dev/null 2>/dev/null | od -An -tx1 -v | tr -d ' \n')
+    lr=$("$TMP/$name.elf" < /dev/null > /dev/null 2>&1; echo $?)
+
+    if [ "$w" = "$l" ] && [ "$wr" = "$lr" ] && [ -n "$w" ]; then
+        EX_OK=$((EX_OK + 1))
+        ok "$name: the same bytes and the same exit status ($wr) on both"
+    else
+        no "$name: the same bytes and the same exit status" "pe rc=$wr elf rc=$lr"
+    fi
+done
+eq "the example count" "$EX_N" "8"
+eq "all eight agree on both targets" "$EX_OK" "8"
 
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

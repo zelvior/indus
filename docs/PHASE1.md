@@ -72,6 +72,8 @@ formatting only — the parser never looks at column position. Comments start wi
 
 ```
 unit <name>            # unit header; the name is recorded and otherwise unused
+target pe32|elf32      # optional, only here: the output container. Omitted means
+                       # pe32, which is byte-identical to writing "target pe32"
 entry <label>          # user entry: must name a code label; the label marks where
                        # user code starts, immediately after the 12-byte prologue
                        # (the container's entry point is the prologue itself)
@@ -79,6 +81,11 @@ text                   # start the code block
 data                   # start the data block (bytes / dword only)
 end                    # closes a block; a second end closes the unit
 ```
+
+`target` may not appear anywhere else: not twice, not after `entry`, not inside a
+section. All three mistakes are structured errors (`E_TARGET_DUP`,
+`E_TARGET_POS`, `E_TARGET_UNKNOWN`), not silent fallbacks. `docs/PHASE7.md` §2
+describes what the two containers are.
 
 Inside `text`, a line is either a label definition (`name:`) or one instruction.
 A label may share a line with an instruction.
@@ -88,7 +95,7 @@ Inside `data`, a line is `name: bytes "..."`, `name: dword <number>` or
 
 ### Instructions stage 1 encodes
 
-The complete set is 37 mnemonics; `docs/ISA.md` gives the family breakdown, the
+The complete set is 38 mnemonics; `docs/ISA.md` gives the family breakdown, the
 encoder invariants (fixed-width immediates, `rel32`-only branches) and the list of
 what is still missing.
 
@@ -134,6 +141,8 @@ what is still missing.
 | `div <reg>` | `F7 /6` | unsigned `edx:eax / reg`; remainder in `edx` |
 | `idiv <reg>` | `F7 /7` | signed `edx:eax / reg`; remainder in `edx` |
 | `imul <reg>, <reg>, <imm32>` | `69 /r id` | |
+| `imul <reg>, <reg>` | `0F AF /r` | `dst = dst * src`, the two-operand form a code generator wants |
+| `int <imm8>` | `CD ib` | `int 0x80` is the Linux system call gate; the immediate must be 0..255 |
 | `inc <reg>` / `dec <reg>` | `40+rd` / `48+rd` | |
 | `ret`, `nop` | `C3`, `90` | |
 
@@ -250,7 +259,11 @@ no partial executable is written to stdout. Every field is present:
 |---|---|---|
 | `E_UNKNOWN_INSTRUCTION` | mnemonic not in stage-1's table | the instruction |
 | `E_UNKNOWN_STATEMENT` | statement outside `text`/`data`, or text left over after a complete statement | the statement |
-| `E_OPERAND` | wrong operand form (e.g. `mov eax` alone, `[esp]` as a base, `[eax+ecx*3]`) | the statement |
+| `E_OPERAND` | wrong operand form (e.g. `mov eax` alone, `[esp]` as a base, `[eax+ecx*3]`, `imul eax, 7`) | the statement |
+| `E_RANGE` | an immediate outside the range the instruction allows (`int 256`, `int -1`) | the statement |
+| `E_TARGET_UNKNOWN` | `target` names something other than `pe32` or `elf32` | the `target` line |
+| `E_TARGET_DUP` | a second `target` line | the second line |
+| `E_TARGET_POS` | `target` anywhere but directly after `unit` | the `target` line |
 | `E_NO_ENTRY` | `entry` names a label that does not exist | the `entry` line |
 | `E_ENTRY_DATA` | `entry` names a `.data` label, so execution would start in data | the `entry` line |
 | `E_UNDEFINED_LABEL` | a reference never resolved | the line that made it |

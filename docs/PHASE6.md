@@ -122,8 +122,10 @@ assembler caps a label at 15 and variables are spelled `v_<name>`).
 
 ## 3. How it compiles
 
-The compiler is a single-pass recursive-descent parser that emits assembly as it
-parses, so there is no AST and no second traversal. Values live in `eax`; a
+The compiler is a recursive-descent parser that emits assembly as it parses, so
+there is no AST and no second traversal — it reads the program twice, once to
+verify and once to emit, and both times front to back, but there is never an
+intermediate representation. Values live in `eax`; a
 binary operator evaluates the left operand, `push eax`, evaluates the right into
 `eax`, moves it to `ecx`, restores the left with `pop eax`, and combines. Two
 operands in flight, so the depth of the expression stack *is* the nesting depth
@@ -162,8 +164,8 @@ Lskip:
 `return` is a `jmp Lret` with the value in `eax`, which is why a `return`
 inside a loop or an `if` needs no unwinding: one epilogue, one target. Frames
 are 256 bytes and not a byte more — the compiler counts locals and parameters
-and refuses a function that would need more (`lang: function frame is full
-(240 bytes)`), so there is no stack probing and no runtime support at all.
+and refuses a function that would need more (`E_FRAME_FULL`), so there is no
+stack probing and no runtime support at all.
 
 `while` becomes a label pair:
 
@@ -265,33 +267,101 @@ is a consequence of Phase 7's `zero` directive and immediate stores.
 
 ## 5. Diagnostics
 
-The front end reports three things — `lang: syntax error`, `lang: expected a
-value`, and the two size limits below — on stderr, then exit 2, which is
-deliberately the same contract the assembler has: message on stderr, nothing on
-stdout, non-zero exit. Everything below the syntax layer is *not* re-checked:
-using an undeclared variable emits `[ebx+v_<name>]` and lets the assembler fail
-with `E_UNDEFINED_LABEL`, which already has a line number and a fixture path.
-Two layers, two error styles, no duplicated symbol table. The same division of
-labour covers functions: the front end keeps no table of function names, so two
-definitions of the same name are emitted as two `p_<name>:` labels and the
-assembler refuses them with `E_DUP_LABEL` — and a local used outside the
-function that declared it is `v_<name>`, which does not exist.
+The front end reports one thing at a time, as a single line of JSON on stderr,
+then exit 2 — and nothing at all on stdout. A program either compiles whole or
+leaves no bytes behind:
 
-A function has two hard limits, and both are front-end errors with their own
-message because the assembler could not diagnose them:
+```
+$ tests/pe_loader lang.exe <<< 'print y;'
+{"code":"E_UNDEFINED_NAME","line":1,"expected":"a declared name","actual":"y","fix":"docs/PHASE6.md#error-codes"}
+$ echo $?
+2
+```
 
-| limit | message | why |
-| --- | --- | --- |
-| 12 characters in a function name | `lang: function name is longer than 12` | the label is `p_<name>`, and the assembler caps a label at 15 |
-| 240 bytes of parameters and locals | `lang: function frame is full (240 bytes)` | every frame is a fixed 256 bytes, and 8 are taken by the saved `ebp` and the return address |
+Every diagnostic carries the same five fields: `code`, `line`, `expected`,
+`actual`, and `fix` — a pointer back to the table below, so a reader who has the
+message has the explanation. `line` is the line of the offending statement, not
+the end of the file.
 
-Verified refusals (`tests/phase6.sh` §11): a missing semicolon, an unclosed
-brace, `let x = ;`, an unbalanced parenthesis, `let = 5;`, an unknown statement,
-`= 5;`, an unterminated string literal, `let a[] = 1;`, `return` outside a
-function, `fn` inside a function, seventeen parameters, a function name that is
-too long — each with exit 2, a message on stderr and nothing on stdout; plus an
-assignment to an undeclared name and a duplicate function name, both of which
-the assembler catches.
+That shape is only possible because the compiler reads its input **twice**. The
+first pass parses and verifies; only if it finishes clean does the second pass
+emit. The two passes share one set of tables, reset between them, and the
+emitters are guarded by a `dry` flag so that nothing reaches stdout while the
+first pass runs. This is what makes "zero bytes on stdout" true for a program
+that fails on its last line.
+
+### Why a verifier now
+
+Phase 6's front end checked syntax and two size limits and let the *assembler*
+catch everything below: an undeclared name became an undefined `v_<name>` label,
+a duplicate function became a duplicate `p_<name>` label. That worked, and it
+had one thing going for it — no duplicated symbol table. It also had two
+problems. It leaked: a program that was wrong produced a complete, plausible
+`.asm`. And on the ELF32 target the labels differ (`docs/PHASE7.md` §2), so
+"the assembler will catch it" stops being a portable story. Gate 3 moves the
+checks up: names, kinds, arities and frames are settled before emission, and the
+front end now owns the symbol table it was already keeping.
+
+### Error codes
+
+`fix` points here. Codes are stable; the message text may grow.
+
+| code | when | `expected` | `actual` |
+| --- | --- | --- | --- |
+| `E_UNDEFINED_NAME` | a variable is read, written or indexed that was never declared | `a declared name` | the name |
+| `E_UNDEFINED_NAME` | an assignment's target was never declared | `a declared name` | the name |
+| `E_DUPLICATE_NAME` | a `let` re-declares a name that is live in the same scope | `a fresh name` | the name |
+| `E_KIND` | a scalar is indexed, or an array is used as a scalar | `scalar or array, as declared` | the name |
+| `E_UNDEFINED_FUNCTION` | a call names a function that is never defined | `a declared function` | the name |
+| `E_DUPLICATE_FUNCTION` | two `fn`s share a name | `a fresh name` | the name |
+| `E_ARITY` | a call passes a different number of arguments than the `fn` declares | `the declared arity` | the name |
+| `E_RETURN_OUTSIDE_FUNCTION` | `return` at the top level | `inside a function` | `return` |
+| `E_FRAME_FULL` | a function's parameters and locals exceed 240 bytes | `a frame under 240 bytes` | the function |
+| `E_LOCALS_FULL` | more locals than the slot table holds | `a frame under 240 bytes` | the function |
+| `E_NAME_LONG` | a function name longer than 12 characters | `a name of at most 12 chars` | the name |
+| `E_STRINGS_FULL` | more string literals than the literal table holds | `a free table slot` | the literal |
+| `E_TABLE_FULL` | any symbol table is out of slots: 60 globals, 32 functions, 16 parameters, 12 locals | `a free table slot` | — |
+| `E_SYNTAX` | a statement does not parse: a missing `;`, a stray `}`, a statement that starts with the wrong token | `a valid statement` | the token |
+| `E_EXPRESSION` | an expression is missing or malformed: `let x = ;`, an unbalanced parenthesis, a call's argument list that does not close | `a value` | the token |
+| `E_TARGET_UNKNOWN` | `target` names something other than `linux` or `windows` | `linux or windows` | the name |
+
+Three of these deserve a note.
+
+*Forward references are legal, so nothing is decided at the use site.* A call to
+a function defined further down, or a function that reads a global declared
+after it, is a normal Indus-0 program. The verifier therefore records each call
+and each not-yet-declared global read in a pending table and settles them when
+the definition arrives — or at the end of the program, which is where an
+`E_UNDEFINED_FUNCTION` or `E_UNDEFINED_NAME` that nothing resolved is reported.
+That is also why the `line` in those two messages may be earlier than the line
+the compiler was reading when it noticed.
+
+*A local may shadow a global but may not re-declare its neighbour.* Because a
+name lookup walks locals first and globals second, `let x` inside a function
+with a global `x` is legal and hides it. Duplicate detection is the narrower
+question — "is this name live in the scope I am declaring into" — and uses a
+different lookup for exactly that reason.
+
+*One pass, one line number.* Because verification happens before emission and
+before any table is reused, the line reported is always the offender's own.
+
+### The target directive
+
+`target linux;` and `target windows;` are Indus-0 statements, not assembler
+directives: they are the first statement of the program, may be preceded only by
+comments, and are optional. Omitting the line is byte-identical to
+`target windows;` and emits nothing at all; `target linux;` emits exactly one
+line, `target elf32`, second in the output, where Phase 7's assembler wants it.
+A second `target`, a `target` after any other statement, or an unknown name is
+refused — the last one as `E_TARGET_UNKNOWN`, the first two as `E_SYNTAX`,
+because once the first statement has been read, `target` is just an unknown
+statement.
+
+The interesting part is that the compiler emits *text*, so the directive is a
+one-line change to its output and the whole Linux backend — the import shims,
+the `int 0x80` runtime, the ELF32 header — is inherited from Phase 7 unchanged.
+Section 15 of the suite proves it the only way worth doing: all eight examples
+are compiled twice and run, and the bytes and exit statuses match.
 
 ## 6. What is not there
 
@@ -304,7 +374,7 @@ Stated plainly, because the gap list is the roadmap:
 | arrays as parameters | a function reaches an array through a global | a calling convention for pointers; the subset has the instructions |
 | short-circuit `&&` `||` | both sides are always evaluated | harmless today (an expression cannot assign), but a jump over the right operand is the honest fix |
 | fixed 256-byte frames | a function with more than about sixty locals is refused | compute the frame size at the end of the function, or `sub esp` per block |
-| block scoping | a `let` inside a block lives until the end of the *function* | a symbol table with depth; today a repeated `let` shadows the earlier one |
+| block scoping | a `let` inside a block lives until the end of the *function*, so a name used after its block is still visible | a symbol table with depth; today a `let` in the same scope is a duplicate, and one in a nested block is not |
 | `for`, `else if`, `break`, `continue` | sugar only; all expressible today | — |
 | 8/16-bit types, unsigned, floats | everything is a 32-bit int | independently large |
 | no register allocation | every value goes through `eax`/`ecx` and the machine stack | a codegen rewrite, and the biggest single win (see `BENCHMARKS.md`) |
@@ -315,7 +385,7 @@ a conventional code generator reaches for, frames included.
 
 ## 7. What the suite proves
 
-`sh tests/phase6.sh` — **136 checks**, all passing:
+`sh tests/phase6.sh` — **216 checks**, all passing:
 
 | claim | how |
 | --- | --- |
@@ -333,7 +403,10 @@ a conventional code generator reaches for, frames included.
 | bounds are checked | a read past the end, a write past the end, a negative index, a computed index, and an access from inside a function all print the message and exit 3; the first and last elements stay in range, and a thousand writes to element 0 of a one-element array are fine |
 | the examples are right | 5050 / 338350, the first twelve Fibonacci numbers, the primes below 50, 111 steps of Collatz, a hello programme, a filled array printed backwards with its sum (285), recursive and iterative Fibonacci agreeing, and a bubble sort through helper functions (1 3 4 7 11 19 23 42 56 88) |
 | exit status | `exit 7` leaves status 7, an expression works, falling off the end is 0 |
-| bad source is refused | twelve fixtures: exit 2, a message on stderr, nothing on stdout — two of them check the message text, and two more check that the *assembler* refuses what the front end does not |
+| bad source is refused | twelve syntax fixtures in §11, plus the verifier's own eleven in §14 — every one exit 2, one line of JSON on stderr, nothing on stdout |
+| the verifier is right | §14: undefined and duplicate names, an assignment to an undeclared name, a scalar indexed, an array used bare, `return` at top level, too many and too few arguments, an undefined function, a duplicate function, a full frame — each with the code, a line number, both `expected` and `actual`, and the `fix` anchor; and the legal cases it must keep allowing: recursion, mutual recursion, a call inside a call's arguments, a function reading a global declared later, a local shadowing a global |
+| the target directive is right | §13: `target linux;` emits `target elf32` on line 2 and nothing else changes, `target windows;` is byte-identical to omitting it, a leading comment does not displace it, and a bad name, a missing name and a late directive are refused |
+| both targets agree | §15: all eight examples compiled for pe32 and for elf32, run, and compared on stdout and exit status — not a claim about the code generator, a measurement |
 | determinism | the same source gives byte-identical assembly and a byte-identical executable |
 
 The eight programs in `examples/lang/` are the acceptance fixtures, and their
@@ -346,10 +419,15 @@ calculator), which is the point: the numbers are known before the compiler runs.
 seed.exe        hand-written hex, docs/SEED.md            (not rebuilt from source)
   └─ compiler/indus     stage 1, binutils-built ELF, docs/PHASE1.md
       └─ stage2/compiler.indus   stage 2: self-hosted, fixpoint, docs/PHASE3.md
-          └─ bootstrap/indus.exe  the shipped 12 800-byte image, docs/PHASE4.md
+          ├─ bootstrap/indus.exe  the shipped 14 336-byte PE32 image, docs/PHASE4.md
+          └─ bootstrap/indus      the same source as ELF32, 24 576 bytes, docs/PHASE7.md
               └─ stage3/lang.indus  Indus-0 compiler  ← this document
-                  └─ your program  *.lang → *.indus → *.exe
+                  └─ your program  *.lang → *.indus → *.exe (pe32) or *.elf (elf32)
 ```
+
+The language layer sits above the gate-2 assembler, so it inherits the choice of
+container for the price of one line of output (`target linux;`), and its output
+is assembled by whichever of the two images is at hand — they are one source.
 
 Two things stay open and are documented where they belong: the bottom rung is
 still binutils (`docs/BOOTSTRAP.md`), and the language above is Indus-0, not the

@@ -88,8 +88,11 @@ i386 ELF assembled by binutils, because something has to assemble the first
 ## Phase 4 — the compiler you deploy (done)
 
 The ladder's output is committed as an artifact and tested as one:
-`bootstrap/indus.exe`, 12 800 bytes of i386 PE32, whose only imports are four
-`KERNEL32` calls. Stage 1 produces it byte for byte from `stage2/compiler.indus`,
+`bootstrap/indus.exe`, 14 336 bytes of i386 PE32, whose only imports are four
+`KERNEL32` calls. Since Phase 7 the same source also ships as `bootstrap/indus`,
+24 576 bytes of static i386 ELF32 with no `PT_INTERP` and no libc -- one compiler,
+two containers, and each image builds the other byte for byte (`docs/PHASE7.md`
+§2.4). Stage 1 produces it byte for byte from `stage2/compiler.indus`,
 it regenerates itself from that source, and it builds `hello.exe` with `as` and `ld`
 removed from `PATH`. Deploying Indus is copying one file:
 

@@ -46,8 +46,36 @@ start:
   call import0
   mov [ebx+h_out], eax
   call readall
+
+  # Pass 1: parse with output suppressed. Nothing reaches stdout until the
+  # program has been fully parsed and checked -- an error must not leave a
+  # half-written source behind, and a caller must never see a `unit` line for a
+  # program that does not compile.
+  mov [ebx+dry], 1
+  call parse_program
+
+  # Pass 2: the same parse, emitting.
+  mov [ebx+dry], 0
+  mov [ebx+pos], 0
+  mov [ebx+lineno], 1
+  mov [ebx+opos], 0
+  call reset_state
+  call parse_program
+  push 0
+  call import2
+
+# parse_program: optional target line, then statements, then the prologue footer
+# and the data section.
+parse_program:
+  call parse_target
   lea esi, [ebx+r_unit]
   call eline
+  mov eax, [ebx+tgtlinux]
+  cmp eax, 0
+  je pp_nolinux
+  lea esi, [ebx+r_target_elf]
+  call eline
+pp_nolinux:
   lea esi, [ebx+r_entry]
   call eline
   lea esi, [ebx+r_text]
@@ -58,6 +86,8 @@ top_loop:
   call parse_stmt
   cmp eax, 0
   je top_loop
+  call check_calls
+  call check_uses
   lea esi, [ebx+r_push0]
   call eline
   lea esi, [ebx+r_callx]
@@ -92,8 +122,72 @@ top_loop:
   lea esi, [ebx+r_end]
   call eline
   call flush
-  push 0
-  call import2
+  ret
+
+# parse_target: the optional first statement, `target linux;` or `target
+# windows;`. Omitted means windows, and windows emits nothing at all, so the
+# assembly for every program that does not use the line is unchanged.
+parse_target:
+  mov [ebx+savpos], 0
+  mov eax, [ebx+pos]
+  mov [ebx+savpos], eax
+  call skipws
+  call peek
+  cmp eax, 0
+  je pt_ret
+  call readname
+  cmp eax, 0
+  je pt_ret
+  lea esi, [ebx+k_target]
+  call name_is
+  cmp eax, 0
+  je pt_ret
+  mov eax, 1
+  mov [ebx+tgtset], eax
+  call skipws
+  call readname
+  cmp eax, 0
+  je pt_bad
+  lea esi, [ebx+k_windows]
+  call name_is
+  cmp eax, 0
+  jne pt_semi
+  lea esi, [ebx+k_linux]
+  call name_is
+  cmp eax, 0
+  jne pt_linux
+  jmp pt_bad
+pt_linux:
+  mov eax, 1
+  mov [ebx+tgtlinux], eax
+pt_semi:
+  mov edx, 59
+  call expect
+  ret
+pt_bad:
+  lea ecx, [ebx+e_target]
+  lea edx, [ebx+x_target]
+  lea esi, [ebx+namebuf]
+  call fail_json
+pt_ret:
+  mov eax, [ebx+savpos]
+  mov [ebx+pos], eax
+  ret
+
+# reset_state zeroes the tables a parse builds, so the second pass starts where
+# the first did.
+reset_state:
+  mov [ebx+nfn], 0
+  mov [ebx+ncall], 0
+  mov [ebx+nuse], 0
+  mov [ebx+dpos], 0
+  mov [ebx+vcnt], 0
+  mov [ebx+scnt], 0
+  mov [ebx+lcnt], 0
+  mov [ebx+infn], 0
+  mov [ebx+framepos], 0
+  mov [ebx+loccnt], 0
+  ret
 
 # ---------------------------------------------------------------- output ---
 # flush writes obuf[0..opos) and resets opos.  Preserves esi, edi, ebx.
@@ -120,6 +214,11 @@ fl_done:
 
 # putc writes the byte in dl.  Preserves esi, ebx.
 putc:
+  mov eax, [ebx+dry]
+  cmp eax, 0
+  je pc_live
+  ret
+pc_live:
   mov eax, [ebx+opos]
   lea edi, [ebx+obuf]
   add edi, eax
@@ -212,6 +311,11 @@ pn_ok:
 # after the program's own data: a string literal is discovered while code is
 # being emitted, but its bytes directive has to land in the data section.
 dputc:
+  mov eax, [ebx+dry]
+  cmp eax, 0
+  je dp_live
+  ret
+dp_live:
   mov eax, [ebx+dpos]
   lea edi, [ebx+dbuf]
   add edi, eax
@@ -337,6 +441,488 @@ ec_go:
   ret
 
 # fail writes the C string at esi to stderr and exits with status 2.
+# fail_json: one line of JSON on stderr, then exit 2.
+#   ecx = code string, edx = expected string, esi = actual string
+fail_json:
+  mov [ebx+jcode], ecx
+  mov [ebx+jexp], edx
+  mov [ebx+jact], esi
+  push -12
+  call import0
+  mov [ebx+h_err], eax
+  lea esi, [ebx+json_a]
+  call jwrite
+  mov esi, [ebx+jcode]
+  call jwrite
+  lea esi, [ebx+json_b]
+  call jwrite
+  mov eax, [ebx+lineno]
+  call jnum
+  lea esi, [ebx+json_c]
+  call jwrite
+  mov esi, [ebx+jexp]
+  call jwrite
+  lea esi, [ebx+json_d]
+  call jwrite
+  mov esi, [ebx+jact]
+  call jwrite
+  lea esi, [ebx+json_e]
+  call jwrite
+  push 2
+  call import2
+
+# jwrite: esi = NUL-terminated string -> stderr
+jwrite:
+  mov [ebx+jptr], esi
+  mov edi, esi
+  xor ecx, ecx
+jw_len:
+  movzx eax, [edi]
+  cmp eax, 0
+  je jw_out
+  inc edi
+  inc ecx
+  jmp jw_len
+jw_out:
+  cmp ecx, 0
+  je jw_ret
+  push 0
+  lea eax, [ebx+wrote]
+  push eax
+  push ecx
+  mov edi, [ebx+jptr]
+  push edi
+  mov esi, [ebx+h_err]
+  push esi
+  call import1
+jw_ret:
+  ret
+
+# jnum: eax = value -> decimal on stderr
+jnum:
+  lea edi, [ebx+nbuf]
+  add edi, 12
+  mov ecx, 10
+jn_loop:
+  xor edx, edx
+  div ecx
+  add edx, 48
+  dec edi
+  mov [edi], dl
+  cmp eax, 0
+  jne jn_loop
+  lea ecx, [ebx+nbuf]
+  add ecx, 12
+  sub ecx, edi
+  push 0
+  lea eax, [ebx+wrote]
+  push eax
+  push ecx
+  push edi
+  mov esi, [ebx+h_err]
+  push esi
+  call import1
+  ret
+
+# ----------------------------------------------------------------- verifier --
+# Everything from here down runs on the pass that emits nothing. The compiler
+# parses the program twice: once with output suppressed, checking names, kinds
+# and arities; then, only if that pass is clean, once more to emit. A program
+# that does not verify never produces a single byte of assembly.
+#
+# The scope rule is the language's: inside a function the frame holds the
+# parameters and the locals, and nothing else is visible; at top level the
+# global table is. Names group functions and arrays group scalars -- there is no
+# overloading, no shadowing and no forward declaration other than for functions,
+# whose signatures are collected before the calls are checked.
+
+# e_undefvar / e_dupvar / e_kind / e_undeffn / e_dupfn / e_arity / e_return /
+# e_frame / e_locals / e_strs / e_syntax / e_expr / e_namlong are the codes.
+err_undefvar:
+  lea ecx, [ebx+e_undefvar]
+  lea edx, [ebx+x_declared]
+  lea esi, [ebx+namebuf]
+  call fail_json
+err_dupvar:
+  lea ecx, [ebx+e_dupvar]
+  lea edx, [ebx+x_fresh]
+  lea esi, [ebx+namebuf]
+  call fail_json
+err_kind:
+  lea ecx, [ebx+e_kind]
+  lea edx, [ebx+x_matching]
+  lea esi, [ebx+namebuf]
+  call fail_json
+err_undeffn:
+  lea ecx, [ebx+e_undeffn]
+  lea edx, [ebx+x_defined]
+  lea esi, [ebx+callee]
+  call fail_json
+err_dupfn:
+  lea ecx, [ebx+e_dupfn]
+  lea edx, [ebx+x_fresh]
+  lea esi, [ebx+fnname]
+  call fail_json
+err_arity:
+  lea ecx, [ebx+e_arity]
+  lea edx, [ebx+x_args]
+  lea esi, [ebx+callee]
+  call fail_json
+err_return:
+  lea ecx, [ebx+e_return]
+  lea edx, [ebx+x_infn]
+  lea esi, [ebx+k_return]
+  call fail_json
+err_frame:
+  lea ecx, [ebx+e_frame]
+  lea edx, [ebx+x_frame]
+  lea esi, [ebx+namebuf]
+  call fail_json
+err_locals:
+  lea ecx, [ebx+e_locals]
+  lea edx, [ebx+x_frame]
+  lea esi, [ebx+namebuf]
+  call fail_json
+err_strs:
+  lea ecx, [ebx+e_strs]
+  lea edx, [ebx+x_strings]
+  lea esi, [ebx+namebuf]
+  call fail_json
+err_syntax:
+  lea ecx, [ebx+e_syntax]
+  lea edx, [ebx+x_stmt]
+  lea esi, [ebx+namebuf]
+  call fail_json
+err_expr:
+  lea ecx, [ebx+e_expr]
+  lea edx, [ebx+x_value]
+  lea esi, [ebx+namebuf]
+  call fail_json
+err_table:
+  lea ecx, [ebx+e_table]
+  lea edx, [ebx+x_table]
+  lea esi, [ebx+namebuf]
+  call fail_json
+err_namlong:
+  lea ecx, [ebx+e_namlong]
+  lea edx, [ebx+x_short]
+  lea esi, [ebx+fnname]
+  call fail_json
+
+# lkvar: namebuf -> eax = 0 scalar, 1 array, -1 not declared in this scope.
+# Inside a function the frame table is the scope; at top level it is the global
+# table.  Preserves nothing: callers reload what they need.
+lkvar:
+  mov eax, [ebx+infn]
+  cmp eax, 0
+  je lk_g_loop_init
+  mov [ebx+lki], 0
+lk_l_loop:
+  mov ecx, [ebx+lki]
+  cmp ecx, [ebx+loccnt]
+  jae lk_g_loop_init
+  imul eax, ecx, 32
+  lea edi, [ebx+loctab]
+  add edi, eax
+  lea esi, [ebx+namebuf]
+  call scmp
+  cmp eax, 0
+  jne lk_l_hit
+  mov ecx, [ebx+lki]
+  inc ecx
+  mov [ebx+lki], ecx
+  jmp lk_l_loop
+lk_l_hit:
+  mov ecx, [ebx+lki]
+  imul eax, ecx, 32
+  lea edi, [ebx+loctab]
+  add edi, eax
+  mov eax, [edi+20]
+  ret
+lk_g_loop_init:
+  mov [ebx+lki], 0
+lk_g_loop:
+  mov ecx, [ebx+lki]
+  cmp ecx, [ebx+vcnt]
+  jae lk_undef
+  imul eax, ecx, 16
+  lea edi, [ebx+vartab]
+  add edi, eax
+  lea esi, [ebx+namebuf]
+  call scmp
+  cmp eax, 0
+  jne lk_g_hit
+  mov ecx, [ebx+lki]
+  inc ecx
+  mov [ebx+lki], ecx
+  jmp lk_g_loop
+lk_g_hit:
+  mov ecx, [ebx+lki]
+  imul eax, ecx, 4
+  lea edi, [ebx+gkind]
+  add edi, eax
+  mov eax, [edi]
+  ret
+lk_undef:
+  mov eax, -1
+  ret
+
+# lkclose: namebuf -> eax = 0/1 when the name is already declared *in this
+# scope*, -1 otherwise. Declaring a local that shadows a global is allowed;
+# redeclaring a name in the same scope is not.
+lkclose:
+  mov eax, [ebx+infn]
+  cmp eax, 0
+  je lkc_g_init
+  mov [ebx+lki], 0
+lkc_l_loop:
+  mov ecx, [ebx+lki]
+  cmp ecx, [ebx+loccnt]
+  jae lk_undef
+  imul eax, ecx, 32
+  lea edi, [ebx+loctab]
+  add edi, eax
+  lea esi, [ebx+namebuf]
+  call scmp
+  cmp eax, 0
+  jne lkc_hit
+  mov ecx, [ebx+lki]
+  inc ecx
+  mov [ebx+lki], ecx
+  jmp lkc_l_loop
+lkc_g_init:
+  mov [ebx+lki], 0
+lkc_g_loop:
+  mov ecx, [ebx+lki]
+  cmp ecx, [ebx+vcnt]
+  jae lk_undef
+  imul eax, ecx, 16
+  lea edi, [ebx+vartab]
+  add edi, eax
+  lea esi, [ebx+namebuf]
+  call scmp
+  cmp eax, 0
+  jne lkc_hit
+  mov ecx, [ebx+lki]
+  inc ecx
+  mov [ebx+lki], ecx
+  jmp lkc_g_loop
+lkc_hit:
+  mov eax, 0
+  mov ecx, [ebx+lki]
+  mov eax, 1
+  ret
+
+# fkq: esi = name -> eax = index in ftab, or -1
+fkq:
+  mov [ebx+lki], 0
+fkq_loop:
+  mov ecx, [ebx+lki]
+  cmp ecx, [ebx+nfn]
+  jae fkq_none
+  imul eax, ecx, 24
+  lea edi, [ebx+ftab]
+  add edi, eax
+  push esi
+  call scmp
+  pop esi
+  cmp eax, 0
+  jne fkq_hit
+  mov ecx, [ebx+lki]
+  inc ecx
+  mov [ebx+lki], ecx
+  jmp fkq_loop
+fkq_none:
+  mov eax, -1
+  ret
+fkq_hit:
+  mov eax, [ebx+lki]
+  ret
+
+# fn_declare: namebuf + nparams -> the function table. A name may be declared
+# once: a second `fn` with the same name is E_DUPLICATE_FUNCTION.
+fn_declare:
+  lea esi, [ebx+fnname]
+  call fkq
+  cmp eax, -1
+  jne err_dupfn
+  mov eax, [ebx+nfn]
+  cmp eax, 32
+  jae err_table
+  mov ecx, eax
+  imul ecx, ecx, 24
+  lea edi, [ebx+ftab]
+  add edi, ecx
+  push edi
+  lea esi, [ebx+fnname]
+  call scopy
+  pop edi
+  mov eax, [ebx+nparams]
+  mov [edi+16], eax
+  mov eax, [ebx+nfn]
+  inc eax
+  mov [ebx+nfn], eax
+  ret
+
+# call_add: callee + argn + the current line -> the call table. Calls are checked
+# at the end of the verifying pass, not where they are written, because a
+# function may be called before it is defined.
+call_add:
+  mov eax, [ebx+ncall]
+  cmp eax, 64
+  jae err_table
+  imul ecx, eax, 24
+  lea edi, [ebx+calltab]
+  add edi, ecx
+  push edi
+  lea esi, [ebx+callee]
+  call scopy
+  pop edi
+  mov eax, [ebx+argn]
+  mov [edi+16], eax
+  mov eax, [ebx+lineno]
+  mov [edi+20], eax
+  mov eax, [ebx+ncall]
+  inc eax
+  mov [ebx+ncall], eax
+  ret
+
+# use_add: namebuf + the kind this site needs (0 scalar, 1 array) + the line.
+# Only uses that could not be resolved now are recorded: locals and parameters
+# are always declared before use, but a global may be declared further down.
+use_add:
+  mov eax, [ebx+nuse]
+  cmp eax, 64
+  jae err_table
+  imul ecx, eax, 24
+  lea edi, [ebx+usetab]
+  add edi, ecx
+  push edi
+  lea esi, [ebx+namebuf]
+  call scopy
+  pop edi
+  mov eax, [ebx+usekind]
+  mov [edi+16], eax
+  mov eax, [ebx+lineno]
+  mov [edi+20], eax
+  mov eax, [ebx+nuse]
+  inc eax
+  mov [ebx+nuse], eax
+  ret
+
+# check_uses: every recorded use must name a global that exists, with the kind
+# the use needs.
+check_uses:
+  mov [ebx+ci], 0
+cu_loop:
+  mov ecx, [ebx+ci]
+  cmp ecx, [ebx+nuse]
+  jae cu_done
+  imul eax, ecx, 24
+  lea edi, [ebx+usetab]
+  add edi, eax
+  mov [ebx+ccp], edi
+  mov eax, [edi+20]
+  mov [ebx+cc_line], eax
+  mov eax, [ebx+ccp]
+  push edi
+  mov esi, eax
+  lea edi, [ebx+namebuf]
+  call scopy
+  pop edi
+  mov [ebx+lki], 0
+cu_scan:
+  mov ecx, [ebx+lki]
+  cmp ecx, [ebx+vcnt]
+  jae cu_undef
+  imul eax, ecx, 16
+  lea edi, [ebx+vartab]
+  add edi, eax
+  lea esi, [ebx+namebuf]
+  call scmp
+  cmp eax, 0
+  jne cu_hit
+  mov ecx, [ebx+lki]
+  inc ecx
+  mov [ebx+lki], ecx
+  jmp cu_scan
+cu_hit:
+  mov ecx, [ebx+lki]
+  imul eax, ecx, 4
+  lea edi, [ebx+gkind]
+  add edi, eax
+  mov eax, [edi]
+  mov edi, [ebx+ccp]
+  mov edx, [edi+16]
+  cmp eax, edx
+  jne cu_kind
+  mov ecx, [ebx+ci]
+  inc ecx
+  mov [ebx+ci], ecx
+  jmp cu_loop
+cu_undef:
+  mov eax, [ebx+cc_line]
+  mov [ebx+lineno], eax
+  mov edi, [ebx+ccp]
+  lea esi, [ebx+namebuf]
+  push edi
+  mov edi, [ebx+ccp]
+  pop edi
+  jmp err_undefvar
+cu_kind:
+  mov eax, [ebx+cc_line]
+  mov [ebx+lineno], eax
+  jmp err_kind
+cu_done:
+  ret
+
+# check_calls: every recorded call must name a declared function and pass it the
+# number of arguments it declares.
+check_calls:
+  mov [ebx+ci], 0
+cc_loop:
+  mov ecx, [ebx+ci]
+  cmp ecx, [ebx+ncall]
+  jae cc_done
+  imul eax, ecx, 24
+  lea edi, [ebx+calltab]
+  add edi, eax
+  mov [ebx+ccp], edi
+  mov eax, [edi+20]
+  mov [ebx+cc_line], eax
+  mov esi, edi
+  call fkq
+  cmp eax, -1
+  je cc_undef
+  imul ecx, eax, 24
+  lea edi, [ebx+ftab]
+  add edi, ecx
+  mov eax, [ebx+ccp]
+  mov eax, [eax+16]
+  mov edx, [edi+16]
+  cmp eax, edx
+  jne cc_arity
+  mov ecx, [ebx+ci]
+  inc ecx
+  mov [ebx+ci], ecx
+  jmp cc_loop
+cc_undef:
+  mov edi, [ebx+ccp]
+  lea esi, [ebx+callee]
+  call scopy
+  mov eax, [ebx+cc_line]
+  mov [ebx+lineno], eax
+  jmp err_undeffn
+cc_arity:
+  mov edi, [ebx+ccp]
+  lea esi, [ebx+callee]
+  call scopy
+  mov eax, [ebx+cc_line]
+  mov [ebx+lineno], eax
+  jmp err_arity
+cc_done:
+  ret
+
 fail:
   mov [ebx+fptr], esi
   push -12
@@ -423,6 +1009,12 @@ sw_in:
   je sw_cmt
   ret
 sw_adv:
+  cmp ecx, 10
+  jne sw_noline
+  mov eax, [ebx+lineno]
+  inc eax
+  mov [ebx+lineno], eax
+sw_noline:
   mov eax, [ebx+pos]
   inc eax
   mov [ebx+pos], eax
@@ -453,11 +1045,28 @@ pk_in:
   movzx eax, [edi]
   ret
 
-# adv moves past one character.
+# adv moves past one character, counting newlines.  It preserves ecx, edx and
+# edi: callers keep operator codes and pointers in them across an adv.
 adv:
+  push ecx
+  push edx
+  push edi
+  mov ecx, [ebx+pos]
+  lea edi, [ebx+src]
+  add edi, ecx
+  movzx edx, [edi]
+  cmp edx, 10
+  jne ad_noline
+  mov eax, [ebx+lineno]
+  inc eax
+  mov [ebx+lineno], eax
+ad_noline:
   mov eax, [ebx+pos]
   inc eax
   mov [ebx+pos], eax
+  pop edi
+  pop edx
+  pop ecx
   ret
 
 # readname reads [A-Za-z0-9_] into namebuf, NUL terminated; length in eax.
@@ -586,8 +1195,7 @@ expect:
   call adv
   ret
 ex_err:
-  lea esi, [ebx+m_expect]
-  call fail
+  jmp err_syntax
 
 # expect_semi consumes ';'.
 expect_semi:
@@ -662,6 +1270,16 @@ gp_name:
   je gp_load
   cmp eax, 40
   je gp_call
+  call lkvar
+  cmp eax, -1
+  je us_s_late
+  cmp eax, 0
+  jne err_kind
+  jmp us_s_done
+us_s_late:
+  mov [ebx+usekind], 0
+  call use_add
+us_s_done:
   lea esi, [ebx+namebuf]
   call set_addr
   lea esi, [ebx+r_ldv]
@@ -673,6 +1291,16 @@ gp_name:
 # a[i]: evaluate the index into eax, then load through [esi+eax*4].  An array is
 # a block of zeroed data, so ebx+v_<name> is its first element.
 gp_load:
+  call lkvar
+  cmp eax, -1
+  je ul_a_late
+  cmp eax, 1
+  jne err_kind
+  jmp ul_a_done
+ul_a_late:
+  mov [ebx+usekind], 1
+  call use_add
+ul_a_done:
   call save_idx
   call arrlen
   push eax                  # the element count, safe across the index parse
@@ -706,7 +1334,11 @@ gc_loop:
   call peek
   cmp eax, 41
   je gc_args_done
+  mov eax, [ebx+argn]
+  mov [ebx+argsv], eax
   call genor
+  mov eax, [ebx+argsv]
+  mov [ebx+argn], eax
   lea esi, [ebx+r_push]
   call eline
   mov eax, [ebx+argn]
@@ -723,6 +1355,7 @@ gc_no_comma:
   jne gp_err
 gc_args_done:
   call adv
+  call call_add
   lea esi, [ebx+r_callp]
   call puts
   lea esi, [ebx+callee]
@@ -738,8 +1371,7 @@ gc_ret:
   ret
 
 gp_err:
-  lea esi, [ebx+m_primary]
-  call fail
+  jmp err_expr
 
 genterm:
   call genprim
@@ -1060,8 +1692,7 @@ ps_block:
   mov eax, 0
   ret
 ps_err:
-  lea esi, [ebx+m_expect]
-  call fail
+  jmp err_syntax
 
 ps_let:
   call skipws
@@ -1074,6 +1705,7 @@ ps_let:
   cmp eax, 91
   je ps_let_arr
   mov [ebx+declsz], 4
+  mov [ebx+declkind], 0
   call declare
   mov edx, 61
   call expect
@@ -1089,6 +1721,7 @@ ps_let_arr:
   call readnum
   imul eax, eax, 4
   mov [ebx+declsz], eax
+  mov [ebx+declkind], 1
   mov edx, 93
   call expect
   call declare
@@ -1102,6 +1735,16 @@ ps_assign:
   call peek
   cmp eax, 91
   je ps_a_store
+  call lkvar
+  cmp eax, -1
+  je ua_s_late
+  cmp eax, 0
+  jne err_kind
+  jmp ua_s_done
+ua_s_late:
+  mov [ebx+usekind], 0
+  call use_add
+ua_s_done:
   mov edx, 61
   call expect
   call genor
@@ -1112,6 +1755,16 @@ ps_assign:
 # a[i] = value: index into eax, push it, evaluate the value into ecx, pop the
 # index back and store through [esi+eax*4].
 ps_a_store:
+  call lkvar
+  cmp eax, -1
+  je ua_a_late
+  cmp eax, 1
+  jne err_kind
+  jmp ua_a_done
+ua_a_late:
+  mov [ebx+usekind], 1
+  call use_add
+ua_a_done:
   call adv
   lea esi, [ebx+destbuf]     # the array name, before the index parse reuses namebuf
   lea edi, [ebx+namebuf]
@@ -1220,7 +1873,9 @@ ps_exit:
 ps_return:
   mov eax, [ebx+infn]
   cmp eax, 0
-  je ps_err
+  jne pr_ok
+  jmp err_return
+pr_ok:
   call genor
   mov eax, [ebx+fnret]
   call jmp_lab
@@ -1257,7 +1912,7 @@ pf_ok:
   cmp eax, 0
   je ps_err
   cmp eax, 12
-  ja pf_namlong
+  ja err_namlong
   lea esi, [ebx+namebuf]
   lea edi, [ebx+fnname]
   call scopy
@@ -1287,6 +1942,7 @@ pf_ploop:
   mov eax, [ebx+nparams]
   inc eax
   mov [ebx+nparams], eax
+  mov [ebx+declkind], 0
   call skipws
   call peek
   cmp eax, 44
@@ -1299,6 +1955,7 @@ pf_nocomma:
 pf_pdone:
   mov edx, 41
   call expect
+  call fn_declare
   # give every parameter its stack offset, last argument nearest the return
   mov [ebx+vi], 0
 pf_off:
@@ -1362,8 +2019,7 @@ pf_offdone:
   mov eax, 0
   ret
 pf_namlong:
-  lea esi, [ebx+m_fnname]
-  call fail
+  jmp err_namlong
 
 ps_while:
   call newlabel
@@ -1451,6 +2107,9 @@ pb_eof:
 
 # declare records namebuf in the variable table when it is new.
 declare:
+  call lkclose
+  cmp eax, -1
+  jne err_dupvar
   mov eax, [ebx+infn]
   cmp eax, 0
   je dc_global
@@ -1470,8 +2129,7 @@ declare:
   call add_local
   ret
 dc_toobig:
-  lea esi, [ebx+m_frame]
-  call fail
+  jmp err_frame
 dc_global:
   mov ecx, 0
 dc_loop:
@@ -1503,6 +2161,12 @@ dc_add:
   lea edi, [ebx+varsz]
   add edi, edx
   mov ecx, [ebx+declsz]
+  mov [edi], ecx
+  mov eax, [ebx+vcnt]
+  imul edx, eax, 4
+  lea edi, [ebx+gkind]
+  add edi, edx
+  mov ecx, [ebx+declkind]
   mov [edi], ecx
   mov eax, [ebx+vcnt]
   inc eax
@@ -1620,13 +2284,14 @@ add_local:
   pop edx
   pop edi
   mov [edi+16], edx
+  mov eax, [ebx+declkind]
+  mov [edi+20], eax
   mov eax, [ebx+loccnt]
   inc eax
   mov [ebx+loccnt], eax
   ret
 al_full:
-  lea esi, [ebx+m_locals]
-  call fail
+  jmp err_locals
 
 # scopy copies the C string at esi to edi.
 scopy:
@@ -1775,6 +2440,23 @@ h_in: dword 0
 h_out: dword 0
 h_err: dword 0
 wrote: dword 0
+lineno: dword 1
+dry: dword 0
+tgtset: dword 0
+tgtlinux: dword 0
+jcode: dword 0
+jexp: dword 0
+jact: dword 0
+jptr: dword 0
+lki: dword 0
+ci: dword 0
+ccp: dword 0
+cc_line: dword 0
+nfn: dword 0
+ncall: dword 0
+nuse: dword 0
+usekind: dword 0
+declkind: dword 0
 srclen: dword 0
 pos: dword 0
 opos: dword 0
@@ -1796,6 +2478,7 @@ fnret: dword 0
 framepos: dword 0
 nparams: dword 0
 argn: dword 0
+argsv: dword 0
 tmp4: dword 0
 skipret: dword 0
 loccnt: dword 0
@@ -1814,6 +2497,10 @@ callee: zero 16
 fnname: zero 16
 paramtab: zero 256
 loctab: zero 512
+ftab: zero 768
+calltab: zero 1536
+usetab: zero 1536
+gkind: zero 256
 obuf: zero 5000
 src: zero 12000
 vartab: zero 1024
@@ -1822,6 +2509,42 @@ dbuf: zero 2048
 
 m_expect: bytes "lang: syntax error\r\n\0"
 m_primary: bytes "lang: expected a value\r\n\0"
+k_target: bytes "target\0"
+k_linux: bytes "linux\0"
+k_windows: bytes "windows\0"
+e_target: bytes "E_TARGET_UNKNOWN\0"
+e_undefvar: bytes "E_UNDEFINED_NAME\0"
+e_dupvar: bytes "E_DUPLICATE_NAME\0"
+e_kind: bytes "E_KIND\0"
+e_undeffn: bytes "E_UNDEFINED_FUNCTION\0"
+e_dupfn: bytes "E_DUPLICATE_FUNCTION\0"
+e_arity: bytes "E_ARITY\0"
+e_return: bytes "E_RETURN_OUTSIDE_FUNCTION\0"
+e_frame: bytes "E_FRAME_FULL\0"
+e_locals: bytes "E_LOCALS_FULL\0"
+e_strs: bytes "E_STRINGS_FULL\0"
+e_syntax: bytes "E_SYNTAX\0"
+e_expr: bytes "E_EXPRESSION\0"
+e_namlong: bytes "E_NAME_LONG\0"
+e_table: bytes "E_TABLE_FULL\0"
+x_declared: bytes "a declared name\0"
+x_fresh: bytes "a fresh name\0"
+x_matching: bytes "scalar or array, as declared\0"
+x_defined: bytes "a declared function\0"
+x_args: bytes "the declared arity\0"
+x_infn: bytes "inside a function\0"
+x_frame: bytes "a frame under 240 bytes\0"
+x_strings: bytes "under the string limit\0"
+x_stmt: bytes "a valid statement\0"
+x_value: bytes "a value\0"
+x_short: bytes "a name of at most 12 chars\0"
+x_table: bytes "a free table slot\0"
+x_target: bytes "linux or windows\0"
+json_a: bytes "{\"code\":\"\0"
+json_b: bytes "\",\"line\":\0"
+json_c: bytes ",\"expected\":\"\0"
+json_d: bytes "\",\"actual\":\"\0"
+json_e: bytes "\",\"fix\":\"docs/PHASE6.md#error-codes\"}\n\0"
 k_let: bytes "let\0"
 k_print: bytes "print\0"
 k_exit: bytes "exit\0"
@@ -1830,6 +2553,7 @@ k_while: bytes "while\0"
 k_else: bytes "else\0"
 
 r_unit: bytes "unit prog\0"
+r_target_elf: bytes "target elf32\0"
 r_entry: bytes "entry start\0"
 r_text: bytes "text\0"
 r_start: bytes "start:\0"

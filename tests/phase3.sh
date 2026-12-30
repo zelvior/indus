@@ -51,7 +51,7 @@ section "1. stage 1 assembles the Indus compiler"
 "$CC" < "$SRC" > "$CC1" 2> "$TMP/cc1.err"
 eq "stage 1 assembles stage2/compiler.indus (exit 0)" "$?" "0"
 eq "no diagnostics on stderr" "$(wc -c < "$TMP/cc1.err" | tr -d ' ')" "0"
-eq "stage 2 image is 12800 bytes" "$(stat -c %s "$CC1")" "12800"
+eq "stage 2 image is 14336 bytes" "$(stat -c %s "$CC1")" "14336"
 
 SEED="$CC1"
 eq "machine is i386 (0x014C)"       "$(le16 68)"  "014c"
@@ -133,6 +133,41 @@ done
 # register operands, data directives, local labels, imports
 printf 'unit u\nentry start\ntext\nstart:\n1: dec edi\n  jne 1b\n  call sub\n  push 0\n  call import2\nsub:\n  ret\nend\ndata\ns: bytes "hi\\0"\nb: byte 65\nw: dword 1234\nend\n' > "$TMP/forms.indus"
 same "$TMP/forms.indus" "local labels, call, bytes/byte/dword"
+
+# the same, for the elf32 target: every example, both encoders, both containers
+# equal byte for byte. This is the Phase 7 promise -- stage 1 and stage 2 are two
+# implementations of one container, not one implementation plus a special case.
+elf_same() {  # <source> <label>
+    "$CC" < "$1" > "$TMP/a.bin" 2> "$TMP/a.err"; _ra=$?
+    "$LOADER" "$CC1" < "$1" > "$TMP/b.bin" 2> "$TMP/b.err"; _rb=$?
+    if [ "$_ra" = "$_rb" ] && cmp -s "$TMP/a.bin" "$TMP/b.bin" &&
+       cmp -s "$TMP/a.err" "$TMP/b.err"; then
+        ok "$2"
+    else
+        no "$2" "exit $_ra/$_rb, image $(stat -c %s "$TMP/a.bin")/$(stat -c %s "$TMP/b.bin")"
+    fi
+}
+
+for f in examples/*.indus; do
+    sed '1a target elf32' "$f" > "$TMP/e.indus"
+    elf_same "$TMP/e.indus" "elf32 $f: identical image and diagnostics"
+done
+
+# and the target directive's whole refusal surface, in both encoders
+for probe in \
+    "target arm64:2" \
+    "target:2"
+do
+    code=${probe%:*}; line=${probe#*:}
+    printf 'unit u\n%s\nentry start\ntext\nstart:\n  ret\nend\nend\n' "$code" > "$TMP/t.indus"
+    "$CC" < "$TMP/t.indus" > "$TMP/a.bin" 2> "$TMP/a.err"; _ra=$?
+    "$LOADER" "$CC1" < "$TMP/t.indus" > "$TMP/b.bin" 2> "$TMP/b.err"; _rb=$?
+    if [ "$_ra" = "$_rb" ] && cmp -s "$TMP/a.err" "$TMP/b.err" && [ "$_ra" = 2 ]; then
+        ok "target refusal is identical: $code"
+    else
+        no "target refusal is identical: $code" "got: $(cat "$TMP/a.err") / $(cat "$TMP/b.err")"
+    fi
+done
 
 # ------------------------------------------------- 3. diagnostics agree exactly
 section "3. diagnostics agree exactly"

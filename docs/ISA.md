@@ -21,7 +21,7 @@ which statements are legal and how many operands they take. `docs/PHASE3.md` pro
 the first pair agree; `docs/PHASE2.md` proves the verifier accepts everything stage 1
 accepts.
 
-## 1. The set today — 37 mnemonics
+## 1. The set today — 38 mnemonics
 
 Operands: `<reg>` is one of `eax ecx edx ebx esp ebp esi edi`; `<reg8>` is
 `al cl dl bl`; `<imm>` is decimal or `0x` hex, optionally negative; `<label>` is a
@@ -35,8 +35,9 @@ Operands: `<reg>` is one of `eax ecx edx ebx esp ebp esi edi`; `<reg8>` is
 | control | `jmp`, `jne`, `je`, `jb`, `jbe`, `ja`, `jae` | `E9 rel32`, `0F 85/84/82/86/87/83 rel32` |
 | control (signed) | `jl`, `jge`, `jle`, `jg` | `0F 8C/8D/8E/8F rel32` |
 | logic | `xor`, `and`, `or`, `not`, `test` | `31 /r`, `81 /6 id`, `21 /r`, `81 /4 id`, `09 /r`, `81 /1 id`, `F7 /2`, `85 /r` |
-| arithmetic | `add`, `sub`, `cmp`, `inc`, `dec`, `imul`, `div`, `idiv`, `neg` | `01 /r`, `81 /0 id`, `29 /r`, `81 /5 id`, `39 /r`, `81 /7 id`, `80 /7 ib`, `40+rd`, `48+rd`, `69 /r id`, `F7 /6`, `F7 /7`, `F7 /3` |
+| arithmetic | `add`, `sub`, `cmp`, `inc`, `dec`, `imul`, `div`, `idiv`, `neg` | `01 /r`, `81 /0 id`, `29 /r`, `81 /5 id`, `39 /r`, `81 /7 id`, `80 /7 ib`, `40+rd`, `48+rd`, `69 /r id`, `0F AF /r`, `F7 /6`, `F7 /7`, `F7 /3` |
 | shifts | `shl`, `shr` | `C1 /4 ib`, `C1 /5 ib`, `D3 /4`, `D3 /5` |
+| system | `int` | `CD ib` (0..255) |
 | nothing | `nop` | `90` |
 
 `mov`, `movzx` and the six ALU mnemonics (`add sub and or xor cmp`) also accept a
@@ -104,6 +105,38 @@ on them.
   (`docs/PHASE3.md` §6), so it is a rule, not a habit.
 
 ## 3. What has been added, and why
+
+### 3.2a `int` and the two-operand `imul` (37 → 38, and a second form)
+
+The assembler had no way to issue a software interrupt, and no multiply that
+did not go through the three-operand `imul`'s immediate. Both were added for
+the Linux ELF target (§3 of `docs/PHASE7.md`): the ELF import shims are Indus
+assembly, so the subset itself has to be able to say `int 0x80`, and the code
+generator wants `imul eax, ecx` instead of a shift-and-add loop.
+
+* **`int <imm>` — `CD ib`.** The immediate is one byte, so it is *range
+  checked*: 0..255, `E_RANGE` otherwise. That is the first operand range in the
+  set, and it is why the verifier's mnemonic table now carries a range per
+  mnemonic instead of a single arity (see `docs/PHASE2.md`).
+* **`imul <reg>, <reg>` — `0F AF /r`.** The existing `imul <reg>, <reg>, <imm32>`
+  (`69 /r id`) is unchanged; the two forms are told apart by the comma after the
+  second operand, and a register name is never a number, so the grammar stays
+  canonical and value-free. `dst` is the `reg` field, `src` the `rm` field:
+  `imul edx, ebx` is `0F AF D3`.
+
+Neither addition changes an existing encoding, and `tests/phase1.sh` §6f states
+that as a byte fixture before it tests the new forms: the old twelve bytes of
+`and/or/xor/not/neg/shl/shr/nop` and the old `imul reg, reg, imm` are asserted
+verbatim.
+
+### 3.2b The `target` line, and the two containers' RVA bases
+
+`target pe32|elf32` is a *directive*, not an instruction: it changes nothing in
+the encoder and everything about where the bytes go. The two targets differ only
+in their RVA bases and their import mechanism (see `docs/PHASE7.md` §2), and no
+instruction gains a per-target form. The one visible consequence inside the set is
+that `call importN` is `FF 93 /r` (IAT) on pe32 and `E8 rel32` (shim label) on
+elf32 -- same source line, same semantics, different encodings by target.
 
 ### 3.1 Signed control flow and bit manipulation (25 → 35 mnemonics)
 
@@ -235,7 +268,7 @@ few inputs where the two disagree. Do not rely on it in programs.
 
 | claim | how it is checked |
 |---|---|
-| 37 mnemonics, one encoding each | `docs/PHASE1.md` table; `tests/phase1.sh` §6c/§6d byte assertions |
+| 38 mnemonics, one encoding each (two forms for `imul`) | `docs/PHASE1.md` table; `tests/phase1.sh` §6c/§6d/§6f byte assertions |
 | every form encodes identically in stage 1 and stage 2 | `tests/phase3.sh` §2, 80 instruction/operand forms |
 | the shipped binary knows them too | `tests/phase4.sh` §3, six examples byte-identical to stage 1's |
 | the verifier agrees on the set and its arity | `tests/phase2.sh` §3, every example + its own source |

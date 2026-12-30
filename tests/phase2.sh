@@ -303,6 +303,258 @@ case "$(cat "$TMP/v.out")" in
         no "self-verification reports the full document" "got: $(cat "$TMP/v.out")" ;;
 esac
 
+
+# ------------------------------------- 3b. the new mnemonics, verifier side
+section "3b. int <imm> and imul <reg>, <reg> (arity sets and immediate ranges)"
+
+# The verifier's mnemonic table now holds a *set* of operand counts per
+# mnemonic plus an optional immediate range, so imul may take two or three
+# operands and int may take one operand in 0..255 -- and it agrees with the
+# encoders about both.
+fixture "$TMP/n-imul2.indus" <<'EOF'
+unit n
+entry start
+text
+start:
+  imul eax, ecx
+  imul edx, ebx
+end
+end
+EOF
+expect_ok "imul with two operands" "$TMP/n-imul2.indus" \
+    '{"status":"ok","lines":8,"statements":8,"labels":1}'
+
+fixture "$TMP/n-imul3.indus" <<'EOF'
+unit n
+entry start
+text
+start:
+  imul eax, ecx, 7
+end
+end
+EOF
+expect_ok "imul with three operands still verifies" "$TMP/n-imul3.indus" \
+    '{"status":"ok","lines":7,"statements":7,"labels":1}'
+
+fixture "$TMP/n-int.indus" <<'EOF'
+unit n
+entry start
+text
+start:
+  int 0x80
+  int 255
+  int 0
+end
+end
+EOF
+expect_ok "int 0x80, 255 and 0 verify" "$TMP/n-int.indus" \
+    '{"status":"ok","lines":9,"statements":9,"labels":1}'
+
+fixture "$TMP/n-imul1.indus" <<'EOF'
+unit n
+entry start
+text
+start:
+  imul eax
+end
+end
+EOF
+expect_err "imul with one operand" "$TMP/n-imul1.indus" E_OPERAND
+
+fixture "$TMP/n-imul4.indus" <<'EOF'
+unit n
+entry start
+text
+start:
+  imul eax, ecx, 7, 8
+end
+end
+EOF
+expect_err "imul with four operands" "$TMP/n-imul4.indus" E_OPERAND
+
+fixture "$TMP/n-int256.indus" <<'EOF'
+unit n
+entry start
+text
+start:
+  int 256
+end
+end
+EOF
+expect_err "int 256 -- the immediate range is enforced" "$TMP/n-int256.indus" E_RANGE
+
+fixture "$TMP/n-intneg.indus" <<'EOF'
+unit n
+entry start
+text
+start:
+  int -1
+end
+end
+EOF
+expect_err "int -1 -- negative immediates are refused" "$TMP/n-intneg.indus" E_RANGE
+
+fixture "$TMP/n-int2.indus" <<'EOF'
+unit n
+entry start
+text
+start:
+  int 1, 2
+end
+end
+EOF
+expect_err "int with two operands" "$TMP/n-int2.indus" E_OPERAND
+
+# and the encoders agree with the verifier on all of it: every one of these
+# forms is accepted by stage 1, refused by stage 1, and reported the same way
+for probe in "int 0x80" "int 255" "imul eax, ecx" "imul eax, ecx, 7"; do
+    printf 'unit p\nentry start\ntext\nstart:\n  %s\nend\nend\n' "$probe" > "$TMP/p.indus"
+    "$CC" < "$TMP/p.indus" > /dev/null 2> "$TMP/p.err"
+    asm_rc=$?
+    verify "$TMP/p.indus"
+    ver_rc=$?
+    eq "encoder and verifier both accept: $probe" "$asm_rc$ver_rc" "00"
+done
+for probe in "int 256" "int -1" "imul eax" "imul eax, ecx, 7, 8" "int 1, 2"; do
+    printf 'unit p\nentry start\ntext\nstart:\n  %s\nend\nend\n' "$probe" > "$TMP/p.indus"
+    "$CC" < "$TMP/p.indus" > /dev/null 2> "$TMP/p.err"
+    asm_rc=$?
+    verify "$TMP/p.indus"
+    ver_rc=$?
+    eq "encoder and verifier both refuse: $probe" "$asm_rc$ver_rc" "22"
+done
+# The codes agree where the *same* rule fires -- int's immediate range is
+# declared in both, and one operand is simply wrong in both.  They differ for
+# "imul eax, ecx, 7, 8" (stage 1 encodes the three-operand form and then finds
+# an extra operand: E_UNKNOWN_STATEMENT; the verifier counts operands first:
+# E_OPERAND) and for "int 1, 2" (extra operand vs arity).  Both refuse; the two
+# layers see the mistake at different points, which docs/PHASE1.md §5 states.
+for probe in "int 256" "int -1" "imul eax"; do
+    printf 'unit p\nentry start\ntext\nstart:\n  %s\nend\nend\n' "$probe" > "$TMP/p.indus"
+    "$CC" < "$TMP/p.indus" > /dev/null 2> "$TMP/p.err"
+    verify "$TMP/p.indus"
+    a_code=$(sed -n 's/.*"code":"\([A-Z_]*\)".*/\1/p' "$TMP/p.err" 2>/dev/null)
+    b_code=$(sed -n 's/.*"code":"\([A-Z_]*\)".*/\1/p' "$TMP/v.out" 2>/dev/null)
+    eq "and report the same code: $probe" "$b_code" "$a_code"
+done
+
+# ------------------------------------- 3c. the target directive, verifier side
+section "3c. target pe32|elf32: position, duplication, spelling"
+
+fixture "$TMP/v-tpe.indus" <<'EOF'
+unit v
+target pe32
+entry start
+text
+start:
+  ret
+end
+end
+EOF
+expect_ok "target pe32 verifies" "$TMP/v-tpe.indus" \
+    '{"status":"ok","lines":8,"statements":8,"labels":1}'
+
+fixture "$TMP/v-telf.indus" <<'EOF'
+unit v
+target elf32
+entry start
+text
+start:
+  ret
+end
+end
+EOF
+expect_ok "target elf32 verifies" "$TMP/v-telf.indus" \
+    '{"status":"ok","lines":8,"statements":8,"labels":1}'
+
+# a comment between unit and the target line does not count as a statement
+fixture "$TMP/v-tgap.indus" <<'EOF'
+unit v
+
+# a comment here is fine
+target elf32
+entry start
+text
+start:
+  ret
+end
+end
+EOF
+expect_ok "a comment between unit and target still verifies" "$TMP/v-tgap.indus" \
+    '{"status":"ok","lines":10,"statements":8,"labels":1}'
+
+fixture "$TMP/v-tbad.indus" <<'EOF'
+unit v
+target arm64
+entry start
+text
+start:
+  ret
+end
+end
+EOF
+expect_err "target arm64" "$TMP/v-tbad.indus" E_TARGET_UNKNOWN
+
+fixture "$TMP/v-tdup.indus" <<'EOF'
+unit v
+target pe32
+target elf32
+entry start
+text
+start:
+  ret
+end
+end
+EOF
+expect_err "two target lines" "$TMP/v-tdup.indus" E_TARGET_DUP
+
+fixture "$TMP/v-tpos.indus" <<'EOF'
+unit v
+entry start
+target elf32
+text
+start:
+  ret
+end
+end
+EOF
+expect_err "target after entry" "$TMP/v-tpos.indus" E_TARGET_POS
+
+fixture "$TMP/v-tsect.indus" <<'EOF'
+unit v
+text
+target elf32
+start:
+  ret
+end
+end
+EOF
+expect_err "target inside a section" "$TMP/v-tsect.indus" E_TARGET_POS
+
+# both encoders and the verifier must agree on which of these are legal
+for probe in "target pe32" "target elf32"; do
+    printf 'unit p\n%s\nentry start\ntext\nstart:\n  ret\nend\nend\n' "$probe" > "$TMP/p.indus"
+    "$CC" < "$TMP/p.indus" > /dev/null 2>&1
+    asm_rc=$?
+    verify "$TMP/p.indus"
+    ver_rc=$?
+    eq "encoder and verifier both accept: $probe" "$asm_rc$ver_rc" "00"
+done
+for probe in "target arm64" "target pe32
+target pe32" "entry start
+target elf32" "text
+target pe32"; do
+    printf 'unit p\n%s\nentry start\ntext\nstart:\n  ret\nend\nend\n' "$probe" > "$TMP/p.indus" 2>/dev/null
+    "$CC" < "$TMP/p.indus" > /dev/null 2> "$TMP/p.err"
+    asm_rc=$?
+    verify "$TMP/p.indus"
+    ver_rc=$?
+    a_code=$(sed -n 's/.*"code":"\([A-Z_]*\)".*/\1/p' "$TMP/p.err" 2>/dev/null)
+    b_code=$(sed -n 's/.*"code":"\([A-Z_]*\)".*/\1/p' "$TMP/v.out" 2>/dev/null)
+    eq "encoder and verifier both refuse: $(echo "$probe" | head -1)" "$asm_rc$ver_rc" "22"
+    eq "and report the same code: $(echo "$probe" | head -1)" "$b_code" "$a_code"
+done
+
 # ------------------------------------------------------------ 4. error reports
 section "4. grammar errors are reported with codes, lines and hints"
 
