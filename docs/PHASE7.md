@@ -376,7 +376,7 @@ drift.
 | --- | ---: | --- |
 | `bootstrap/indus.exe` | 14 848 B | +512: the new operand kind's encoder |
 | `bootstrap/indus` | 24 576 B | unchanged |
-| `lang.exe` (from `stage3/lang.indus`) | 45 568 B | +512 for 4e's encoder, +512 for the leaf operand, +4 096 for 4.4 |
+| `lang.exe` (from `stage3/lang.indus`) | 46 080 B | +512 for 4e's encoder, +512 for the leaf operand, +4 096 for 4.4, +512 for 4.5 and 4.6 |
 
 Both shipped images still rebuild each other byte for byte, and each still
 rebuilds itself with `as` and `ld` removed from `PATH`.
@@ -457,6 +457,53 @@ should have been rather than wrong.  The wrong-answer bug, `collatz` returning
 90 steps instead of 111, came from dispatching on the leaf *kind* instead of the
 register index.
 
+### 4.5 One unsigned check per array access
+
+Every indexed load and store compared the index twice — `cmp eax, 0; jl Lbad`
+for the bottom of the range and `cmp eax, n; jge Lbad` for the top — because
+those are the two things that must not happen.  One unsigned compare does both:
+
+```
+  cmp eax, 1024
+  jae Lbad
+```
+
+A negative index is a very large unsigned number, and the element count is a
+positive int, so `jae` catches exactly the same set.  Four instructions per
+access become two, the array benchmark's inner loop loses eight of its sixteen
+conditional branches, and the trap, its message and its exit status are
+untouched.  `tests/phase6.sh` §8f pins the shape and re-tests the three escapes:
+past the end, `0 - 1`, and a promoted loop counter that runs off the array.
+
+### 4.6 A leaf and a literal on the right of a comparison
+
+`i < n - 1` is the loop condition the array benchmark spends its time in, and
+`n - 1` is not a leaf, so the left side went through the machine stack while the
+right side was built:
+
+```
+  mov eax, esi / push eax / mov eax, [ebp+8] / sub eax, 1 /
+  mov ecx, eax / pop eax / cmp eax, ecx / jge L10
+```
+
+The leaf parser gained a third guard level: a right operand may be a leaf
+followed by one `+` or `-` and a literal, and then nothing.  The comparison
+builds that operand in `ecx` and compares registers:
+
+```
+  mov eax, esi / mov ecx, [ebp+8] / sub ecx, 1 / cmp eax, ecx / jge L10
+```
+
+Eight instructions become five.  `n - 1 - 1` and `n * 2` decline and keep the
+old path, a negated leaf declines as before, and nothing is emitted until the
+whole right side has been read, so a decline costs nothing.
+
+Together these two took the array benchmark from 25.29 ms to 16.44 ms in one
+interleaved session (minimum of nine rounds, `gcc -O2` interleaved as the
+control at 15.66 ms), on unchanged output: Indus-0 is now level with `gcc -O2`
+on `array` (1.04×) and on `loop` (0.98×), and 3.5× behind it on `fib`, where the
+gap is not the shape of a loop but the shape of a recursive call.
+
 ## 5. Gate 5 — the bootstrap floor, and why it is still there
 
 Gate 5 asked for `seed2`: a hand-authored assembler in machine-code bytes that
@@ -476,7 +523,7 @@ bootstrap. So the gate shipped the honest part instead:
 * `tests/phase5.sh` (28 checks) pins the floor's hash, size and error-code count,
   proves the "above the floor, no assembler" property twice more, proves the
   floor still rebuilds bit-identically with binutils, and pins the census
-  (1 981 / 2 965 instruction lines, 29 mnemonics) so the blocker in
+  (1 981 / 3 030 instruction lines, 29 mnemonics) so the blocker in
   `docs/PHASE5.md` cannot stop being true quietly;
 * nothing named `seed2` exists in the tree, and the suite fails if one appears
   without the documents that would have to describe it.
@@ -493,10 +540,10 @@ The ladder is therefore: hand bytes → binutils → **everything above is Indus
 | `tests/phase3.sh` | 173 |
 | `tests/phase4.sh` | 67 |
 | `tests/phase5.sh` | 28 |
-| `tests/phase6.sh` | 301 |
+| `tests/phase6.sh` | 319 |
 | `tests/phase7.sh` | 60 |
 | `tests/elf_rules.sh` | 84 |
-| **total** | **1 296**, 0 failed |
+| **total** | **1 314**, 0 failed |
 
 Nothing in this document claims a result that a suite does not check, and nothing
 here says anything about real Windows or real XP: the pe32 side of every

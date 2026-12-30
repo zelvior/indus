@@ -28,10 +28,12 @@ same subset and built by the same binary, so
 self-hosted Indus, running natively (`docs/PHASE6.md`).
 What does *not* exist yet: types, and the bottom rung of the build is still
 binutils (phase 7 gate 5 attempted to retire it and is blocked, with the exact
-reason and measurements in `docs/PHASE5.md`). The language is now **3.3× slower
-than `gcc -O2` on `fib`, 1.4× on `array`, and faster than it on `loop`** (0.73×);
-it is faster than `gcc -O0` on all three — measured on one machine, before and
-after each backend change, in `BENCHMARKS.md` rather than asserted here.
+reason and measurements in `docs/PHASE5.md`). The language is now **level with
+`gcc -O2` on `loop` and on `array`** (0.98× and 1.05×) and 3.5× slower on `fib`,
+where the gap is the shape of a recursive call rather than the shape of a loop;
+it is 2–3.5× faster than `gcc -O0` on all three — measured on one machine,
+before and after each backend change, in `BENCHMARKS.md` rather than asserted
+here.
 
 Since Phase 4 the subset itself has grown where it was thinnest: **38 mnemonics now**, up from 25 — signed branches
 (`jl`/`jge`/`jle`/`jg`), bitwise `and`/`or`/`not`/`neg`, immediate shifts, an
@@ -273,8 +275,10 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   registers for the length of the loop. Each was measured in its own session
   rather than added up across sessions: the leaf change was worth −22 % on
   `fib`, −51 % on `loop` and −43 % on `array`, the register loop −36 % on
-  `loop` and −21 % on `array` and nothing on `fib`. Indus-0 is faster than
-  `gcc -O0` on all three benchmarks, and faster than `gcc -O2` on the loop one.
+  `loop` and −21 % on `array` and nothing on `fib`; then one unsigned bounds
+  check and a comparison whose right side is a leaf and a literal cut `array` by
+  a further 35 % on unchanged output. Indus-0 is 2–3.5× faster than `gcc -O0` on
+  all three benchmarks and level with `gcc -O2` on two of them.
 * **Phase 7 (started)** — the second container and everything that follows from
   it, in gates. Gate 1 added `int <imm>` and two-operand `imul` to all three
   implementations; gate 2 gave the assembler `target elf32` and a matching
