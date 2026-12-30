@@ -68,8 +68,8 @@ and code, and accept a corpus of valid programs, on a 1 GB machine.
 Indus compiles itself. The fixpoint test is byte equality, and it passes:
 
 ```
-stage1  = ./compiler/indus < stage2/compiler.indus        # 12 800-byte PE32
-stage2  = tests/pe_loader stage1 < stage2/compiler.indus  # the same 12 800 bytes
+stage1  = ./compiler/indus < stage2/compiler.indus        # 14 848-byte PE32
+stage2  = tests/pe_loader stage1 < stage2/compiler.indus  # the same 14 848 bytes
 stage3  = tests/pe_loader stage2 < stage2/compiler.indus  # still the same bytes
 sha256(stage1) == sha256(stage2) == sha256(stage3)
      d7087d98d4e3a3af71d0f6f58117ea4550b07abfe6bdb53ae8cedc76bf623fea
@@ -83,12 +83,12 @@ asserts all of it, including an end-to-end self-hosted build (`stage 3` → `hel
 
 What this does *not* yet remove is the bottom rung: `compiler/indus` is still an
 i386 ELF assembled by binutils, because something has to assemble the first
-`.indus` file. That is Phase 5.
+`.indus` file. That was Phase 5, and Phase 5 did not remove it -- see below.
 
 ## Phase 4 — the compiler you deploy (done)
 
 The ladder's output is committed as an artifact and tested as one:
-`bootstrap/indus.exe`, 14 336 bytes of i386 PE32, whose only imports are four
+`bootstrap/indus.exe`, 14 848 bytes of i386 PE32, whose only imports are four
 `KERNEL32` calls. Since Phase 7 the same source also ships as `bootstrap/indus`,
 24 576 bytes of static i386 ELF32 with no `PT_INTERP` and no libc -- one compiler,
 two containers, and each image builds the other byte for byte (`docs/PHASE7.md`
@@ -100,10 +100,39 @@ removed from `PATH`. Deploying Indus is copying one file:
 indus.exe < hello.indus > hello.exe
 ```
 
-`sh tests/phase4.sh` (66 checks) asserts all of it. `docs/PHASE4.md` §3 states the
+`sh tests/phase4.sh` (67 checks) asserts all of it. `docs/PHASE4.md` §3 states the
 remaining dependency exactly -- one binutils step, needed only to rebuild
 `compiler/indus` from `compiler/indus.s` -- and §4 lists the three routes to remove
 it.
+
+## Phase 5 — the floor, attempted and still standing (blocked)
+
+Gate 5 of phase 7 asked for `seed2`: a hand-authored bootstrap assembler in
+machine-code bytes (`seed2.hex` as the source of truth, a PE32 and an ELF32
+image, a full disassembly) that assembles `stage2/compiler.indus` into the
+shipped pair and retires the one binutils step.
+
+**It was not written, and no placeholder is shipped.** The job is not a small
+one: `seed2` must accept the whole 29-mnemonic subset with its four memory
+operand kinds, five data directives, two container formats and 18 structured
+diagnostics, and must be byte-identical to the images `SHA256SUMS` pins. The
+floor's own size is the honest estimate — 410 routines, 2 631 lines of i386
+assembly, 21 896 bytes of code — and a hand-encoded replacement is the same
+order: 15–20 KB of bytes, every displacement and offset computed by hand.
+
+A partial `seed2` would retire nothing, and a `seed2.hex` produced by stage 1
+would not be a bootstrap at all. `docs/PHASE5.md` states this with the
+measurements and lists the four steps route 2 needs, of which the hand-authored
+core is the blocker. What gate 5 did ship:
+
+* `compiler/indus.s` is **frozen** (banner in the file, sha256 pinned);
+* `tests/phase5.sh` — 28 checks pinning the floor's hash, size and error-code
+  count, re-proving that everything above the floor needs no assembler, and
+  pinning the census behind the blocker so it cannot stop being true quietly;
+* no file named `seed2` exists, and the suite fails if one appears undescribed.
+
+The ladder today: hand bytes (`seed.exe`) → binutils → **everything above is
+Indus**.
 
 ## Constraints that never relax
 

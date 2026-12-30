@@ -193,6 +193,30 @@ The last four gaps that a code generator actually trips over:
 * **`zero <n>`** — a data directive rather than an instruction, but the same gap: an
   array of 32 bytes needed thirty-two `\0` escapes. `zero 32` is now the spelling.
 
+### 3.4 A label and an index in one operand (phase 7 gate 4e)
+
+`[ebx+<label>+<reg>*scale]` — operand kind 4 — is the form a C compiler would
+call `array[i]` on a global. Before it, an element access was `lea esi,
+[ebx+tab]` and then `mov eax, [esi+eax*4]`: two instructions, plus `esi` held
+hostage on the critical path. Now it is one instruction:
+
+```
+mov eax, [ebx+tab+ecx*4]        ; 8B 84 8B <disp32>
+mov [ebx+tab+ecx*4], ecx        ; 89 84 8B <disp32>
+```
+
+mod 10 because a disp32 follows, rm 100 because a SIB follows, SIB =
+`scale<<6 | index<<3 | 3`, base `ebx` by construction, and the disp32 resolved
+from the label table by the same fixup machinery kind 1 uses. The label is
+copied out of `namebuf` before the index register is parsed, because parsing a
+register reuses that buffer — the one subtlety in the parser. The index may not
+be `esp`, and a label on any other base is still `E_OPERAND`.
+
+The verifier owns the scale now: it scans the instruction for `<reg>*<n>` and
+refuses anything but 1, 2, 4, 8 with `E_RANGE` before either encoder sees the
+line, so stage 1 and stage 2 cannot disagree about it. `x_range` says so in
+words: "an immediate in range, or a scale of 1, 2, 4 or 8".
+
 The statement-end rule came with it: every handler now consumes its whole syntax
 (`lea` never used to consume its closing bracket, which nothing noticed until the
 check existed) and `stmt_done` requires end-of-line.

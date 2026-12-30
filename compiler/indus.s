@@ -1,5 +1,12 @@
 /* compiler/indus.s -- Indus stage-1 assembler (bootstrap rung 1)
  *
+ * FROZEN.  This file is the bootstrap floor and is not to grow.  Gate 5 of
+ * phase 7 (docs/PHASE5.md) found that the rung cannot be retired without a
+ * hand-authored assembler of about this size, and until that is written this
+ * file stays exactly as it is: bug fixes only, no new grammar, no new
+ * encodings, no new directives.  tests/phase5.sh pins its sha256 so that an
+ * edit is a deliberate act with a diff to review, not a drift.
+ *
  * Reads an Indus *assembly subset* program on stdin and writes a complete i386
  * PE32 executable on stdout. No libc, no CRT, no host-language runtime: the only
  * outside contract is three Linux syscalls (read/write/exit), which is why this

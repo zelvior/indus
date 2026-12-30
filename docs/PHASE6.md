@@ -372,13 +372,15 @@ Stated plainly, because the gap list is the roadmap:
 | dynamic arrays | a size is a compile-time constant; `let a[n];` does not take a variable | array descriptors, or a heap |
 | string variables (only literals exist) | you cannot build a string | a heap, or a fixed buffer type and a length |
 | arrays as parameters | a function reaches an array through a global | a calling convention for pointers; the subset has the instructions |
-| short-circuit `&&` `||` | both sides are always evaluated | harmless today (an expression cannot assign), but a jump over the right operand is the honest fix |
-| fixed 256-byte frames | a function with more than about sixty locals is refused | compute the frame size at the end of the function, or `sub esp` per block |
+| ~~short-circuit `&&` `||`~~ | **closed in phase 7 gate 4c**: `&&`/`||` jump over the right operand, and a comparison used as a condition jumps directly | — |
+| ~~fixed 256-byte frames~~ | **closed in phase 7 gate 4b**: the frame is computed from the locals in use, aligned to 4, and omitted when it is 0 | — |
 | block scoping | a `let` inside a block lives until the end of the *function*, so a name used after its block is still visible | a symbol table with depth; today a `let` in the same scope is a duplicate, and one in a nested block is not |
 | `for`, `else if`, `break`, `continue` | sugar only; all expressible today | — |
 | 8/16-bit types, unsigned, floats | everything is a 32-bit int | independently large |
-| no register allocation | every value goes through `eax`/`ecx` and the machine stack | a codegen rewrite, and the biggest single win (see `BENCHMARKS.md`) |
-| `imul reg,reg` | multiplication costs a loop | a second arity for `imul` in `mntab` |
+| no register allocation | every value goes through `eax`/`ecx` and the machine stack | a codegen rewrite, and the biggest single win left (see `BENCHMARKS.md`); gates 4a–4e took the cheap wins below it |
+| ~~`imul reg,reg`~~ | **closed in phase 7 gate 4a**: multiplication is one `imul eax, ecx` | — |
+| ~~two instructions per array access~~ | **closed in phase 7 gate 4e**: `[ebx+label+reg*4]`, one `mov` | — |
+| ~~redundant store→load~~ | **closed in phase 7 gate 4d**: a one-line-true peephole drops it | a wider window needs the register allocator to know what a call clobbers |
 
 None of these is blocked by the assembler; the subset now has every instruction
 a conventional code generator reaches for, frames included.
@@ -419,7 +421,7 @@ calculator), which is the point: the numbers are known before the compiler runs.
 seed.exe        hand-written hex, docs/SEED.md            (not rebuilt from source)
   └─ compiler/indus     stage 1, binutils-built ELF, docs/PHASE1.md
       └─ stage2/compiler.indus   stage 2: self-hosted, fixpoint, docs/PHASE3.md
-          ├─ bootstrap/indus.exe  the shipped 14 336-byte PE32 image, docs/PHASE4.md
+          ├─ bootstrap/indus.exe  the shipped 14 848-byte PE32 image, docs/PHASE4.md
           └─ bootstrap/indus      the same source as ELF32, 24 576 bytes, docs/PHASE7.md
               └─ stage3/lang.indus  Indus-0 compiler  ← this document
                   └─ your program  *.lang → *.indus → *.exe (pe32) or *.elf (elf32)
@@ -428,6 +430,11 @@ seed.exe        hand-written hex, docs/SEED.md            (not rebuilt from sour
 The language layer sits above the gate-2 assembler, so it inherits the choice of
 container for the price of one line of output (`target linux;`), and its output
 is assembled by whichever of the two images is at hand — they are one source.
+
+The layer below it did not move: phase 7 gate 5 tried to retire the binutils
+step and is blocked at the hand-authored assembler (`docs/PHASE5.md` states the
+blocker with measurements), so `compiler/indus` is frozen where it is rather than
+half-rewritten.
 
 Two things stay open and are documented where they belong: the bottom rung is
 still binutils (`docs/BOOTSTRAP.md`), and the language above is Indus-0, not the

@@ -2,7 +2,8 @@
 
 # Phase 4 — the compiler you deploy
 
-**Status: done.** The toolchain is one file. `bootstrap/indus.exe` is an 12 800-byte
+**Status: done** (route 3, and route 2 attempted in phase 7 gate 5 and blocked —
+see `docs/PHASE5.md`). The toolchain is one file. `bootstrap/indus.exe` is a 14 848-byte
 i386 PE32 executable — the exact image the bootstrap ladder produces from
 `stage2/compiler.indus` — and it rebuilds itself from its own source:
 
@@ -18,11 +19,11 @@ regenerates itself
 
 | Item | Value |
 |---|---|
-| `bootstrap/indus.exe` | 12 800 B, i386 PE32, `sha256 d7087d98…3fea` |
+| `bootstrap/indus.exe` | 14 848 B, i386 PE32, hash pinned in `SHA256SUMS` |
 | sections | `.text` RX at `0x10000`, `.idata` RW at `0x2000`, `.data` RW at `0x3000` |
 | imports | `GetStdHandle`, `WriteFile`, `ExitProcess`, `ReadFile` — one DLL, `KERNEL32.dll` |
 | needs | nothing else: no CRT, no runtime, no DLL beyond `kernel32`, no installer |
-| suite | `sh tests/phase4.sh` → **66 passed, 0 failed** |
+| suite | `sh tests/phase4.sh` → **67 passed, 0 failed** |
 
 ---
 
@@ -113,6 +114,14 @@ options:
 
 Phase 4 takes route 3 as far as it goes — the binary is reproducible from both
 directions and tested that way — and leaves the choice between routes 1 and 2 open.
+
+**Update, phase 7 gate 5.** Route 2 was attempted and is blocked, not abandoned:
+`seed2` has to re-implement the whole 29-mnemonic subset, four memory operand
+kinds, two containers and 18 diagnostics as hand-encoded bytes, byte-identically
+— an estimated 15–20 KB of machine code — and a partial one retires nothing. The
+measurements, the plan that would get there, and what was shipped instead (the
+floor frozen, `tests/phase5.sh`, `docs/PHASE5.md`) are in `docs/PHASE5.md`. The
+floor's source is frozen at 2 631 lines with its hash pinned in that suite.
 
 ## 5. How it is verified
 

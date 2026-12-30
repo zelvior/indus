@@ -11,13 +11,14 @@ A general-purpose programming language for AI agents, built to compile straight 
 native Windows executables — and to give i386 machines from the Windows XP era a
 reason to keep running.
 
-**Status: Phases 0–4 and 6 complete — the compiler is written in Indus, the fixpoint
-holds, and there is now a language on top of it.** Indus source compiles to a
-working i386 PE32 executable, the executable runs, and the compiler that does the
-compiling is itself Indus source (`stage2/compiler.indus`, 2230 lines) that
-reproduces stage 1's output — and its diagnostics — byte for byte. Compiling that
-source with itself yields the *same 14 336-byte image*, so stage 3, stage 4 and
-every later stage are the same binary. Above it sits **Indus-0**
+**Status: Phases 0–4 and 6 complete, phase 7's backend done — the compiler is
+written in Indus, the fixpoint holds, there is a language on top of it, and that
+language now compiles to a measurably faster binary on both containers.** Indus
+source compiles to a working i386 PE32 executable, the executable runs, and the
+compiler that does the compiling is itself Indus source (`stage2/compiler.indus`,
+2 743 lines) that reproduces stage 1's output — and its diagnostics — byte for
+byte. Compiling that source with itself yields the *same 14 848-byte image*, so
+stage 3, stage 4 and every later stage are the same binary. Above it sits **Indus-0**
 (`stage3/lang.indus`), a compiler for a small but real language — integers,
 variables, arrays, string literals, expressions with precedence, `&&`/`||`/`!`,
 `if`/`else`, `while`, signed division, **functions with parameters, locals,
@@ -26,18 +27,22 @@ same subset and built by the same binary, so
 `examples/lang/primes.lang` is source code in a programming language, compiled by
 self-hosted Indus, running natively (`docs/PHASE6.md`).
 What does *not* exist yet: types, and the bottom rung of the build is still
-binutils. The language runs **3.6× slower than `gcc -O2` and within 1.5× of
-`gcc -O0`** on three integer benchmarks, which are measured in `BENCHMARKS.md`
-rather than asserted here (three programs, five implementations, one
-machine — and the numbers say exactly what the compiler does not do yet).
+binutils (phase 7 gate 5 attempted to retire it and is blocked, with the exact
+reason and measurements in `docs/PHASE5.md`). The language is now **4.3× slower
+than `gcc -O2` on `fib`, 1.5× on `loop` and 2.1× on `array`, and level with
+`gcc -O0`** — measured on one machine, before and after the backend work, in
+`BENCHMARKS.md` rather than asserted here.
 
 Since Phase 4 the subset itself has grown where it was thinnest: **38 mnemonics now**, up from 25 — signed branches
-(`jl`/`jge`/`jle`/`jg`), bitwise `and`/`or`/`not`/`neg`, immediate shifts, and an
-immediate form for `xor`. Both stages and the verifier encode all of it, the
-fixpoint still holds, and `examples/bits.indus` exercises every addition. Memory
-operands are general — `[<reg>]`, `[<reg>+<imm>]` and `[<reg>+<reg>*1|2|4|8]` — and
-the six ALU mnemonics take a memory source, so an array can be stored, indexed and
-summed without a detour through a register; `examples/array.indus` does exactly that.
+(`jl`/`jge`/`jle`/`jg`), bitwise `and`/`or`/`not`/`neg`, immediate shifts, an
+immediate form for `xor`, `int <imm>`, two-operand `imul` and a `target`
+directive. Both stages and the verifier encode all of it, the fixpoint still
+holds, and `examples/bits.indus` exercises every addition. Memory operands are
+general — `[<reg>]`, `[<reg>+<imm>]`, `[<reg>+<reg>*1|2|4|8]` and
+`[ebx+<label>+<reg>*1|2|4|8]` — and the six ALU mnemonics take a memory source,
+so an array can be stored, indexed and summed without a detour through a
+register; `examples/array.indus` does exactly that, and Indus-0 now emits one
+`mov` per element access through the label-plus-index form.
 `movsx`, `idiv`, `shl`/`shr` by `cl`, immediate stores and a `zero <n>` data
 directive close the rest of the gaps a code generator trips over, and a statement
 now has to end at the newline instead of trailing text being quietly ignored
@@ -156,7 +161,7 @@ DISASSEMBLY.md           seed file map + annotated disassembly + ABI notes
 compiler/indus.s         stage-1 assembler (i386 assembly, no libc)
 compiler/indus           stage-1 binary, ELF32 i386 static
 compiler/pe_template.inc generated PE header + .idata blob taken from seed.exe
-bootstrap/indus.exe      the compiler as one 14 336-byte i386 PE32 binary (the toolchain you deploy on Windows)
+bootstrap/indus.exe      the compiler as one 14 848-byte i386 PE32 binary (the toolchain you deploy on Windows)
 bootstrap/indus          the same compiler as a 24 576-byte static i386 ELF32 binary (the same toolchain on Linux)
 stage2/compiler.indus   the whole compiler, written in Indus (Phase 3)
 stage2/frontend.indus   the Phase 2 front end, written in Indus
@@ -230,20 +235,26 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   object at the failing line); it verifies its own source and every example;
   `docs/PHASE2.md`.
 * **Phase 3 (done)** — self-hosting fixpoint. `stage2/compiler.indus` is the whole
-  toolchain in Indus, compiled by stage 1 into an 14 336-byte PE32 image that runs
+  toolchain in Indus, compiled by stage 1 into a 14 848-byte PE32 image that runs
   under the Phase 0 loader, reproduces stage 1 byte for byte (stdout *and* stderr),
   and rebuilds its own source into the identical image:
   `sha256(stage1) == sha256(stage2) == sha256(stage3)`. No host language is
   involved and no emulator is needed; `docs/PHASE3.md`.
-* **Phase 4 (done)** — the deployed toolchain: `bootstrap/indus.exe`, 14 336 bytes
+* **Phase 4 (done)** — the deployed toolchain: `bootstrap/indus.exe`, 14 848 bytes
   of i386 PE32, the exact image the ladder produces, which rebuilds itself from
   `stage2/compiler.indus` and needs no assembler or linker (the suite proves that
   with `as`/`ld` stripped off `PATH`). `docs/PHASE4.md` also states, rather than
   glosses, the one step that still needs binutils in a from-scratch rebuild.
-* **Phase 5** — remove that last rung: `compiler/indus` is still an i386 ELF
-  assembled by binutils. The intended route is stage 1 rewritten in the Indus subset
-  with a small hand-authored PE32 assembler underneath it, so the hand-written core
-  stops growing. The instruction set was extended first (signed branches, bitwise
+* **Phase 5 (blocked, and honest about it)** — remove that last rung:
+  `compiler/indus` is still an i386 ELF assembled by binutils. Phase 7 gate 5
+  attempted the intended route (stage 1 rewritten in the Indus subset with a small
+  hand-authored PE32 assembler underneath) and stopped at the hand-authored core:
+  `seed2` has to cover a 29-mnemonic subset, four memory operand kinds, two
+  containers and 18 diagnostics, byte-identically — the same order of machine code
+  as the floor itself, hand-encoded. No partial `seed2` and no generated hex is
+  shipped. What did ship: the floor is **frozen** (banner + pinned hash),
+  `tests/phase5.sh` pins the measurements behind the blocker, and `docs/PHASE5.md`
+  writes down the four steps route 2 needs so the next attempt starts from a plan. The instruction set was extended first (signed branches, bitwise
   operators, shifts, general memory operands: `docs/ISA.md` §3) because rewriting
   stage 1 in a subset that could not express a signed comparison, a mask or an
   indexed load would have meant rewriting it twice.
@@ -254,20 +265,28 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   parameters, locals, `return` and recursion**, `print` and `exit`, written in the subset
   (`stage3/lang.indus`) and verified by running eight example programs end to end
   (`docs/PHASE6.md`). Next in the language: string variables and dynamic arrays
-  (`docs/PHASE6.md` §6 lists each gap and what it needs), then the backend work
-  that `BENCHMARKS.md` prices: a two-operand `imul` and a peephole pass, which
-  are the two cheapest wins between here and `gcc -O0`-beating code.
+  (`docs/PHASE6.md` §6 lists each gap and what it needs). The backend work
+  `BENCHMARKS.md` priced — a two-operand `imul` and a peephole — landed in
+  phase 7 gate 4, along with exact frames, direct conditional jumps with
+  short-circuit `&&`/`||` and one-instruction array access: `fib` −11 %,
+  `loop` −62 %, `array` −46 %, and Indus-0 is level with `gcc -O0` on two of
+  the three.
 * **Phase 7 (started)** — the second container and everything that follows from
   it, in gates. Gate 1 added `int <imm>` and two-operand `imul` to all three
   implementations; gate 2 gave the assembler `target elf32` and a matching
   ELF32 backend, so `bootstrap/indus` (24 576 B) and `bootstrap/indus.exe`
-  (14 336 B) are one source and each cross-builds the other; gate 3 gave
+  (14 848 B) are one source and each cross-builds the other; gate 3 gave
   **Indus-0** the same directive — `target linux;` as an optional first
   statement — and a verifier that settles names, kinds, arities and frames
   **before** a byte is emitted, answering in the same one-line JSON envelope as
   the assembler (`docs/PHASE6.md#error-codes`). All eight examples now compile
   for both containers and agree byte for byte when run
-  (`docs/PHASE7.md` §3).
+  (`docs/PHASE7.md` §3). Gates 4 and 5 then measured the backend — imul, exact
+  frames, short-circuiting conditions, a peephole and the
+  `[ebx+label+reg*scale]` operand that makes an array access one instruction
+  (`docs/PHASE7.md` §4) — and attempted the bootstrap floor, which is blocked
+  and documented rather than faked (`docs/PHASE7.md` §5, `docs/PHASE5.md`).
+  Suites: 1 248 checks across nine files, 0 failed.
 
 `BENCHMARKS.md` compares Indus-0 against C (`-O0` and `-O2`), Python and Node on
 three integer programs, on the machine described there, with the method and the
