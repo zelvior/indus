@@ -68,10 +68,20 @@ Imports are called as `call import0` … `call import3` and expand to
 | 1 | `[ebx+<label>]` | mod 10, `0x80 \| reg<<3 \| 3` | `disp32` fixup resolved from the label table |
 | 2 | `[<reg>+<imm>]` / `[<reg>-<imm>]` | mod 10, `0x80 \| reg<<3 \| base` | `disp32` literal; base `esp` adds SIB `0x24` |
 | 3 | `[<reg>+<reg>(*s)]`, `s` in 1/2/4/8 | mod 00, rm 100 | SIB `scale<<6 \| index<<3 \| base`; index `esp` refused; base `ebp` switches to mod 10 plus a zero `disp32` |
+| 4 | `[ebx+<label>+<reg>(*s)]`, `s` in 1/2/4/8 | mod 10, `0x80 \| reg<<3 \| 4` | SIB `scale<<6 \| index<<3 \| 3`, then a `disp32` fixup resolved from the label table |
 
-A label displacement is only encodable against `ebx` (kind 1); `[eax+msg]` is
-`E_OPERAND`, because the fixup machinery records an absolute RVA and only the
-`ebx`-relative form has a slot in it.
+A label displacement is only encodable against `ebx` (kinds 1 and 4);
+`[eax+msg]` is `E_OPERAND`, because the fixup machinery records an absolute RVA
+and only the `ebx`-relative form has a slot in it.
+
+Kind 4 is the one gate 4e added: a label *and* an index in a single operand, so
+an array element is one instruction. `mov eax, [ebx+tab+ecx*4]` is
+`8B 84 8B <disp32>` — mod 10 (a disp32 follows), rm 100 (a SIB follows), SIB =
+`2<<6 | 1<<3 | 3`. The base is `ebx` by construction, the index may not be
+`esp`, and the scale is checked by the verifier (1, 2, 4, 8) before either
+encoder sees the line. Without it, stage 3 emitted `lea esi, [ebx+tab]` and then
+`mov eax, [esi+eax*4]`: the same address, one instruction more, and `esi` spent
+on it.
 
 ## 2. Encoder invariants
 
@@ -182,6 +192,30 @@ The last four gaps that a code generator actually trips over:
   (printing negative numbers) and variable shift counts.
 * **`zero <n>`** — a data directive rather than an instruction, but the same gap: an
   array of 32 bytes needed thirty-two `\0` escapes. `zero 32` is now the spelling.
+
+### 3.4 A label and an index in one operand (phase 7 gate 4e)
+
+`[ebx+<label>+<reg>*scale]` — operand kind 4 — is the form a C compiler would
+call `array[i]` on a global. Before it, an element access was `lea esi,
+[ebx+tab]` and then `mov eax, [esi+eax*4]`: two instructions, plus `esi` held
+hostage on the critical path. Now it is one instruction:
+
+```
+mov eax, [ebx+tab+ecx*4]        ; 8B 84 8B <disp32>
+mov [ebx+tab+ecx*4], ecx        ; 89 84 8B <disp32>
+```
+
+mod 10 because a disp32 follows, rm 100 because a SIB follows, SIB =
+`scale<<6 | index<<3 | 3`, base `ebx` by construction, and the disp32 resolved
+from the label table by the same fixup machinery kind 1 uses. The label is
+copied out of `namebuf` before the index register is parsed, because parsing a
+register reuses that buffer — the one subtlety in the parser. The index may not
+be `esp`, and a label on any other base is still `E_OPERAND`.
+
+The verifier owns the scale now: it scans the instruction for `<reg>*<n>` and
+refuses anything but 1, 2, 4, 8 with `E_RANGE` before either encoder sees the
+line, so stage 1 and stage 2 cannot disagree about it. `x_range` says so in
+words: "an immediate in range, or a scale of 1, 2, 4 or 8".
 
 The statement-end rule came with it: every handler now consumes its whole syntax
 (`lea` never used to consume its closing bracket, which nothing noticed until the

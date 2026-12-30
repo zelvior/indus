@@ -197,35 +197,42 @@ eq "fail string bytes"    "$(str_at 744 36)" "selftest: FAIL (checksum mismatch)
 section "7. verification harness (not part of the toolchain)"
 
 eq "tests/pe_loader is ELF32 i386" "$(readelf -h tests/pe_loader | sed -n 's/.*Machine:[[:space:]]*//p')" "Intel 80386"
-# The rebuild is deterministic only if the object is called pe_loader.o: ld
-# records the object's *basename* in the image's string table, so the same
-# source assembled into wrong.o links to a different binary.  Build in a
-# fixed-name directory from the committed source, then prove both halves of
-# that claim -- the rebuild matches, and the naming is why.
+# The rebuild is deterministic for *any* object name because the harness is
+# linked stripped: `ld -s` drops .symtab and .strtab, and the object's basename
+# lives only in .strtab.  (An unstripped link does record the basename, which
+# is why the two builds below are compared against each other as well as
+# against the committed image -- strip, not luck, is what makes it agree.)
 embedded() { od -An -tc -v "$1" | tr -s ' ' | tr -d ' \n'; }
 if command -v as >/dev/null 2>&1 && command -v ld >/dev/null 2>&1; then
     mkdir -p "$TMP/ld" && cp tests/pe_loader.s "$TMP/ld/pe_loader.s"
     ( cd "$TMP/ld" && as --32 -o pe_loader.o pe_loader.s 2>/dev/null &&
-        ld -m elf_i386 -static -nostdlib -o pe_loader pe_loader.o 2>/dev/null )
+        ld -m elf_i386 -static -nostdlib -s -o pe_loader pe_loader.o 2>/dev/null )
     if cmp -s "$TMP/ld/pe_loader" tests/pe_loader; then
         ok "tests/pe_loader rebuilds bit-identically from pe_loader.s"
     else
         no "tests/pe_loader rebuilds from pe_loader.s" "binary differs from source build"
     fi
-    eq "the object basename is in the image, so it has to be pe_loader.o" \
-       "$(embedded tests/pe_loader | grep -c 'pe_loader\.o')" "1"
+    eq "the committed image carries no symbol table" \
+       "$(readelf -S tests/pe_loader 2>/dev/null | grep -c '\.symtab')" "0"
+    # A different object basename must not change a byte, because there is no
+    # string table left to record it in.
     mkdir -p "$TMP/ld2" && cp tests/pe_loader.s "$TMP/ld2/pe_loader.s"
     ( cd "$TMP/ld2" && as --32 -o wrong.o pe_loader.s 2>/dev/null &&
-        ld -m elf_i386 -static -nostdlib -o pe_loader pe_loader.o 2>/dev/null )
-    if cmp -s "$TMP/ld2/pe_loader" tests/pe_loader; then
-        no "a differently named object does NOT reproduce the binary" \
-           "wrong.o reproduced it, so the naming assertion above proves nothing"
+        ld -m elf_i386 -static -nostdlib -s -o pe_loader wrong.o 2>/dev/null )
+    if [ ! -f "$TMP/ld2/pe_loader" ]; then
+        no "a differently named object rebuilds the same image" "the link failed"
+    elif cmp -s "$TMP/ld2/pe_loader" tests/pe_loader; then
+        ok "a differently named object rebuilds the same image"
     else
-        ok "a differently named object does not reproduce the binary"
+        no "a differently named object rebuilds the same image" \
+           "the object basename reached the binary"
     fi
+    eq "the two rebuilds agree with each other" \
+       "$(cmp -s "$TMP/ld/pe_loader" "$TMP/ld2/pe_loader" && echo same || echo differ)" "same"
 else
     printf '  SKIP  rebuild of pe_loader (as/ld unavailable)\n'
 fi
+
 eq "harness uses no libc (static, no NEEDED)" "$(readelf -d tests/pe_loader 2>/dev/null | grep -c NEEDED)" "0"
 
 # --------------------------------------------------------------- 8. execution

@@ -1660,6 +1660,7 @@ mov_store_imm:
 #   [ebx+<label>]   kind 1, disp32 fixup, label kept in dispname
 #   [<reg>+<imm>]   kind 2, r_src = base, mem_value = disp32
 #   [<reg>+<reg>]   kind 3, r_src = base, mem_index = index
+#   [ebx+<label>+<reg>*<scale>]  kind 4, disp32 fixup + SIB
 mem_operand:
   call skip_blanks
   movzx eax, [esi]
@@ -1704,17 +1705,57 @@ mop_second:
   call rd_reg
   cmp eax, -1
   jne mop_index
-  # neither a number nor a register: only ebx+<label> has an encoding here
+  # neither a number nor a register: ebx+<label>, or ebx+<label>+<reg>*<scale>
   mov eax, [ebx+r_src]
   cmp eax, 3
   jne err_label
   call rd_ident
   cmp eax, 0
   je err_label
-  call close_bracket
+  # the label goes to dispname first, because parsing the index register
+  # reuses namebuf
   lea edi, [ebx+dispname]
   call copy16_out
+  call skip_blanks
+  movzx eax, [esi]
+  cmp eax, 43
+  je mop_labidx
+  call close_bracket
   mov eax, 1
+  mov [ebx+mem_disp], eax
+  ret
+mop_labidx:
+  inc esi
+  call skip_blanks
+  call rd_reg
+  cmp eax, -1
+  je err_operand
+  cmp eax, 4
+  je err_operand
+  mov [ebx+mem_index], eax
+  call skip_blanks
+  movzx eax, [esi]
+  cmp eax, 42
+  jne mol_done
+  inc esi
+  call rd_num
+  mov ecx, 0
+  cmp eax, 1
+  je mol_s
+  mov ecx, 1
+  cmp eax, 2
+  je mol_s
+  mov ecx, 2
+  cmp eax, 4
+  je mol_s
+  mov ecx, 3
+  cmp eax, 8
+  jne err_operand
+mol_s:
+  mov [ebx+mem_scale], ecx
+mol_done:
+  call close_bracket
+  mov eax, 4
   mov [ebx+mem_disp], eax
   ret
 mop_index:
@@ -1763,6 +1804,8 @@ modrm00:
   je modrm_disp
   cmp eax, 3
   je modrm_index
+  cmp eax, 4
+  je modrm_labidx
   # [reg], mod 00: esp and ebp have no encoding without a displacement
   mov eax, [ebx+r_src]
   cmp eax, 4
@@ -1819,6 +1862,34 @@ modrm_index:
   xor eax, eax
   call ed
 2: ret
+# [ebx+<label>+<reg>*<scale>], mod 10, SIB, disp32 fixup
+modrm_labidx:
+  mov eax, [ebx+r_dst]
+  imul eax, eax, 8
+  add eax, 0x84
+  call eb
+  mov eax, [ebx+mem_index]
+  imul eax, eax, 8
+  or eax, [ebx+r_src]
+  mov ecx, [ebx+mem_scale]
+  shl ecx, 6
+  or eax, ecx
+  call eb
+  lea edi, [ebx+namebuf]
+  lea ecx, [ebx+dispname]
+  mov edx, 16
+3: mov al, [ecx]
+  mov [edi], al
+  inc ecx
+  inc edi
+  dec edx
+  jne 3b
+  mov eax, 1
+  call fix_add
+  xor eax, eax
+  call ed
+  ret
+
 # [ebx+<label>], mod 10 disp32 with a fixup
 modrm_label:
   mov eax, [ebx+r_dst]

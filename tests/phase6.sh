@@ -56,8 +56,8 @@ section "1. the Indus-0 compiler is an ordinary Indus program"
 asm stage3/lang.indus "$TMP/lang.exe" 2> "$TMP/lang.err"
 eq "the shipped compiler assembles stage3/lang.indus (exit 0)" "$?" "0"
 eq "no diagnostics on stderr" "$(wc -c < "$TMP/lang.err" | tr -d ' ')" "0"
-eq "the compiler image is a PE32 of 39936 bytes" \
-   "$(stat -c %s "$TMP/lang.exe")" "39936"
+eq "the compiler image is a PE32 of 40960 bytes" \
+   "$(stat -c %s "$TMP/lang.exe")" "40960"
 eq "with the PE signature where the loader expects it" \
    "$(od -An -tx1 -j 64 -N 2 "$TMP/lang.exe" | tr -d ' \n')" "5045"
 "$LD" "$TMP/lang.exe" < /dev/null > "$TMP/empty.out" 2>/dev/null
@@ -133,6 +133,113 @@ printf 'print 6 * 7 * 8;\n' > "$TMP/a.lang"
 lang_run "$TMP/a.lang"; out_is "three factors" "336"
 printf 'let a = 3; let b = 4; print a * b + a;\n' > "$TMP/a.lang"
 lang_run "$TMP/a.lang"; out_is "variables in expressions" "15"
+
+# --- multiplication, edge cases (gate 4a: imul replaced the shift-and-add loop)
+printf 'print 0 * 5;\nprint 5 * 0;\nprint 1 * 42;\nprint 42 * 1;\nprint -1 * 42;\nprint 42 * -1;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "times 0, 1 and -1" "0|0|42|42|-42|-42"
+printf 'print -7 * -6;\nprint -7 * 6;\nprint 7 * -6;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "signs" "42|-42|-42"
+printf 'print 2147483647 * 1;\nprint 0 - 2147483647 - 1;\nprint (0 - 2147483647 - 1) * 1;\nprint (0 - 2147483647 - 1) * -1;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "INT_MAX, INT_MIN, and INT_MIN * -1 keeps the low 32 bits" \
+      "2147483647|-2147483648|-2147483648|-2147483648"
+printf 'print 65536 * 65536;\nprint 46341 * 46341;\nprint 2147483647 * 2147483647;\nprint (0 - 2147483647 - 1) * (0 - 2147483647 - 1);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "overflow wraps to the low 32 bits" "0|-2147479015|1|0"
+printf 'print -2147483648 * 1;\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "the INT_MIN literal prints and multiplies" "-2147483648"
+
+# the emitter: one instruction, and no trace of the loop it replaced
+printf 'print 6 * 7;\n' > "$TMP/a.lang"
+"$LD" "$TMP/lang.exe" < "$TMP/a.lang" > "$TMP/mul.asm" 2>/dev/null
+eq "a product compiles to exactly one imul" "$(grep -c 'imul eax, ecx' "$TMP/mul.asm")" "1"
+eq "and the shift-and-add loop is gone" "$(grep -c 'm_loop' "$TMP/mul.asm")" "0"
+
+# --- short-circuit && and || (gate 4c)
+section "3b. && and || short-circuit, on both targets"
+
+# both_is <label> <source> <expected stdout as a|b|c>
+both_is() {
+    printf '%s\n' "$2" > "$TMP/b.lang"
+    lang_run "$TMP/b.lang"; pe_rc=$?
+    pe=$(tr -d '\r' < "$TMP/out" | tr '\n' '|' | sed 's/|$//')
+    { printf 'target linux;\n'; cat "$TMP/b.lang"; } > "$TMP/b.lin.lang"
+    "$LD" "$TMP/lang.exe" < "$TMP/b.lin.lang" > "$TMP/b.lin.asm" 2>/dev/null
+    ./bootstrap/indus < "$TMP/b.lin.asm" > "$TMP/b.elf" 2>/dev/null
+    chmod +x "$TMP/b.elf" 2>/dev/null
+    elf=$("$TMP/b.elf" < /dev/null 2>/dev/null | tr -d '\r' | tr '\n' '|' | sed 's/|$//')
+    "$TMP/b.elf" < /dev/null > /dev/null 2>&1; elf_rc=$?
+    if [ "$pe" = "$3" ] && [ "$elf" = "$3" ] && [ "$pe_rc" = "$elf_rc" ]; then
+        ok "$1 (pe32 and elf32)"
+    else
+        no "$1 (pe32 and elf32)" "pe=[$pe] rc=$pe_rc  elf=[$elf] rc=$elf_rc  want=[$3]"
+    fi
+}
+
+both_is "&& stops at a false left operand" \
+'let n = 0;
+fn bump(x) { n = n + 1; return x; }
+print 0 > 1 && bump(1);
+print n;' "0|0"
+
+both_is "|| stops at a true left operand" \
+'let n = 0;
+fn bump(x) { n = n + 1; return x; }
+print 1 < 2 || bump(2);
+print n;' "1|0"
+
+both_is "the right operand runs when it is needed" \
+'let n = 0;
+fn bump(x) { n = n + 1; return x; }
+print 1 < 2 && bump(3);
+print n;' "1|1"
+
+both_is "a skipped operand cannot divide by zero" \
+'print 0 > 1 && 10 / 0 > 0;
+print 1 < 2 || 10 / 0 > 0;' "0|1"
+
+both_is "a skipped operand cannot read out of bounds" \
+'let a[3];
+let i = 3;
+if i < 3 && a[i] > 0 { print 111; } else { print 222; }
+if i > 2 || a[i] > 0 { print 333; } else { print 444; }' "222|333"
+
+both_is "a skipped operand cannot write out of bounds" \
+'let a[2];
+let i = 5;
+if i < 2 && a[i] > 0 { print 1; }
+i = 0;
+while i < 2 && a[i] == 0 { a[i] = 1; i = i + 1; }
+print i;' "2"
+
+both_is "the value is still exactly 0 or 1" \
+'print 2 && 5;
+print -3 || 0;
+print 0 && 5;
+print 0 || 0;
+print 4 && 0;
+print 0 || 7;' "1|1|0|0|0|1"
+
+both_is "a chain is left to right and associative" \
+'let n = 0;
+fn t(x) { n = n * 10 + x; return 1; }
+print t(1) && t(2) && t(3);
+print n;
+print 0 && t(4) && t(5);
+print n;' "1|123|0|123"
+
+both_is "a short-circuit chain works in a while" \
+'let a[4];
+let i = 0;
+while i < 4 && a[i] == 0 { a[i] = i + 1; i = i + 1; }
+print i;
+print a[3];' "4|4"
+
+# the codegen itself: a comparison used as a condition jumps directly
+printf 'let i = 0;\nwhile i < 3 { i = i + 1; }\nif i == 3 { print 7; }\n' > "$TMP/c.lang"
+"$LD" "$TMP/lang.exe" < "$TMP/c.lang" > "$TMP/c.asm" 2>/dev/null
+eq "a while condition compiles to a direct jcc" \
+   "$(tr -d '\r' < "$TMP/c.asm" | grep -c '^  jge L')" "1"
+eq "and no longer materialises a 0/1 first" \
+   "$(tr -d '\r' < "$TMP/c.asm" | awk '/^p_mul:/ { exit } { print }' | grep -c 'cmp eax, 0')" "0"
 
 section "4. comparisons yield 0 or 1"
 
@@ -267,6 +374,103 @@ printf 'fn wide(x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15
 lang_run "$TMP/a.lang"; out_is "sixteen parameters" "42"
 printf 'fn locals12(a) {\n  let b = 1; let c = 2; let d = 3; let e = 4; let f = 5; let g = 6;\n  let h = 7; let i = 8; let j = 9; let k = 10; let l = 11; let m = 12;\n  return a + b + c + d + e + f + g + h + i + j + k + l + m;\n}\nprint locals12(0);\n' > "$TMP/a.lang"
 lang_run "$TMP/a.lang"; out_is "twelve locals plus a parameter" "78"
+
+# --- exact frames (gate 4b: `sub esp, <exact>` replaced the fixed 256)
+printf 'fn z(a) { return a + 1; }\nprint z(1);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "a function with no locals still works" "2"
+"$LD" "$TMP/lang.exe" < "$TMP/a.lang" > "$TMP/f0.asm" 2>/dev/null
+eq "and it reserves no frame at all" "$(grep -c 'sub esp' "$TMP/f0.asm")" "0"
+
+printf 'fn o(a) { let b = 2; return a + b; }\nprint o(1);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "one local" "3"
+"$LD" "$TMP/lang.exe" < "$TMP/a.lang" > "$TMP/f1.asm" 2>/dev/null
+eq "one local reserves four bytes, not 256" \
+   "$(tr -d '\r' < "$TMP/f1.asm" | grep -c '^  sub esp, 4$')" "1"
+
+printf 'fn m(a) {\n  let b = 1; let c = 2; let d = 3; let e[4];\n  e[0] = 4;\n  return a + b + c + d + e[0];\n}\nprint m(1);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "many locals, one of them an array" "11"
+"$LD" "$TMP/lang.exe" < "$TMP/a.lang" > "$TMP/fm.asm" 2>/dev/null
+eq "three scalars and a four-element array reserve 28 bytes" \
+   "$(tr -d '\r' < "$TMP/fm.asm" | grep -c '^  sub esp, 28$')" "1"
+eq "and never 256" "$(grep -c 'sub esp, 256' "$TMP/fm.asm")" "0"
+
+# exact frames must not break the fixed points of the language: recursion with
+# a frame per call, and the deepest recursion the suite already exercises.
+printf 'fn fib(n) {\n  if n < 2 { return n; }\n  return fib(n - 1) + fib(n - 2);\n}\nprint fib(15);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "recursion with an exact frame" "610"
+printf 'fn d(n) { let k = 1; if n < 1 { return 0; } return d(n - 1) + k; }\nprint d(200);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "200 nested frames of a 4-byte frame" "200"
+
+# a local array is addressed through ebp, without lea (the subset's lea only
+# takes [ebx+label]): the emitter uses `mov esi, ebp` + `sub esi, <bytes>`.
+printf 'fn loc(n) {\n  let a[5];\n  let i = 0;\n  while i < 5 { a[i] = i * i; i = i + 1; }\n  i = 0;\n  while i < 5 { print a[i]; i = i + 1; }\n  return 0;\n}\nprint loc(0);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "a local array is loadable and storable" "0|1|4|9|16|0"
+printf 'fn bad(n) { let a[2]; return a[n]; }\nprint bad(2);\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"
+eq "a local array is still bounds checked" "$?" "3"
+
+# --- array addressing (gate 4e): one instruction, and only for globals
+printf 'let a[4];\nlet i = 0;\nwhile i < 4 { a[i] = i * 3; i = i + 1; }\ni = 0;\nwhile i < 4 { print a[i]; i = i + 1; }\n' > "$TMP/a.lang"
+lang_run "$TMP/a.lang"; out_is "a global array is stored and loaded in a loop" "0|3|6|9"
+"$LD" "$TMP/lang.exe" < "$TMP/a.lang" > "$TMP/ar.asm" 2>/dev/null
+eq "a global array load is one instruction (disp32 + SIB)" \
+   "$(tr -d '\r' < "$TMP/ar.asm" | grep -c '^  mov eax, \[ebx+v_a+eax\*4\]$')" "1"
+eq "a global array store is one instruction" \
+   "$(tr -d '\r' < "$TMP/ar.asm" | grep -c '^  mov \[ebx+v_a+eax\*4\], ecx$')" "1"
+eq "and no lea is spent on the base" \
+   "$(tr -d '\r' < "$TMP/ar.asm" | grep -c '  lea esi, \[ebx+v_a\]')" "0"
+
+# --- the peephole (gate 4d): a store followed by a load of the same slot
+section "8b. the emitter drops loads it has just made redundant"
+
+cat > "$TMP/heavy.lang" <<'HEAVY'
+let a = 0;
+let b = 0;
+let c = 0;
+a = 1;
+print a;
+b = a + 2;
+print b;
+c = b + 3;
+print c;
+a = c + 4;
+print a;
+b = a + 5;
+print b;
+c = b + 6;
+print c;
+print a + b + c;
+HEAVY
+lang_run "$TMP/heavy.lang"
+out_is "a store/load-heavy program still computes the same answers" "1|3|6|10|15|21|46"
+"$LD" "$TMP/lang.exe" < "$TMP/heavy.lang" > "$TMP/heavy.asm" 2>/dev/null
+
+# instructions, counting only the generated function body
+count_ins() {
+    tr -d '\r' < "$1" | awk '/^p_mul:/ { exit } /^[a-zA-Z_0-9]+:$/ { next } /^[ \t]*$/ { next } { n++ } END { print n }'
+}
+eq "the fixture costs 66 instructions, down from 72 without the peephole" \
+   "$(count_ins "$TMP/heavy.asm")" "66"
+eq "and no emitted store is followed by a load of the same slot" \
+   "$(tr -d '\r' < "$TMP/heavy.asm" | awk '
+        /^p_mul:/ { exit }
+        { line = $0
+          if (pset && line ~ /^  mov eax, \[/) {
+              t = line; sub(/^  mov eax, \[/, "", t); sub(/\]$/, "", t)
+              if (t == pslot) n++
+          }
+          pset = 0
+          if (line ~ /^  mov \[.*\], eax$/) {
+              t = line; sub(/^  mov \[/, "", t); sub(/\], eax$/, "", t)
+              pslot = t; pset = 1
+          }
+        }
+        END { print n + 0 }')" "0"
+
+# the peephole must not survive anything that could change eax
+printf 'let x = 1;\nprint x;\nprint x;\nif x == 1 { x = 2; }\nprint x;\nlet y = 3;\nprint y + y;\n' > "$TMP/p2.lang"
+lang_run "$TMP/p2.lang"
+out_is "a call, a label or a jump between them re-loads the slot" "1|1|2|6"
 
 section "9. the example programs"
 

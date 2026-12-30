@@ -187,7 +187,7 @@ The two sources differ by exactly one line, and each compiler builds both:
 
 | image | size | rebuilds itself | cross-builds the other |
 | --- | --- | --- | --- |
-| `bootstrap/indus.exe` (PE32) | 14 336 B | yes, byte for byte | yes, byte for byte |
+| `bootstrap/indus.exe` (PE32) | 14 848 B | yes, byte for byte | yes, byte for byte |
 | `bootstrap/indus` (ELF32) | 24 576 B | yes, byte for byte | yes, byte for byte |
 
 `tests/phase7.sh` §2 and `tests/elf_rules.sh` §7 assert all four properties, plus
@@ -279,10 +279,106 @@ preserving those registers, the gate-3 compiler emits **byte-identical assembly
 to the gate-2 compiler for all eleven**, and the language layer's parity with
 the ladder is intact.
 
-## 4. Status of the rest of this phase
+## 4. The measured backend (gate 4)
 
-Gates 4–5 (Indus-0 on Linux with a pre-emission verifier, the measured backend
-pass, and the hand-authored bootstrap that retires binutils) are described as
-they land, below. Nothing in this document claims a result that a suite does not
-check, and nothing here says anything about real Windows or real XP: the pe32
-side of every comparison is `tests/pe_loader` on Linux.
+Gate 4 was six small gates, each green before the next, and each one only after
+the ladder (stage 1 → stage 2 → itself) still reproduced itself byte for byte.
+Nothing in the language changed; this is code generation.
+
+| gate | what changed | where |
+| --- | --- | --- |
+| 4a | `a * b` is one `imul eax, ecx`, not the 16-instruction shift-and-add loop | `stage3/lang.indus` (`p_mul` deleted) |
+| 4b | the frame is computed from the locals in use, aligned to 4, `sub esp, <exact>`, and omitted when it is 0; one shared epilogue | `stage3/lang.indus` |
+| 4c | `&&`/`||` short-circuit by jumping, and a comparison used as an `if`/`while` condition jumps directly instead of materialising 0/1 and testing it | `stage3/lang.indus` (`gencond_leaf`, `genor`) |
+| 4d | a one-line-true peephole: a load of the slot just stored to `eax` is dropped when nothing intervenes | `stage3/lang.indus` (`peep_hit`/`peep_set`) |
+| 4e | `[ebx+<label>+<reg>*scale]` — disp32 + SIB — in stage 1, stage 2 **and** the verifier, so `a[i]` is one `mov` | `compiler/indus.s`, `stage2/compiler.indus`, `stage2/frontend.indus`, `stage3/lang.indus` |
+| 4f | `bench/run.sh` rerun on one machine, `BENCHMARKS.md` rewritten | `bench/`, `BENCHMARKS.md` |
+
+Two things gate 4 deliberately did **not** do, both recorded rather than glossed:
+
+* **No esi/edi register cache.** 4d permitted one *only* if measured and fully
+  tested. It was not built: the generated runtime routines `p_print` and `p_str0`
+  are emitted into every program and clobber `esi`/`edi`, so a cache in those
+  registers would have to be invalidated by routines the peephole cannot see, and
+  the second "safe" slot does not exist.
+* **No shortcut around the bounds checks.** They survive 4e; `a[i]` is one `mov`
+  for the access and two `cmp`/`ja` pairs for the check, which is the order the
+  design asks for.
+
+### 4.1 What the backend change is worth
+
+`bench/run.sh`, one machine, median of five, pe32 through `tests/pe_loader`
+(`BENCHMARKS.md` has the full tables, the elf32 column and the ratios):
+
+| benchmark | before `9c44987` | after gate 4 | change |
+| --- | ---: | ---: | ---: |
+| `fib` | 89.84 ms | 79.89 ms | −11 % |
+| `loop` | 80.88 ms | 30.59 ms | −62 % |
+| `array` | 48.93 ms | 26.18 ms | −46 % |
+
+`loop` is the 4c number — its inner statement is a comparison and a branch, and
+the redundant 0/1 materialisation was most of its cost. `array` combines all five
+codegen gates. `fib` is call overhead, which none of them touched, and its 11 %
+is 4b's exact frames plus 4d.
+
+Against `gcc -O2` on the same machine the elf32 numbers are 4.3× (`fib`), 1.5×
+(`loop`) and 2.1× (`array`); against `gcc -O0` they are 0.95×, 0.75× and 1.6× —
+level on `fib`, ahead on `loop`. Indus-0 is ahead of Node 22 on all three. Those
+are this machine's numbers on this run, not a general claim: the host is a
+2.60 GHz Xeon container, and nothing here was measured on Windows or XP.
+
+### 4.2 Sizes after gate 4
+
+| image | size | note |
+| --- | ---: | --- |
+| `bootstrap/indus.exe` | 14 848 B | +512: the new operand kind's encoder |
+| `bootstrap/indus` | 24 576 B | unchanged |
+| `lang.exe` (from `stage3/lang.indus`) | 40 960 B | +512: 4e's encoder |
+
+Both shipped images still rebuild each other byte for byte, and each still
+rebuilds itself with `as` and `ld` removed from `PATH`.
+
+## 5. Gate 5 — the bootstrap floor, and why it is still there
+
+Gate 5 asked for `seed2`: a hand-authored assembler in machine-code bytes that
+assembles `stage2/compiler.indus` into `bootstrap/indus.exe` and
+`bootstrap/indus`, retiring the one binutils step at the bottom of the ladder.
+
+**It was not built, and nothing pretends it was.** `docs/PHASE5.md` states the
+blocker with measurements: `seed2` must implement the whole 29-mnemonic subset,
+four memory operand kinds, five data directives, two container formats and 18
+structured diagnostics — the same order of machine code as the floor itself
+(410 routines, 21 896 bytes), hand-encoded, and byte-identical. A partial
+assembler retires nothing, and a `seed2.hex` generated by stage 1 is not a
+bootstrap. So the gate shipped the honest part instead:
+
+* `compiler/indus.s` is **frozen** — a banner saying bug fixes only, and its
+  sha256 pinned in a suite, so an edit is a reviewable commit;
+* `tests/phase5.sh` (28 checks) pins the floor's hash, size and error-code count,
+  proves the "above the floor, no assembler" property twice more, proves the
+  floor still rebuilds bit-identically with binutils, and pins the census
+  (1 981 / 2 181 instruction lines, 29 mnemonics) so the blocker in
+  `docs/PHASE5.md` cannot stop being true quietly;
+* nothing named `seed2` exists in the tree, and the suite fails if one appears
+  without the documents that would have to describe it.
+
+The ladder is therefore: hand bytes → binutils → **everything above is Indus**.
+
+## 6. Suite state at the end of phase 7
+
+| suite | checks |
+| --- | ---: |
+| `tests/phase0.sh` | 115 |
+| `tests/phase1.sh` | 289 |
+| `tests/phase2.sh` | 179 |
+| `tests/phase3.sh` | 173 |
+| `tests/phase4.sh` | 67 |
+| `tests/phase5.sh` | 28 |
+| `tests/phase6.sh` | 253 |
+| `tests/phase7.sh` | 60 |
+| `tests/elf_rules.sh` | 84 |
+| **total** | **1 248**, 0 failed |
+
+Nothing in this document claims a result that a suite does not check, and nothing
+here says anything about real Windows or real XP: the pe32 side of every
+comparison is `tests/pe_loader` on Linux.

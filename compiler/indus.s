@@ -1,5 +1,12 @@
 /* compiler/indus.s -- Indus stage-1 assembler (bootstrap rung 1)
  *
+ * FROZEN.  This file is the bootstrap floor and is not to grow.  Gate 5 of
+ * phase 7 (docs/PHASE5.md) found that the rung cannot be retired without a
+ * hand-authored assembler of about this size, and until that is written this
+ * file stays exactly as it is: bug fixes only, no new grammar, no new
+ * encodings, no new directives.  tests/phase5.sh pins its sha256 so that an
+ * edit is a deliberate act with a diff to review, not a drift.
+ *
  * Reads an Indus *assembly subset* program on stdin and writes a complete i386
  * PE32 executable on stdout. No libc, no CRT, no host-language runtime: the only
  * outside contract is three Linux syscalls (read/write/exit), which is why this
@@ -1236,7 +1243,8 @@ mov_store_imm:
  *   [<reg>]         kind 0, r_src = base
  *   [ebx+<label>]   kind 1, disp32 fixup, label kept in dispname
  *   [<reg>+<imm>]   kind 2, r_src = base, mem_value = disp32
- *   [<reg>+<reg>]   kind 3, r_src = base, mem_index = index */
+ *   [<reg>+<reg>]   kind 3, r_src = base, mem_index = index
+ *   [ebx+<label>+<reg>*<scale>]  kind 4, disp32 fixup + SIB */
 mem_operand:
     call    skip_blanks
     mov     esi, [cursor]
@@ -1283,17 +1291,57 @@ mop_second:
     call    rd_reg
     cmp     eax, -1
     jne     mop_index
-    /* neither a number nor a register: only ebx+<label> can be encoded */
+    /* neither a number nor a register: ebx+<label>, or ebx+<label>+<reg>*<scale> */
     cmp     dword ptr [r_src], 3
     jne     err_label
     call    rd_ident
     cmp     eax, 0
     je      err_label
-    call    close_bracket
+    /* the label goes to dispname before anything else can reuse namebuf */
     mov     esi, OFFSET namebuf
     mov     edi, OFFSET dispname
     call    copy16
+    call    skip_blanks
+    mov     esi, [cursor]
+    cmp     byte ptr [esi], 43
+    je      mop_label_index
+    call    close_bracket
     mov     dword ptr [mem_disp], 1
+    ret
+mop_label_index:
+    inc     esi
+    mov     [cursor], esi
+    call    skip_blanks
+    call    rd_reg
+    cmp     eax, -1
+    je      err_operand
+    cmp     eax, 4              /* esp cannot be an index */
+    je      err_operand
+    mov     [mem_index], eax
+    call    skip_blanks
+    mov     esi, [cursor]
+    cmp     byte ptr [esi], 42
+    jne     mol_done
+    inc     esi
+    mov     [cursor], esi
+    call    rd_num
+    mov     ecx, 0
+    cmp     eax, 1
+    je      mol_s
+    mov     ecx, 1
+    cmp     eax, 2
+    je      mol_s
+    mov     ecx, 2
+    cmp     eax, 4
+    je      mol_s
+    mov     ecx, 3
+    cmp     eax, 8
+    jne     err_operand
+mol_s:
+    mov     [mem_scale], ecx
+mol_done:
+    call    close_bracket
+    mov     dword ptr [mem_disp], 4
     ret
 mop_index:
     cmp     eax, 4              /* esp cannot be an index register */
@@ -1342,6 +1390,8 @@ modrm00:
     je      modrm_disp
     cmp     eax, 3
     je      modrm_index
+    cmp     eax, 4
+    je      modrm_label_index
     /* [reg], mod 00: esp and ebp have no encoding without a displacement */
     mov     eax, [r_src]
     cmp     eax, 4
@@ -1394,6 +1444,30 @@ modrm_index:
     xor     eax, eax
     call    ed
 2:  ret
+/* [ebx+<label>+<reg>*<scale>], mod 10 with a SIB byte and a disp32 fixup.
+ * The base is the register mem_operand parsed (ebx in practice); esp is
+ * rejected by the parser, since a SIB base of 100 means "no base". */
+modrm_label_index:
+    mov     eax, [r_dst]
+    shl     eax, 3
+    or      eax, 0x84
+    call    eb
+    mov     eax, [mem_index]
+    shl     eax, 3
+    or      eax, [r_src]
+    mov     ecx, [mem_scale]
+    shl     ecx, 6
+    or      eax, ecx
+    call    eb
+    mov     esi, OFFSET dispname
+    mov     edi, OFFSET namebuf
+    call    copy16
+    mov     ecx, [textlen]
+    mov     ebx, 1
+    call    fix_add
+    xor     eax, eax
+    call    ed
+    ret
 /* [ebx+<label>], mod 10 disp32 with a fixup */
 modrm_label:
     mov     eax, [r_dst]

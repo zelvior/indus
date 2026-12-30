@@ -417,6 +417,52 @@ do_instr:
   cmp eax, ecx
   jg err_range
 di_ok:
+  # a memory operand may carry "<reg>*<scale>"; the scale is one of 1, 2, 4, 8,
+  # and anything else is refused here rather than in two encoders
+  mov esi, [ebx+opstart]
+ds_loop:
+  movzx eax, [esi]
+  cmp eax, 0
+  je ds_ok
+  cmp eax, 10
+  je ds_ok
+  cmp eax, 35
+  je ds_ok
+  cmp eax, 42
+  jne ds_next
+  inc esi
+  movzx eax, [esi]
+  cmp eax, 48
+  jb ds_bad
+  cmp eax, 57
+  ja ds_bad
+  xor edx, edx
+ds_num:
+  movzx eax, [esi]
+  cmp eax, 48
+  jb ds_chk
+  cmp eax, 57
+  ja ds_chk
+  imul edx, edx, 10
+  sub eax, 48
+  add edx, eax
+  inc esi
+  jmp ds_num
+ds_chk:
+  cmp edx, 1
+  je ds_loop
+  cmp edx, 2
+  je ds_loop
+  cmp edx, 4
+  je ds_loop
+  cmp edx, 8
+  je ds_loop
+ds_bad:
+  jmp err_range
+ds_next:
+  inc esi
+  jmp ds_loop
+ds_ok:
   ret
 
 
@@ -1126,7 +1172,7 @@ x_see: bytes "valid statement\0"
 x_stmt: bytes "known statement\0"
 x_mnemonic: bytes "known mnemonic\0"
 x_operand: bytes "operand count\0"
-x_range: bytes "an immediate in 0..255\0"
+x_range: bytes "an immediate in range, or a scale of 1, 2, 4 or 8\0"
 x_order: bytes "unit/entry/text/data order\0"
 x_one_target: bytes "a single target line\0"
 x_after_unit: bytes "target directly after unit\0"

@@ -381,6 +381,35 @@ start:
 end
 end
 EOF
+fixture "$TMP/n-scale.indus" <<'EOF'
+unit n
+entry start
+text
+start:
+  mov eax, [ebx+tab+ecx*3]
+  ret
+data
+tab: zero 8
+end
+end
+EOF
+expect_err "a scale of 3 -- the verifier knows 1, 2, 4 and 8" "$TMP/n-scale.indus" E_RANGE
+fixture "$TMP/n-sib.ok.indus" <<'EOF'
+unit n
+entry start
+text
+start:
+  mov eax, [ebx+tab+ecx*4]
+  ret
+data
+tab: zero 8
+end
+end
+EOF
+"$CC" < "$TMP/n-sib.ok.indus" > /dev/null 2> "$TMP/n-sib.err"
+eq "but [ebx+label+reg*4] passes the verifier" "$?" "0"
+eq "with nothing on stderr" "$(wc -c < "$TMP/n-sib.err" | tr -d ' ')" "0"
+
 expect_err "int 256 -- the immediate range is enforced" "$TMP/n-int256.indus" E_RANGE
 
 fixture "$TMP/n-intneg.indus" <<'EOF'
