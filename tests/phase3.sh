@@ -207,10 +207,10 @@ err_case "label plus index off ebx" "$(printf "$HDR"; printf '  mov eax, [ecx+ta
 err_case "scale in the label form" "$(printf "$HDR"; printf '  mov eax, [ebx+tab+eax*5]\n'; printf "$END"; printf 'data\ntab: zero 8\nend\n')" E_OPERAND
 
 # cap boundaries: the same table sizes must trip in both stages
-awk 'BEGIN{ printf "unit u\nentry start\ntext\nstart:\n"; for(i=0;i<1100;i++) printf "L%d: nop\n", i; printf "end\nend\n" }' > "$TMP/many.indus"
-err_case "more than 1024 labels" "$(cat "$TMP/many.indus")" E_TABLE_FULL
+awk 'BEGIN{ printf "unit u\nentry start\ntext\nstart:\n"; for(i=0;i<1600;i++) printf "L%d: nop\n", i; printf "end\nend\n" }' > "$TMP/many.indus"
+err_case "more than 1536 labels" "$(cat "$TMP/many.indus")" E_TABLE_FULL
 
-awk 'BEGIN{ printf "unit u\nentry start\ntext\nstart:\n"; for(i=0;i<16400;i++) printf "  nop\n"; printf "end\nend\n" }' > "$TMP/big.indus"
+awk 'BEGIN{ printf "unit u\nentry start\ntext\nstart:\n"; for(i=0;i<20500;i++) printf "  nop\n"; printf "end\nend\n" }' > "$TMP/big.indus"
 err_case "text section overflow" "$(cat "$TMP/big.indus")" E_TEXT_FULL
 
 # ------------------------------------------------------------- 4. the fixpoint

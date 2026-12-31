@@ -11,26 +11,26 @@ text
 # per program, so the compiler depends on no file, no seed image and no host
 # tool at run time.
 #
-# Memory: the source (131072), the .text image (16384), the .data image
+# Memory: the source (131072), the .text image (20480), the .data image
 # (32768) and the 512-byte PE header all live on the stack; ebp holds the
 # source base, ebx is ImageBase, esi is the parse cursor.
 # =============================================================================
 
 start:
-  sub esp, 259328
+  sub esp, 302336
   mov ebp, esp
   mov eax, ebp
   add eax, 131072
   mov [ebx+txp], eax
-  add eax, 16384
+  add eax, 20480
   mov [ebx+dtp], eax
   add eax, 32768
   mov [ebx+hbp], eax
   add eax, 512
   mov [ebx+labp], eax
-  add eax, 20480
+  add eax, 30720
   mov [ebx+fxp], eax
-  add eax, 57344
+  add eax, 86016
   mov [ebx+idbp], eax
   add eax, 160
   mov [ebx+zbp], eax
@@ -87,7 +87,7 @@ readdone:
 # eb: al -> text image; ed: eax -> text image; db/dd: the same for .data
 eb:
   mov ecx, [ebx+txl]
-  cmp ecx, 16384
+  cmp ecx, 20480
   jae err_full
   mov edi, [ebx+txp]
   add edi, ecx
@@ -98,7 +98,7 @@ eb:
 
 ed:
   mov ecx, [ebx+txl]
-  cmp ecx, 16384
+  cmp ecx, 20480
   jae err_full
   mov edi, [ebx+txp]
   add edi, ecx
@@ -444,7 +444,7 @@ lab_add:
   cmp eax, 1
   je err_dup
   mov edx, [ebx+labcnt]
-  cmp edx, 1024
+  cmp edx, 1536
   jae err_many
   imul edi, edx, 20
   mov ecx, [ebx+labp]
@@ -562,7 +562,7 @@ fix_add:
   mov [ebx+tmpb], eax
   call local_ref
   mov edx, [ebx+nfix]
-  cmp edx, 2048
+  cmp edx, 3072
   jae err_many
   imul edi, edx, 28
   mov ecx, [ebx+fxp]
@@ -617,7 +617,7 @@ fix_apply:
   # text-relative offset, not a comparison against the base.
   mov edx, eax
   sub edx, [ebx+trva]
-  cmp edx, 16384
+  cmp edx, 20480
   jae 4f
   mov eax, edx
   sub eax, ecx
@@ -2110,7 +2110,7 @@ prep_entry:
   jmp err_noentry
 1: mov edx, eax
   sub edx, [ebx+trva]
-  cmp edx, 16384
+  cmp edx, 20480
   jae err_entrydata
   mov [ebx+entryrva], eax
   ret

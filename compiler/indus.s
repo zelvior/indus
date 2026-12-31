@@ -78,9 +78,9 @@
     .set SYS_read,  3
     .set SYS_write, 4
 
-    .set MAXTEXT,   0x4000
-    .set MAXLABELS, 1024
-    .set MAXFIXUPS, 2048
+    .set MAXTEXT,   0x5000
+    .set MAXLABELS, 1536
+    .set MAXFIXUPS, 3072
     .set MAXDATA,   0x8000
     .set MAXSRC,    0x20000
     .set ELFBASE,   0x08048000
@@ -2621,7 +2621,7 @@ entryname:  .space 16
 numbuf:     .space 16
 labels:     .space MAXLABELS*20
 fixups:     .space MAXFIXUPS*28
-textbuf:    .space 16384
+textbuf:    .space MAXTEXT
 databuf:    .space 32768
 outbuf:     .space 2048
 srcbuf:     .space 131072

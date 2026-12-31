@@ -252,8 +252,8 @@ printf '%s\n' $SUBSET | sort > "$TMP/subset.txt"
 insn_lines stage3/lang.indus | sort -u > "$TMP/st3.mn"
 eq "the language compiler still uses nothing outside the 29-mnemonic subset" \
    "$(comm -23 "$TMP/st3.mn" "$TMP/subset.txt" | tr '\n' ' ')" ""
-eq "and its instruction count is unchanged at 3030" \
-   "$(insn_lines stage3/lang.indus | wc -l | tr -d ' ')" "3030"
+eq "and its instruction count is 3400" \
+   "$(insn_lines stage3/lang.indus | wc -l | tr -d ' ')" "3400"
 eq "seed2 still refuses the nine non-CORE mnemonics" \
    "$(grep -c 'k_\(and\|cdq\|idiv\|int\|jg\|movsx\|nop\|not\|test\): bytes' bootstrap/seed2.indus)" "0"
 eq "and it still assembles stage1 to the shipped stage-1 image" \
@@ -288,6 +288,346 @@ eq "the loop with a call in it prints the same on pe32" \
    "$("$LD" "$TMP/run.exe" 2>/dev/null | tr -d '\r' | tr '\n' '|')" "0| 1| 4| 9| 16| 10|"
 eq "and on elf32" \
    "$("$TMP/run.elf" 2>/dev/null | tr -d '\r' | tr '\n' '|')" "0| 1| 4| 9| 16| 10|"
+
+section "6. 8.2: the cache across a call, in the emitted assembly"
+
+# build_both <name>: compile $TMP/<name>.lang to both containers
+build_both() {
+    "$LD" "$LANGEXE" < "$TMP/$1.lang" > "$TMP/$1.asm" 2>"$TMP/$1.err" || return 1
+    "$LD" "$ASM" < "$TMP/$1.asm" > "$TMP/$1.exe" 2>>"$TMP/$1.err" || return 1
+    { printf 'target linux;\n'; cat "$TMP/$1.lang"; } > "$TMP/$1.elf.lang"
+    "$LD" "$LANGEXE" < "$TMP/$1.elf.lang" > "$TMP/$1.elf.asm" 2>>"$TMP/$1.err" || return 1
+    ./bootstrap/indus < "$TMP/$1.elf.asm" > "$TMP/$1.elf" 2>>"$TMP/$1.err" || return 1
+    chmod +x "$TMP/$1.elf"
+}
+# asm <name>: the pe assembly with the CRs gone, so grep can anchor on $
+asm_text() { tr -d '\r' < "$TMP/$1.asm"; }
+# both containers must print <want>, with | between the lines
+both_say() {                 # <name> <want>
+    pe=$("$LD" "$TMP/$1.exe" 2>/dev/null | tr -d '\r' | tr '\n' '|')
+    el=$("$TMP/$1.elf" 2>/dev/null | tr -d '\r' | tr '\n' '|')
+    eq "$1 [pe32]" "$pe" "$2"
+    eq "$1 [elf32]" "$el" "$2"
+}
+
+# two cached variables, one of them written by the call: the classic shape
+cat > "$TMP/two.lang" <<'EOF'
+fn step(k) {
+  return k + 2;
+}
+let i = 0;
+let k = 0;
+while i < 5 {
+  k = step(k);
+  i = i + 1;
+}
+print k;
+EOF
+build_both two && ok "the two-variable fixture assembles for both targets" \
+    || no "the two-variable fixture assembles for both targets"
+both_say two "10|"
+eq "the loop head loads each cache once" \
+   "$(asm_text two | grep -c '^  mov esi, \[ebx+v_k\]$')" "2"
+eq "the cache in esi is stored back before the call" \
+   "$(asm_text two | grep -c '^  mov \[ebx+v_k\], esi$')" "2"
+eq "the cache in edi is stored back before the call" \
+   "$(asm_text two | grep -c '^  mov \[ebx+v_i\], edi$')" "2"
+eq "and both are reloaded after it" \
+   "$(asm_text two | sed -n '/call p_step/,/jmp L3/p' | grep -c '^  mov \(esi\|edi\), \[')" "2"
+eq "the counter never goes back to memory as a load" \
+   "$(asm_text two | grep -c '^  mov eax, \[ebx+v_i\]$')" "0"
+
+# a loop with no call pays for no spill at all: one store, at the loop exit
+cat > "$TMP/nocall.lang" <<'EOF'
+let i = 0;
+let s = 0;
+while i < 5 {
+  s = s + i;
+  i = i + 1;
+}
+print s;
+EOF
+build_both nocall && ok "the call-free fixture assembles for both targets" \
+    || no "the call-free fixture assembles for both targets"
+both_say nocall "10|"
+eq "a loop with no call stores each cache back exactly once" \
+   "$(asm_text nocall | sed -n '/^L1:/,/^L2:/p' | grep -c '^  mov \[ebx+v_.\], \(esi\|edi\)$')" "0"
+eq "and does it at the exit" \
+   "$(asm_text nocall | sed -n '/^L2:/,/^p_mul:/p' | grep -c '^  mov \[ebx+v_.\], \(esi\|edi\)$')" "2"
+eq "and reloads it never" \
+   "$(asm_text nocall | sed -n '/^L1:/,/^L2:/p' | grep -c '^  mov esi, \[')" "0"
+
+# print and print "text" inside a promoted loop
+cat > "$TMP/printloop.lang" <<'EOF'
+let i = 0;
+while i < 3 {
+  print "tick";
+  print i;
+  i = i + 1;
+}
+EOF
+build_both printloop && ok "the print fixture assembles for both targets" \
+    || no "the print fixture assembles for both targets"
+both_say printloop "tick0|tick1|tick2|"
+eq "a string print stores the cache back before it loads edi" \
+   "$(asm_text printloop | sed -n '/^L1:/,/^L2:/p' | grep -c '^  mov \[ebx+v_i\], esi$')" "2"
+eq "and the reloads follow the calls" \
+   "$(asm_text printloop | sed -n '/^L1:/,/^L2:/p' | grep -c '^  mov esi, \[ebx+v_i\]$')" "2"
+
+# a return out of a promoted loop inside a function stores the cache back first
+cat > "$TMP/retloop.lang" <<'EOF'
+fn f(n) {
+  let i = 0;
+  while i < n {
+    i = i + 1;
+    return i * 10;
+  }
+  return 0;
+}
+print f(3);
+EOF
+build_both retloop && ok "the return-in-loop fixture assembles for both targets" \
+    || no "the return-in-loop fixture assembles for both targets"
+both_say retloop "10|"
+eq "a return from a promoted loop stores the local back before jumping" \
+   "$(asm_text retloop | sed -n '/^L3:/,/^L4:/p' | grep -c '^  mov \[ebp-4\], esi$')" "1"
+eq "and the jump that follows is the epilogue" \
+   "$(asm_text retloop | sed -n '/^L3:/,/^L4:/p' | grep -c '^  jmp L2$')" "1"
+
+# the promotion still refuses what it cannot keep coherent
+cat > "$TMP/refuse.lang" <<'EOF'
+let i = 0;
+while i < 3 {
+  while i < 2 { i = i + 1; }
+  i = i + 1;
+}
+print i;
+EOF
+build_both refuse && ok "a nested loop still compiles" || no "a nested loop still compiles"
+both_say refuse "3|"
+eq "the outer loop of a nest is not promoted" \
+   "$(asm_text refuse | sed -n '/^start:/,/^p_mul:/p' | grep -c '^  mov esi, \[')" "1"
+
+section "7. the cache across a call: the programs a user writes"
+
+cat > "$TMP/fib.lang" <<'EOF'
+fn fib(n) {
+  if n < 2 { return n; }
+  return fib(n - 1) + fib(n - 2);
+}
+print fib(20);
+EOF
+build_both fib && both_say fib "6765|"
+cat > "$TMP/fact.lang" <<'EOF'
+fn fact(n) {
+  if n < 2 { return 1; }
+  return n * fact(n - 1);
+}
+print fact(10);
+EOF
+build_both fact && both_say fact "3628800|"
+cat > "$TMP/mutual.lang" <<'EOF'
+fn odd(n) {
+  if n == 0 { return 0; }
+  return even(n - 1);
+}
+fn even(n) {
+  if n == 0 { return 1; }
+  return odd(n - 1);
+}
+print even(10);
+print odd(7);
+EOF
+build_both mutual && both_say mutual "1|1|"
+cat > "$TMP/nest.lang" <<'EOF'
+fn sq(x) { return x * x; }
+fn quad(x) { return sq(sq(x)); }
+print quad(3);
+EOF
+build_both nest && both_say nest "81|"
+cat > "$TMP/sumloop.lang" <<'EOF'
+fn sq(x) { return x * x; }
+fn sum(n) {
+  let s = 0;
+  let i = 1;
+  while i <= n { s = s + sq(i); i = i + 1; }
+  return s;
+}
+print sum(10);
+EOF
+build_both sumloop && both_say sumloop "385|"
+
+# an out-of-range index in a promoted loop is still the same trap
+cat > "$TMP/trap.lang" <<'EOF'
+let a[4];
+let i = 0;
+while i < 6 {
+  a[i] = i;
+  i = i + 1;
+}
+print 0;
+EOF
+build_both trap && ok "the trapping loop assembles for both targets" \
+    || no "the trapping loop assembles for both targets"
+"$LD" "$TMP/trap.exe" > "$TMP/trap.pe.out" 2>/dev/null; rcp=$?
+"$TMP/trap.elf" > "$TMP/trap.elf.out" 2>/dev/null; rce=$?
+eq "an index trap in a promoted loop exits 3 on pe32" "$rcp" "3"
+eq "and exits 3 on elf32" "$rce" "3"
+eq "pe32 prints the trap message" "$(tr -d '\r' < "$TMP/trap.pe.out")" \
+   "indus: array index out of bounds"
+eq "elf32 prints the same message" "$(tr -d '\r' < "$TMP/trap.elf.out")" \
+   "indus: array index out of bounds"
+
+section "8. 8.3: array parameters"
+
+# fn f(a[], n) -- the descriptor is a hidden pointer plus the declared length,
+# pushed length-first so the callee reads the pointer at [ebp+off] and the
+# length at [ebp+off+4] (docs/PHASE8.md 3).
+cat > "$TMP/par.lang" <<'EOF'
+fn g(a[], n) {
+  a[0] = 7;
+  return a[0] + n;
+}
+let b[4];
+print g(b, 2);
+EOF
+build_both par && ok "an array parameter assembles for both targets" \
+    || no "an array parameter assembles for both targets" "$(head -1 "$TMP/par.err" 2>/dev/null)"
+both_say par "9|"
+eq "the caller pushes the length, then the pointer" \
+   "$(asm_text par | sed -n '/^L1:/,/call p_g/p' | grep -c '^  push eax$')" "3"
+eq "the callee reads the pointer out of the frame" \
+   "$(asm_text par | sed -n '/^p_g:/,/^L2:/p' | grep -c '^  mov esi, \[ebp+12\]$')" "2"
+eq "and checks the index against the length beside it" \
+   "$(asm_text par | sed -n '/^p_g:/,/^L2:/p' | grep -c '^  cmp eax, \[ebp+16\]$')" "2"
+eq "the frame is cleaned up for three words, not two arguments" \
+   "$(asm_text par | grep -c '^  add esp, 12$')" "1"
+
+# recursion over the same array: every frame gets its own descriptor slots
+cat > "$TMP/recpar.lang" <<'EOF'
+fn sum(a[], n) {
+  if n == 0 { return 0; }
+  return a[n - 1] + sum(a, n - 1);
+}
+let b[5];
+b[0] = 1; b[1] = 2; b[2] = 3; b[3] = 4; b[4] = 5;
+print sum(b, 5);
+EOF
+build_both recpar && both_say recpar "15|"
+
+# a descriptor passed straight on to another function
+cat > "$TMP/chain.lang" <<'EOF'
+fn inner(a[], n) {
+  return a[0] + n;
+}
+fn outer(a[], n) {
+  return inner(a, n) * 2;
+}
+let b[3];
+b[0] = 10;
+print outer(b, 5);
+EOF
+build_both chain && both_say chain "30|"
+
+# a local array as the argument, and a loop over an array parameter
+cat > "$TMP/locpar.lang" <<'EOF'
+fn fill(a[], n) {
+  let i = 0;
+  while i < n { a[i] = i * i; i = i + 1; }
+  return 0;
+}
+fn total(a[], n) {
+  let i = 0;
+  let s = 0;
+  while i < n { s = s + a[i]; i = i + 1; }
+  return s;
+}
+fn f() {
+  let c[4];
+  let z = fill(c, 4);
+  return total(c, 4);
+}
+print f();
+EOF
+build_both locpar && both_say locpar "14|"
+eq "a loop over an array parameter is not promoted (every access reloads esi)" \
+   "$(asm_text locpar | sed -n '/^p_total:/,/^p_f:/p' | grep -c '^  mov esi, \[ebp+12\]$')" "1"
+
+# the bounds check is the runtime length, so an index one past the caller's
+# length traps even though the parameter declares no length of its own
+cat > "$TMP/partrap.lang" <<'EOF'
+fn get(a[], i) {
+  return a[i];
+}
+let b[3];
+print get(b, 3);
+EOF
+build_both partrap && ok "the trapping parameter fixture assembles for both targets" \
+    || no "the trapping parameter fixture assembles for both targets"
+"$LD" "$TMP/partrap.exe" > "$TMP/partrap.pe.out" 2>/dev/null; rcp=$?
+"$TMP/partrap.elf" > "$TMP/partrap.elf.out" 2>/dev/null; rce=$?
+eq "an index at the caller's length traps on pe32" "$rcp" "3"
+eq "and on elf32" "$rce" "3"
+cat > "$TMP/parneg.lang" <<'EOF'
+fn get(a[], i) {
+  return a[i];
+}
+let b[3];
+print get(b, 0 - 1);
+EOF
+build_both parneg && ok "the negative-index fixture assembles" || no "the negative-index fixture assembles"
+"$LD" "$TMP/parneg.exe" > /dev/null 2>&1; eq "a negative index traps on pe32" "$?" "3"
+"$TMP/parneg.elf" > /dev/null 2>&1; eq "and on elf32" "$?" "3"
+
+# the four refusals, each with a code, a line and the name it was given
+refuse() {                    # <name> <expected code> <source> <expected> <actual>
+    printf '%s' "$3" > "$TMP/r.lang"
+    if "$LD" "$LANGEXE" < "$TMP/r.lang" > /dev/null 2> "$TMP/r.err"; then
+        no "$1 is refused" "it compiled"
+        return
+    fi
+    eq "$1: code" "$(sed -n 's/.*"code":"\([A-Z_]*\)".*/\1/p' "$TMP/r.err")" "$2"
+    eq "$1: expected" "$(sed -n 's/.*"expected":"\([^"]*\)".*/\1/p' "$TMP/r.err")" "$4"
+    eq "$1: actual" "$(sed -n 's/.*"actual":"\([^"]*\)".*/\1/p' "$TMP/r.err")" "$5"
+}
+refuse "a scalar passed as an array" E_SCALAR_ARG 'fn f(a[], n) {
+  return n;
+}
+let x = 1;
+print f(x, 2);
+' "an array argument" "x"
+refuse "an array passed as a scalar" E_ARRAY_ARG 'fn g(x) {
+  return x;
+}
+let b[3];
+print g(b);
+' "a scalar argument" "b"
+refuse "an array used as a value" E_ARRAY_VALUE 'let b[3];
+print b;
+' "a scalar value" "b"
+refuse "the wrong number of arguments" E_ARITY 'fn f(a[], n) {
+  return n;
+}
+let b[3];
+print f(b);
+' "the declared arity" "f"
+
+# the example that migrates: sort.lang sorts through array parameters and says
+# exactly what it said before
+cat > "$TMP/sort.lang" <<'EOF'
+EOF
+{ printf 'target linux;\n'; cat examples/lang/sort.lang; } > "$TMP/sortpe.lang"
+"$LD" "$LANGEXE" < examples/lang/sort.lang > "$TMP/sort.asm" 2>/dev/null
+"$LD" "$ASM" < "$TMP/sort.asm" > "$TMP/sort.exe" 2>/dev/null
+"$LD" "$LANGEXE" < "$TMP/sortpe.lang" > "$TMP/sort.elf.asm" 2>/dev/null
+./bootstrap/indus < "$TMP/sort.elf.asm" > "$TMP/sort.elf" 2>/dev/null
+chmod +x "$TMP/sort.elf"
+eq "sort.lang sorts through array parameters on pe32" \
+   "$("$LD" "$TMP/sort.exe" 2>/dev/null | tr -d '\r' | tr '\n' '|')" \
+   "1| 3| 4| 7| 11| 19| 23| 42| 56| 88| |"
+eq "and says the same on elf32" \
+   "$("$TMP/sort.elf" 2>/dev/null | tr -d '\r' | tr '\n' '|')" \
+   "1| 3| 4| 7| 11| 19| 23| 42| 56| 88| |"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

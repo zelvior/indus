@@ -76,7 +76,7 @@ SEED2_TEXT_VMA=0x410000
 # the nine mnemonics the full assembler carries and CORE does not
 CUT="and cdq idiv int jg movsx nop not test"
 # legacy rung: frozen, out of the path, still rebuildable
-FLOOR_SRC_SHA=77596a5a8663127cf65ba77f1429aabb269c2d90781debae9d9d4a28842cd14d
+FLOOR_SRC_SHA=8078caa76b3fa73e09856c2cc9070a0a837b89a390e36dd06b93dda0c7978f75
 FLOOR_SRC_LINES=2638
 FLOOR_ERRCODES=18
 FLOOR_SIZE=21896

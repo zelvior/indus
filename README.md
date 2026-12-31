@@ -111,14 +111,14 @@ block the i386/XP goal.
 
 | Item | Value |
 |---|---|
-| `compiler/indus` | 19 292-byte stage-1 compiler — ELF32 i386, static, **no libc** |
+| `compiler/indus` | 21 896-byte stage-1 compiler — ELF32 i386, static, **no libc** |
 | source | `compiler/indus.s`, 43 721 bytes of i386 assembly (1887 lines) |
 | input | Indus assembly subset on stdin (labels, 31 instruction forms, `bytes`/`dword`) |
 | output | i386 PE32 executable on stdout (1 536 B small, 2 048 B with data, more pages as code grows), byte-reproducible |
 | sections | `.text` RX at `0x10000`, `.idata` RW at `0x2000`, `.data` RW at `0x3000` (only when the program has data) |
 | container | `seed.exe`'s validated header + a 4-import `.idata`; entry point, section sizes and raw pointers computed per program |
 | imports | `GetStdHandle`, `WriteFile`, `ExitProcess`, `ReadFile` — the four a compiler needs |
-| limits | 16 KiB of code, 32 KiB of data, 1024 labels, 2048 fixups, 131 064 B of source |
+| limits | 16 KiB of code, 32 KiB of data, 1 536 labels, 3 072 fixups, 131 064 B of source |
 | errors | 12 codes, single-line JSON on stderr, exit 2, no partial output |
 | tests | `sh tests/phase1.sh` → **154 passed, 0 failed** |
 | memory | compiler completes with address space capped at **512 KiB**, asserted by the suite |

@@ -547,6 +547,21 @@ jn_loop:
 
 # e_undefvar / e_dupvar / e_kind / e_undeffn / e_dupfn / e_arity / e_return /
 # e_frame / e_locals / e_strs / e_syntax / e_expr / e_namlong are the codes.
+err_arrayval:
+  lea ecx, [ebx+e_arrayval]
+  lea edx, [ebx+x_scalval]
+  lea esi, [ebx+namebuf]
+  call fail_json
+err_arrayarg:
+  lea ecx, [ebx+e_arrayarg]
+  lea edx, [ebx+x_scalarg]
+  lea esi, [ebx+namebuf]
+  call fail_json
+err_scalararg:
+  lea ecx, [ebx+e_scalararg]
+  lea edx, [ebx+x_arrarg]
+  lea esi, [ebx+namebuf]
+  call fail_json
 err_undefvar:
   lea ecx, [ebx+e_undefvar]
   lea edx, [ebx+x_declared]
@@ -768,9 +783,42 @@ fn_declare:
   pop edi
   mov eax, [ebx+nparams]
   mov [edi+16], eax
+  push edi
+  call parmask
+  pop edi
+  mov [edi+20], eax
   mov eax, [ebx+nfn]
   inc eax
   mov [ebx+nfn], eax
+  ret
+
+# parmask: a bit per parameter, set when that parameter is an array
+parmask:
+  mov eax, 0
+  mov ecx, 0
+pm_loop:
+  cmp ecx, [ebx+nparams]
+  jae pm_done
+  push ecx
+  push eax
+  mov eax, ecx
+  imul eax, eax, 4
+  lea edi, [ebx+parkind]
+  add edi, eax
+  mov eax, [edi]
+  cmp eax, 0
+  pop eax
+  pop ecx
+  je pm_next
+  push ecx
+  mov edx, 1
+  shl edx, cl
+  or eax, edx
+  pop ecx
+pm_next:
+  inc ecx
+  jmp pm_loop
+pm_done:
   ret
 
 # call_add: callee + argn + the current line -> the call table. Calls are checked
@@ -1283,7 +1331,7 @@ gp_name:
   cmp eax, -1
   je us_s_late
   cmp eax, 0
-  jne err_kind
+  jne err_arrayval
   jmp us_s_done
 us_s_late:
   mov [ebx+usekind], 0
@@ -1329,6 +1377,8 @@ ul_a_late:
   call use_add
 ul_a_done:
   call save_idx
+  lea esi, [ebx+idxbuf]
+  call set_addr
   call arrlen
   push eax                  # the element count, safe across the index parse
   call adv
@@ -1336,7 +1386,15 @@ ul_a_done:
   mov edx, 93
   call expect
   pop eax
+  cmp eax, -1
+  je gl_par
   call bche
+  jmp gl_addr
+gl_par:
+  lea esi, [ebx+idxbuf]
+  call set_addr
+  call bchp
+gl_addr:
   lea esi, [ebx+idxbuf]
   call set_addr
   mov [ebx+abkind], 0
@@ -1360,6 +1418,22 @@ gpn_loaded:
 # `mov esi, ebp` then `sub esi, <frame bytes>`.  The subset's lea only takes
 # [ebx+label], and the new form is defined for a base of ebx.
 abase:
+  call findpar
+  cmp eax, 0
+  je ab_local
+  # an array parameter: its frame slot holds the pointer the caller passed
+  lea esi, [ebx+r_lesi]
+  call puts
+  lea esi, [ebx+r_ebpp]
+  call puts
+  mov eax, [ebx+tmp4]
+  call putnum
+  lea esi, [ebx+r_rb]
+  call puts
+  call nl
+  mov eax, 0
+  ret
+ab_local:
   call findlocal
   cmp eax, 0
   je ab_glob
@@ -1391,6 +1465,47 @@ ab_glob_store:
   lea esi, [ebx+r_sibst]
   call eline
   mov eax, 1
+  ret
+
+# findpar: addrname -> eax = 1 when the name is an array parameter, with its
+# pointer slot in tmp4, or 0.  The distinguishing flag is loctab+28, which
+# add_local records; a plain local array and a `let` both leave it 0.
+findpar:
+  mov eax, [ebx+infn]
+  cmp eax, 0
+  je fp_none
+  mov [ebx+tmp5], 0
+fp_loop:
+  mov ecx, [ebx+tmp5]
+  cmp ecx, [ebx+loccnt]
+  jae fp_none
+  mov eax, ecx
+  imul eax, eax, 32
+  lea edi, [ebx+loctab]
+  add edi, eax
+  mov eax, [edi+28]
+  cmp eax, 0
+  je fp_next
+  push ecx
+  push edi
+  lea esi, [ebx+addrname]
+  call scmp
+  pop edi
+  pop ecx
+  cmp eax, 0
+  jne fp_yes
+fp_next:
+  mov ecx, [ebx+tmp5]
+  inc ecx
+  mov [ebx+tmp5], ecx
+  jmp fp_loop
+fp_yes:
+  mov eax, [edi+16]
+  mov [ebx+tmp4], eax
+  mov eax, 1
+  ret
+fp_none:
+  mov eax, 0
   ret
 
 # findlocal looks addrname up in the local table and returns 1 when it is there,
@@ -1439,6 +1554,7 @@ gp_call:
   call scopy
   call adv
   mov [ebx+argn], 0
+  mov [ebx+argw], 0
 gc_loop:
   call skipws
   call peek
@@ -1446,11 +1562,48 @@ gc_loop:
   je gc_args_done
   mov eax, [ebx+argn]
   mov [ebx+argsv], eax
+  mov eax, [ebx+argw]
+  mov [ebx+argws], eax
+  call try_array_arg
+  cmp eax, 0
+  je gc_scalar
+  # a bare array name: the callee must want it, and only pass 2 can say
+  mov eax, [ebx+dry]
+  cmp eax, 0
+  jne gc_arr_nop
+  call cv_is_array
+  cmp eax, 0
+  je err_arrayarg
+  call arg_pushes
+gc_arr_nop:
+  mov eax, [ebx+argsv]
+  mov [ebx+argn], eax
+  mov eax, [ebx+argws]
+  mov [ebx+argw], eax
+  mov eax, [ebx+argw]
+  add eax, 2
+  mov [ebx+argw], eax
+  jmp gc_count
+gc_scalar:
+  mov eax, [ebx+dry]
+  cmp eax, 0
+  jne gc_plain
+  call cv_is_array
+  cmp eax, 0
+  jne err_scalararg
+gc_plain:
   call genor
   mov eax, [ebx+argsv]
   mov [ebx+argn], eax
+  mov eax, [ebx+argws]
+  mov [ebx+argw], eax
   lea esi, [ebx+r_push]
   call eline
+  mov eax, [ebx+argw]
+  inc eax
+  mov [ebx+argw], eax
+  jmp gc_count
+gc_count:
   mov eax, [ebx+argn]
   inc eax
   mov [ebx+argn], eax
@@ -1466,12 +1619,14 @@ gc_no_comma:
 gc_args_done:
   call adv
   call call_add
+  call spill_re
   lea esi, [ebx+r_callp]
   call puts
   lea esi, [ebx+callee]
   call puts
   call nl
-  mov eax, [ebx+argn]
+  call reload_re
+  mov eax, [ebx+argw]
   cmp eax, 0
   je gc_ret
   imul eax, eax, 4
@@ -1482,6 +1637,153 @@ gc_ret:
 
 gp_err:
   jmp err_expr
+
+# cv_is_array: eax = 1 when the argument at argn is an array parameter of the
+# callee.  Only the emitting pass asks, because only it knows what to push.
+cv_is_array:
+  lea esi, [ebx+callee]
+  call fkq
+  cmp eax, -1
+  je cva_no
+  imul eax, eax, 24
+  lea edi, [ebx+ftab]
+  add edi, eax
+  mov eax, [edi+20]
+  mov ecx, [ebx+argn]
+  shr eax, cl
+  mov edx, eax
+  shl edx, 31
+  shr edx, 31
+  mov eax, edx
+  ret
+cva_no:
+  mov eax, 0
+  ret
+
+# pushnum: eax -> `mov eax, <n>` then `push eax`
+pushnum:
+  push eax
+  lea esi, [ebx+r_mov_eax]
+  call puts
+  pop eax
+  call putnum
+  call nl
+  lea esi, [ebx+r_push]
+  call eline
+  ret
+
+# try_array_arg: eax = 1 when the argument at the cursor is a bare name that
+# names a declared array, and the cursor has been moved past it.  Both passes
+# take this branch, so the two parses agree; only the emitting pass then asks
+# what the callee wants.  Anything else puts the cursor back and returns 0.
+try_array_arg:
+  call skipws
+  call peek
+  mov ecx, eax
+  cmp ecx, 95
+  je taa_try
+  cmp ecx, 48
+  jb taa_no
+  cmp ecx, 57
+  jbe taa_try
+  cmp ecx, 65
+  jb taa_no
+  cmp ecx, 90
+  jbe taa_try
+  cmp ecx, 97
+  jb taa_no
+  cmp ecx, 122
+  ja taa_no
+taa_try:
+  mov eax, [ebx+pos]
+  mov [ebx+tapos], eax
+  call readname
+  call skipws
+  call peek
+  cmp eax, 44
+  je taa_name
+  cmp eax, 41
+  jne taa_back
+taa_name:
+  call lkvar
+  cmp eax, 1
+  jne taa_back
+  lea esi, [ebx+namebuf]
+  call set_addr
+  mov eax, 1
+  ret
+taa_back:
+  mov eax, [ebx+tapos]
+  mov [ebx+pos], eax
+taa_no:
+  mov eax, 0
+  ret
+
+# arg_pushes: addrname is an array and the callee wants the descriptor.  The
+# push order is fixed here and in docs/PHASE8.md 3: the length first, then the
+# pointer, which leaves the pointer at [ebp+off] and the length at [ebp+off+4].
+arg_pushes:
+  call findpar
+  cmp eax, 0
+  jne ap_par
+  call findlocal
+  cmp eax, 0
+  je ap_glob
+  # a local array: a constant length and a frame address
+  call arrlen
+  call pushnum
+  lea esi, [ebx+r_moveaxebp]
+  call eline
+  lea esi, [ebx+r_subeax]
+  call puts
+  mov eax, [ebx+tmp4]
+  neg eax
+  call putnum
+  call nl
+  lea esi, [ebx+r_push]
+  call eline
+  ret
+ap_glob:
+  call arrlen
+  call pushnum
+  lea esi, [ebx+r_leaeax]
+  call puts
+  lea esi, [ebx+r_ebx]
+  call puts
+  lea esi, [ebx+addrname]
+  call puts
+  lea esi, [ebx+r_rb]
+  call puts
+  call nl
+  lea esi, [ebx+r_push]
+  call eline
+  ret
+ap_par:
+  # an array parameter passing its own descriptor on: length, then pointer
+  lea esi, [ebx+r_ldv]
+  call puts
+  lea esi, [ebx+r_ebpp]
+  call puts
+  mov eax, [ebx+tmp4]
+  add eax, 4
+  call putnum
+  lea esi, [ebx+r_rb]
+  call puts
+  call nl
+  lea esi, [ebx+r_push]
+  call eline
+  lea esi, [ebx+r_ldv]
+  call puts
+  lea esi, [ebx+r_ebpp]
+  call puts
+  mov eax, [ebx+tmp4]
+  call putnum
+  lea esi, [ebx+r_rb]
+  call puts
+  call nl
+  lea esi, [ebx+r_push]
+  call eline
+  ret
 
 # --------------------------------------------------- right operand in ecx ---
 # The right operand of a binary operator used to go through the machine stack:
@@ -2687,6 +2989,8 @@ ua_a_done:
   lea esi, [ebx+destbuf]     # the array name, before the index parse reuses namebuf
   lea edi, [ebx+namebuf]
   call scopy
+  lea esi, [ebx+destbuf]
+  call set_addr
   call arrlen
   push eax
   call genor
@@ -2702,7 +3006,15 @@ ua_a_done:
   lea esi, [ebx+r_pop]
   call eline
   pop eax
+  cmp eax, -1
+  je as_par
   call bche
+  jmp as_addr
+as_par:
+  lea esi, [ebx+destbuf]
+  call set_addr
+  call bchp
+as_addr:
   lea esi, [ebx+destbuf]
   call set_addr
   mov [ebx+abkind], 1
@@ -2903,17 +3215,18 @@ pcnd_kw:
   lea edi, [ebx+k_print]
   call scmp
   cmp eax, 0
-  jne psc_bad
+  jne pcnd_ret
   lea esi, [ebx+nbuf]
   lea edi, [ebx+k_return]
   call scmp
   cmp eax, 0
-  jne psc_bad
+  jne pcnd_ret
   lea esi, [ebx+nbuf]
   lea edi, [ebx+k_while]
   call scmp
   cmp eax, 0
   jne psc_bad
+pcnd_ret:
   mov eax, [ebx+pcur]
   mov [ebx+psave2], eax
 pcnd_sp:
@@ -2960,7 +3273,7 @@ psc_loop:
   cmp eax, 125
   je psc_close
   cmp eax, 34
-  je psc_bad
+  je psc_str
   cmp eax, 40
   je psc_paren
   cmp eax, 91
@@ -2975,6 +3288,24 @@ psc_loop:
 psc_step:
   call promo_adv
   jmp psc_loop
+# a string literal only ever reaches the output through ps_print_str, which
+# stores the cache before it loads edi and reloads after the call
+psc_str:
+  call promo_adv
+psc_str_loop:
+  call promo_ch
+  cmp eax, 0
+  je psc_end
+  cmp eax, 34
+  je psc_str_done
+  cmp eax, 10
+  je psc_end
+  call promo_adv
+  jmp psc_str_loop
+psc_str_done:
+  call promo_adv
+  jmp psc_loop
+
 psc_open:
   mov eax, [ebx+pdepth]
   inc eax
@@ -3000,10 +3331,18 @@ psc_comm:
   call promo_adv
   jmp psc_comm
 psc_paren:
+  # A call inside the body is allowed: every call site stores the promoted
+  # variables back before the call and reloads them after, so a callee sees the
+  # current values and its changes to globals are not lost.  A local cannot be
+  # changed by a callee at all, and esi/edi are callee-saved by generated
+  # functions (docs/PHASE8.md 8.2), so the cache stays valid across the call.
   call promo_prev
   call promo_idc
   cmp eax, 0
-  jne psc_bad
+  jne psc_paren_ok
+  call promo_adv
+  jmp psc_loop
+psc_paren_ok:
   call promo_adv
   jmp psc_loop
 psc_brack:
@@ -3027,6 +3366,59 @@ psc_end:
   mov [ebx+pos], eax
   mov eax, [ebx+prline]
   mov [ebx+lineno], eax
+  ret
+
+# spill_re stores every promoted variable back to its memory slot, without
+# clearing the promotion: a call inside a promoted loop can change a global, so
+# the callee must be given the current value and the caller must take back
+# whatever the callee left.
+spill_re:
+  mov eax, [ebx+prn]
+  cmp eax, 0
+  je spr_ret
+  lea esi, [ebx+pr0n]
+  call set_addr
+  lea esi, [ebx+r_stv]
+  call puts
+  call put_addr
+  lea esi, [ebx+r_stve]
+  call eline
+  mov eax, [ebx+prn]
+  cmp eax, 1
+  jbe spr_ret
+  lea esi, [ebx+pr1n]
+  call set_addr
+  lea esi, [ebx+r_stv]
+  call puts
+  call put_addr
+  lea esi, [ebx+r_stvd]
+  call eline
+spr_ret:
+  ret
+
+# reload_re reads the promoted variables back after the call.
+reload_re:
+  mov eax, [ebx+prn]
+  cmp eax, 0
+  je rlr_ret
+  lea esi, [ebx+pr0n]
+  call set_addr
+  lea esi, [ebx+r_lesi]
+  call puts
+  call put_addr
+  lea esi, [ebx+r_rb]
+  call eline
+  mov eax, [ebx+prn]
+  cmp eax, 1
+  jbe rlr_ret
+  lea esi, [ebx+pr1n]
+  call set_addr
+  lea esi, [ebx+r_ledi]
+  call puts
+  call put_addr
+  lea esi, [ebx+r_rb]
+  call eline
+rlr_ret:
   ret
 
 promo_begin:
@@ -3170,8 +3562,10 @@ ps_print:
   cmp eax, 34
   je ps_print_str
   call genor
+  call spill_re
   lea esi, [ebx+r_callpr]
   call eline
+  call reload_re
   call expect_semi
   mov eax, 0
   ret
@@ -3183,6 +3577,7 @@ ps_print_str:
   mov [ebx+tmp3], eax
   inc eax
   mov [ebx+scnt], eax
+  call spill_re
   lea esi, [ebx+r_lds]
   call puts
   mov eax, [ebx+tmp3]
@@ -3191,6 +3586,7 @@ ps_print_str:
   call eline
   lea esi, [ebx+r_callps]
   call eline
+  call reload_re
   mov edx, 115
   call dputc
   mov eax, [ebx+tmp3]
@@ -3216,6 +3612,7 @@ ps_print_str:
 
 ps_exit:
   call genor
+  call spill_re
   lea esi, [ebx+r_push]
   call eline
   lea esi, [ebx+r_callx]
@@ -3232,6 +3629,7 @@ ps_return:
   jmp err_return
 pr_ok:
   call genor
+  call spill_re
   mov eax, [ebx+fnret]
   call jmp_lab
   call expect_semi
@@ -3319,6 +3717,7 @@ pf_ok:
   lea esi, [ebx+namebuf]
   lea edi, [ebx+fnname]
   call scopy
+  mov eax, 0
   mov [ebx+loccnt], 0
   mov [ebx+framepos], 0
   mov [ebx+nparams], 0
@@ -3335,6 +3734,27 @@ pf_ploop:
   mov eax, [ebx+nparams]
   cmp eax, 16
   jae ps_err
+  # a[] declares an array parameter: a hidden pointer plus the declared length,
+  # passed as two words (docs/PHASE8.md 3)
+  call skipws
+  call peek
+  cmp eax, 91
+  je pf_parr
+  mov eax, 0
+  jmp pf_pset
+pf_parr:
+  call adv
+  call skipws
+  mov edx, 93
+  call expect
+  mov eax, 1
+pf_pset:
+  mov ecx, [ebx+nparams]
+  imul ecx, ecx, 4
+  lea edi, [ebx+parkind]
+  add edi, ecx
+  mov [edi], eax
+  mov eax, [ebx+nparams]
   imul eax, eax, 16
   lea edi, [ebx+paramtab]
   add edi, eax
@@ -3360,17 +3780,33 @@ pf_pdone:
   call expect
   call fn_declare
   # give every parameter its stack offset, last argument nearest the return
-  mov [ebx+vi], 0
+  # address; an array parameter takes two slots, the pointer at the lower one
+  mov eax, [ebx+nparams]
+  mov [ebx+vi], eax
+  mov eax, 8
+  mov [ebx+tmp5], eax
 pf_off:
   mov ecx, [ebx+vi]
-  cmp ecx, [ebx+nparams]
-  jae pf_offdone
-  mov eax, [ebx+nparams]
-  dec eax
-  sub eax, ecx
-  imul eax, eax, 4
-  add eax, 8
+  cmp ecx, 0
+  je pf_offdone
+  dec ecx
+  mov [ebx+vi], ecx
+  mov eax, [ebx+tmp5]
   mov [ebx+tmp4], eax
+  imul ecx, ecx, 4
+  lea edi, [ebx+parkind]
+  add edi, ecx
+  mov eax, [edi]
+  mov [ebx+declkind], eax
+  mov [ebx+declsub], eax
+  mov ecx, [ebx+tmp5]
+  add ecx, 4
+  mov eax, [ebx+declkind]
+  cmp eax, 0
+  je pf_offone
+  add ecx, 4
+pf_offone:
+  mov [ebx+tmp5], ecx
   mov eax, [ebx+vi]
   imul eax, eax, 16
   lea esi, [ebx+paramtab]
@@ -3379,9 +3815,6 @@ pf_off:
   call scopy
   mov edx, [ebx+tmp4]
   call add_local
-  mov ecx, [ebx+vi]
-  inc ecx
-  mov [ebx+vi], ecx
   jmp pf_off
 pf_offdone:
   call newlabel
@@ -3552,6 +3985,8 @@ declare:
   push edx
   call scopy
   pop edx
+  mov eax, 0
+  mov [ebx+declsub], eax     # a let is never an array parameter
   call add_local
   mov ecx, [ebx+loccnt]
   dec ecx
@@ -3720,6 +4155,8 @@ add_local:
   mov [edi+16], edx
   mov eax, [ebx+declkind]
   mov [edi+20], eax
+  mov eax, [ebx+declsub]
+  mov [edi+28], eax
   mov eax, [ebx+loccnt]
   inc eax
   mov [ebx+loccnt], eax
@@ -3777,6 +4214,12 @@ scp_done:
 # undeclared name is the verifier's problem, not mine here).  A count of 0 means
 # "no check", so a local array must be found, or its accesses go unchecked.
 arrlen:
+  call findpar
+  cmp eax, 0
+  je ar_static
+  mov eax, -1
+  ret
+ar_static:
   mov eax, [ebx+infn]
   cmp eax, 0
   je al_glob
@@ -3853,6 +4296,25 @@ bche:
   lea esi, [ebx+r_jaebad]
   call eline
 bche_done:
+  ret
+
+# bchp: the bounds check for an array parameter.  The length is not a constant,
+# it is the word the caller passed next to the pointer, so the same single
+# unsigned compare reads it from the frame: cmp eax, [ebp+<off>+4].
+bchp:
+  call findpar
+  lea esi, [ebx+r_cmpb]
+  call puts
+  lea esi, [ebx+r_ebpp]
+  call puts
+  mov eax, [ebx+tmp4]
+  add eax, 4
+  call putnum
+  lea esi, [ebx+r_rb]
+  call puts
+  call nl
+  lea esi, [ebx+r_jaebad]
+  call eline
   ret
 
 # emit_vars writes one "v_<name>: dword 0" line per declared variable.
@@ -3958,6 +4420,11 @@ ncall: dword 0
 nuse: dword 0
 usekind: dword 0
 declkind: dword 0
+declsub: dword 0
+parkind: zero 64
+argw: dword 0
+argws: dword 0
+tapos: dword 0
 srclen: dword 0
 pos: dword 0
 opos: dword 0
@@ -4045,6 +4512,9 @@ e_target: bytes "E_TARGET_UNKNOWN\0"
 e_undefvar: bytes "E_UNDEFINED_NAME\0"
 e_dupvar: bytes "E_DUPLICATE_NAME\0"
 e_kind: bytes "E_KIND\0"
+e_arrayval: bytes "E_ARRAY_VALUE\0"
+e_arrayarg: bytes "E_ARRAY_ARG\0"
+e_scalararg: bytes "E_SCALAR_ARG\0"
 e_undeffn: bytes "E_UNDEFINED_FUNCTION\0"
 e_dupfn: bytes "E_DUPLICATE_FUNCTION\0"
 e_arity: bytes "E_ARITY\0"
@@ -4058,6 +4528,9 @@ e_namlong: bytes "E_NAME_LONG\0"
 e_table: bytes "E_TABLE_FULL\0"
 x_declared: bytes "a declared name\0"
 x_fresh: bytes "a fresh name\0"
+x_scalval: bytes "a scalar value\0"
+x_scalarg: bytes "a scalar argument\0"
+x_arrarg: bytes "an array argument\0"
 x_matching: bytes "scalar or array, as declared\0"
 x_defined: bytes "a declared function\0"
 x_args: bytes "the declared arity\0"
@@ -4135,7 +4608,14 @@ r_cmpi: bytes "  cmp eax, \0"
 r_cmpm: bytes "  cmp eax, [\0"
 r_muli: bytes "  imul eax, eax, \0"
 r_lesi: bytes "  mov esi, [\0"
+r_subsi: bytes "  sub esi, eax\0"
+r_eaxesi: bytes "  mov eax, esi\0"
+r_imules: bytes "  imul eax, esi\0"
 r_ledi: bytes "  mov edi, [\0"
+r_leaeax: bytes "  lea eax, [\0"
+r_moveaxebp: bytes "  mov eax, ebp\0"
+r_subeax: bytes "  sub eax, \0"
+r_cmpb: bytes "  cmp eax, [\0"
 r_stve: bytes "], esi\0"
 r_stvd: bytes "], edi\0"
 r_ldesi: bytes "  mov eax, esi\0"

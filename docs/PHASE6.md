@@ -81,6 +81,7 @@ Statements:
 | `while <expr> { ... }` | loop while the value is not zero |
 | `{ ... }` | a bare block is a statement |
 | `fn <name>(<a>, <b>) { ... }` | declare a function, top level only, up to 16 parameters |
+| `fn <name>(<a>[], <b>) { ... }` | declare a function that takes an array as `a` (phase 8.3) |
 | `return <expr>;` | leave the function with that value |
 | `<name>(<a>, <b>)` | call a function; a call is an expression, so it nests |
 
@@ -101,9 +102,24 @@ recursion needs no forward declarations. Its parameters and its `let`
 variables are *locals*: they live in a fresh 256-byte frame on every call, so
 two calls to the same function cannot see each other's values, and a recursive
 call gets its own copy of `n`. `let` at the top level still declares a global,
-which every function can read and write — that is how a function gets at an
-array, because an array parameter is not a thing yet. Falling off the end of a
-function returns 0.
+which every function can read and write. Falling off the end of a function
+returns 0.
+
+An `a[]` parameter is an *array* parameter (phase 8.3). The caller passes two
+words — the array's length first, then a pointer to its first element — and the
+callee sees them as one parameter that `a[i]` addresses. The length is therefore
+whatever the caller passed, not a constant: `a[i]` checks `i` against it with
+the same single unsigned compare, and an index at or past it traps the same way
+a global array's does. A parameter descriptor is a *copy*: the pointer points at
+the caller's storage, so writes through `a` are visible to the caller (that is
+how `sort.lang` sorts), and the parameter itself cannot be reseated. Passing one
+array parameter to another function passes its descriptor on. A recursion over
+the same array gets a fresh pair of descriptor slots in each frame.
+
+What the verifier refuses, all as structured JSON: a scalar where the `fn` wants
+an array (`E_SCALAR_ARG`), an array where it wants a scalar (`E_ARRAY_ARG`), an
+array named as a value rather than indexed (`E_ARRAY_VALUE`), and the wrong
+number of arguments (`E_ARITY`).
 
 A comparison is a *value*, not just a condition, so `print 1 < 2;` prints `1`
 and `x = a < b;` is legal. `/` truncates toward zero and `%` takes the sign of
@@ -311,7 +327,10 @@ front end now owns the symbol table it was already keeping.
 | `E_UNDEFINED_NAME` | a variable is read, written or indexed that was never declared | `a declared name` | the name |
 | `E_UNDEFINED_NAME` | an assignment's target was never declared | `a declared name` | the name |
 | `E_DUPLICATE_NAME` | a `let` re-declares a name that is live in the same scope | `a fresh name` | the name |
-| `E_KIND` | a scalar is indexed, or an array is used as a scalar | `scalar or array, as declared` | the name |
+| `E_KIND` | a scalar is indexed | `scalar or array, as declared` | the name |
+| `E_ARRAY_VALUE` | an array is named where a value is expected | `a scalar value` | the name |
+| `E_SCALAR_ARG` | an argument is a scalar where the `fn` takes an array | `an array argument` | the name |
+| `E_ARRAY_ARG` | an argument is an array where the `fn` takes a scalar | `a scalar argument` | the name |
 | `E_UNDEFINED_FUNCTION` | a call names a function that is never defined | `a declared function` | the name |
 | `E_DUPLICATE_FUNCTION` | two `fn`s share a name | `a fresh name` | the name |
 | `E_ARITY` | a call passes a different number of arguments than the `fn` declares | `the declared arity` | the name |

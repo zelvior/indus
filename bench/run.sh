@@ -48,7 +48,7 @@ build_c() {       # <name> <opt>
 have_python=0; command -v python3 >/dev/null 2>&1 && have_python=1
 have_node=0;   command -v node    >/dev/null 2>&1 && have_node=1
 
-for b in fib loop array; do
+for b in fib loop array callloop; do
     build_indus "$b" || fail=1
     build_elf "$b" || fail=1
     build_c "$b" -O2 o2 || fail=1
@@ -70,7 +70,7 @@ assemble_primes(){ $LOADER "$ASM" < "$TMP/primes.indus" > "$TMP/primes.exe"; }
 
 # ---- the two containers agree byte for byte ---------------------------------
 note "checking that pe32 and elf32 agree before timing anything"
-for b in fib loop array; do
+for b in fib loop array callloop; do
     pe=$(run_indus "$b" | od -An -tx1 -v | tr -d ' \n')
     el=$(run_elf   "$b" | od -An -tx1 -v | tr -d ' \n')
     if [ "$pe" != "$el" ] || [ -z "$pe" ]; then
@@ -81,7 +81,7 @@ done
 
 # ---- agreement --------------------------------------------------------------
 note "checking that every implementation agrees"
-for b in fib loop array; do
+for b in fib loop array callloop; do
     want=$(run_c2 "$b" | tr -d "\r")
     for impl in indus c0 py js; do
         case $impl in
@@ -121,7 +121,7 @@ measure() {   # <label> <run function> <bench>
     printf '| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n'
 } > "$TMP/table"
 
-for b in fib loop array; do
+for b in fib loop array callloop; do
     ind=$(ms "$(timeit run_indus "$b")")
     elf=$(ms "$(timeit run_elf "$b")")
     o2=$(ms "$(timeit run_c2 "$b")")

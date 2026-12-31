@@ -17,8 +17,8 @@ $ echo $?
 
 | Artifact | Size | Role |
 |---|---|---|
-| `compiler/indus.s` | 43 721 B | the whole stage-1 assembler, i386 assembly (1 887 lines) |
-| `compiler/indus` | 19 292 B | built binary — ELF32 i386, static, no libc, no shared libraries |
+| `compiler/indus.s` | 43 721 B | the whole stage-1 assembler, i386 assembly (2 638 lines) |
+| `compiler/indus` | 21 896 B | built binary — ELF32 i386, static, no libc, no shared libraries |
 | `compiler/pe_template.inc` | 10 443 B | generated from `seed.exe`: 512-byte header (with `.data` header patched in) + 0xA0-byte `.idata` (4 imports) |
 | `examples/hello.indus` | — | prints a line, exits 0 |
 | `examples/sum.indus` | — | loops 1..10, exits 55 |
@@ -29,7 +29,9 @@ $ echo $?
 with the address space capped at **512 KiB** (`ulimit -v 512`, asserted by the
 suite), i.e. two orders of magnitude inside the 1 GB XP budget. The cap moved up
 from 384 KiB in Phase 3, when the label and fixup tables were widened to 1024 × 20 B
-and 2048 × 28 B so that stage 2's own 33 KiB source fits (`docs/PHASE3.md`).
+and 2048 × 28 B so that stage 2's own 33 KiB source fits (`docs/PHASE3.md`), and
+again in Phase 8, when the language compiler outgrew 1 024 labels and the tables
+became 1 536 × 20 B and 3 072 × 28 B (`docs/PHASE8.md` §2).
 
 ---
 
@@ -180,8 +182,8 @@ program.
 |---|---|---|
 | code bytes (`.text`) | 16 384 | `E_TEXT_FULL` |
 | data bytes (`.data`) | 32 768 | `E_DATA_FULL` |
-| labels (name 16 B + RVA 4 B each) | 1024 | `E_TABLE_FULL` |
-| unresolved references (28 B each) | 2048 | `E_TABLE_FULL` |
+| labels (name 16 B + RVA 4 B each) | 1 536 | `E_TABLE_FULL` |
+| unresolved references (28 B each) | 3 072 | `E_TABLE_FULL` |
 | imports available | 4 (`import0..3`) | `E_UNDEFINED_LABEL` |
 | source size | 131 064 B (`MAXSRC` 0x20000 minus slack) | `E_SOURCE_FULL` |
 
@@ -271,7 +273,7 @@ no partial executable is written to stdout. Every field is present:
 | `E_UNTERMINATED_STRING` | `bytes "` with no closing quote | the string's line |
 | `E_TEXT_FULL` | code exceeded 16 384 bytes | the statement that overflowed |
 | `E_DATA_FULL` | data exceeded 32 768 bytes | the statement that overflowed |
-| `E_TABLE_FULL` | more than 1024 labels or 2048 references | the statement that overflowed |
+| `E_TABLE_FULL` | more than 1 536 labels or 3 072 references | the statement that overflowed |
 | `E_NAME_LONG` | a label or reference name over 15 characters | the statement |
 | `E_DUP_LABEL` | the same label name defined twice | the second definition |
 | `E_SOURCE_FULL` | input larger than the compiler's source buffer | the first line that did not fit |

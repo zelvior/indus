@@ -1,0 +1,13 @@
+# bench/indus/callloop.lang -- a user function call in every iteration of a
+# loop.  Phase 8.2 lets a promoted loop body contain a call by storing the
+# cached variables back before the call and reloading them after, so this is the
+# program that measures the cache across a call: the counter lives in a
+# register between calls instead of in memory.
+fn step(x) {
+  return x + 1;
+}
+let i = 0;
+while i < 4000000 {
+  i = step(i);
+}
+print i;
