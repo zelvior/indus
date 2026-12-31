@@ -86,6 +86,11 @@ top_loop:
   call parse_stmt
   cmp eax, 0
   je top_loop
+  call skpk
+  cmp eax, 125
+  jne pp_closed
+  jmp err_syntax
+pp_closed:
   call check_calls
   call check_uses
   lea esi, [ebx+r_push0]
@@ -573,6 +578,16 @@ jn_loop:
 err_strval:
   lea ecx, [ebx+e_type]
   lea edx, [ebx+x_int]
+  lea esi, [ebx+namebuf]
+  call fail_json
+err_escape:
+  lea ecx, [ebx+e_syntax]
+  lea edx, [ebx+x_esc]
+  lea esi, [ebx+namebuf]
+  call fail_json
+err_range:
+  lea ecx, [ebx+e_range]
+  lea edx, [ebx+x_range]
   lea esi, [ebx+namebuf]
   call fail_json
 err_strtype:
@@ -1228,8 +1243,17 @@ rd_loop:
   ja rd_done
   sub eax, 48
   mov ecx, [ebx+num]
+  cmp ecx, 214748364
+  ja err_range
   imul ecx, ecx, 10
   add ecx, eax
+  cmp ecx, 0
+  jge rd_store
+  # a wrapped value is refused unless it is exactly the magnitude of INT_MIN,
+  # which is the one constant the language lets `-` carry
+  cmp ecx, -2147483648
+  jne err_range
+rd_store:
   mov [ebx+num], ecx
   call adv
   jmp rd_loop
@@ -1258,6 +1282,20 @@ sl_loop:
   call peek
   cmp eax, 0
   je sl_done
+  cmp eax, 110
+  je sl_esc
+  cmp eax, 114
+  je sl_esc
+  cmp eax, 116
+  je sl_esc
+  cmp eax, 48
+  je sl_esc
+  cmp eax, 92
+  je sl_esc
+  cmp eax, 34
+  je sl_esc
+  jmp err_escape
+sl_esc:
   mov edx, eax
   call dputc
   call adv
@@ -3284,6 +3322,9 @@ ps_stop:
   mov eax, 2
   ret
 ps_close:
+  mov eax, [ebx+blkdepth]
+  cmp eax, 0
+  je err_syntax
   call adv
   mov eax, 1
   ret
@@ -3410,6 +3451,8 @@ psi_no:
 ps_let_arr:
   call adv
   call skpk
+  cmp eax, 45
+  je err_range
   cmp eax, 48
   jl pla_dyn
   cmp eax, 57
@@ -5713,6 +5756,7 @@ e_dupvar: bytes "E_DUPLICATE_NAME\0"
 e_kind: bytes "E_KIND\0"
 e_noloop: bytes "E_OUTSIDE_LOOP\0"
 e_type: bytes "E_TYPE\0"
+e_range: bytes "E_RANGE\0"
 e_arrayval: bytes "E_ARRAY_VALUE\0"
 e_arrayarg: bytes "E_ARRAY_ARG\0"
 e_scalararg: bytes "E_SCALAR_ARG\0"
@@ -5732,6 +5776,8 @@ x_fresh: bytes "a fresh name\0"
 x_scalval: bytes "a scalar value\0"
 x_loop: bytes "a loop\0"
 x_str: bytes "a string value\0"
+x_range: bytes "a value in 0 .. 2147483648\0"
+x_esc: bytes "one of \\n \\r \\t \\0 \\\\ \\\"\0"
 x_int: bytes "an integer value\0"
 x_scalarg: bytes "a scalar argument\0"
 x_arrarg: bytes "an array argument\0"

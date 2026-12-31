@@ -124,3 +124,40 @@ as `BENCHMARKS.md` states) is recorded there under "Phase 10"; `fib` 71.83 ms,
 `loop` 21.25, `array` 17.88, `callloop` 8.54 on PE32, all within noise of the
 phase-9 session, which is the expected result for a gate that changed no
 emitter path.
+
+## Gate 6 — hardening: forty written wrong programs, and the four bugs they found
+
+`tests/phase10.sh` is the new suite, and it is a corpus rather than a fuzzer: forty
+sources, each a specific way to be wrong. A generated corpus was tried first and
+rejected — the generator produced the same degenerate file eighty times, and even
+when it had worked it would only have said "some bytes". A written corpus is
+reproducible, reviewable, and every case has a reason to be in it.
+
+The gate asserts, for all forty: exit 2, exactly one line of JSON on stderr with
+`code`, `line`, `expected`, `actual` and `fix`, and *nothing* on stdout; no case
+crashes the compiler or leaves a half-written program behind; the same source is
+refused identically twice. Then it compiles, assembles and runs one good program
+through the same pipeline.
+
+Four of the forty found real bugs, and all four are fixed:
+
+| case | before | after |
+|---|---|---|
+| `print 99999999999999999999;` | wrapped silently to a negative number | `E_RANGE` |
+| `let a[-3];` | compiled, then trapped at run time as an oversized pool block | `E_RANGE` at compile time |
+| `print "a\q";` — an escape the assembler does not decode | copied through, then assembled into something else | `E_SYNTAX` naming the six escapes |
+| `print 1;` followed by a stray `}` | the `}` silently ended the program | `E_SYNTAX` |
+
+`E_RANGE` is new in this gate and is the code phase 10 gate 3 needs anyway; its
+message is `a value in 0 .. 2147483648`, and the one constant above 2147483647
+that is accepted is 2147483648, because `-2147483648` is how `INT_MIN` is
+spelled and `tests/phase6.sh` has required that since phase 6.
+
+Two of the forty are accepted today and are pinned as accepted, so the gap
+cannot quietly disappear or quietly grow: an empty program (legal by design,
+compiles to a program that exits 0), and `let fn = 1;` — a keyword accepted as a
+variable name, because `readname` does not know the keyword list. The second is
+named in `docs/RELEASE-1.0.md` as a 1.0.0-rc1 gap.
+
+Suites after this gate: twelve, 1 642 checks, 0 failed.  The compiler image is
+unchanged at 55 808 B (`.text` 21 238 / 32 768).
