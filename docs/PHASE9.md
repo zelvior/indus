@@ -10,11 +10,12 @@ bytes of text left.
 
 | gate | state | where |
 |---|---|---|
+| A — capacity (32 768 text / 49 152 data, ladder re-proved) | **done**, `bd735d6` | §2 |
 | 0 — baseline, deterministic rebuilds | **done**, `12b29fa` | `docs/PHASE5.md` §6, `tests/phase5.sh` |
-| 1 — length-carrying strings | **done** | §1, `tests/phase9.sh`, `docs/PHASE6.md` §2 |
-| 2 — top-level runtime arrays, pool checkpoint | not implemented | §3 |
-| 3 — value numbering, range analysis, `&&`/`\|\|` | not implemented | §4 |
-| 4A/4B — `byte`/`word`/`uint` | not implemented | §5 |
+| 1 — length-carrying strings | **done**, `109d9f3` | §1, `tests/phase9.sh`, `docs/PHASE6.md` §2 |
+| 2 — top-level runtime arrays, pool checkpoint | attempted, blocked and measured | §3 |
+| 3 — value numbering, range analysis, `&&`/`\|\|` | not implemented, designed | §4 |
+| 4A/4B — `byte`/`word`/`uint` | not implemented, designed | §5 |
 | 4C — floats | **design note only**, as scoped | §6 |
 | 5 — XP bundle | checklist expanded in `docs/XP-CHECKLIST.md`; **no real XP run** | §7 |
 
@@ -218,36 +219,90 @@ every rung re-proved:
 | `stage3/lang.indus` `.text` | 20 424 | 32 768 | **12 344** |
 | `stage3/lang.indus` `.data` | 31 975 | 49 152 | **17 177** |
 
-## 3. Gate 2, as designed (not implemented)
+## 3. Gate 2 — top-level runtime arrays: attempted, measured, not landed
 
-`E_DYNAMIC_GLOBAL` currently refuses `let a[n]` at top level. The design:
+The capacity work in §2 made this gate *affordable* (12 344 bytes of text
+headroom), so it was started rather than only designed. What that produced is a
+precise map of the work, and one measured blocker; the changes were reverted
+rather than shipped half-wired, because a dynamic global that aliases its own
+length slot is worse than a refusal.
 
-* A global runtime array becomes three words in `.data`: the hidden pointer, the
-  hidden length, and nothing else — the storage comes from the **runtime array
-  pool**, not from `.data`, so the program's data section stops depending on the
-  size the source happened to use.
-* The allocation moves into the emitted startup block, before the first user
-  statement: for each such array, in declaration order, evaluate the length
-  expression, `p_alloc` it (trap 4 on exhaustion), zero it, and store the pointer
-  and the length into the two hidden words. "Before user statements" is
-  observable — `print len(a)` at the top of `main` must already work — and it is
-  what the test suite would pin.
-* Bounds checks read the hidden length at run time, exactly as a local array does.
-* **Pool discipline for locals.** The pool cursor is saved in the frame at entry
-  and restored in the shared epilogue, so a loop that allocates a local array
-  100 000 times reuses the same block instead of exhausting 16 KiB. Recursion
-  therefore costs pool proportional to *depth*, not to calls.
-* **The escape rule.** A local pool array may not be returned or stored into
-  anything that outlives the call: `return a;` where `a` is a local array, or
-  `b = a;` where `b` outlives the frame, is a structured refusal, because after
-  the epilogue restores the cursor that block is free for reuse and the caller
-  would read another call's data.
+### 3.1 What was built, and what it proved
 
-The tests this gate owes are listed in the phase plan: global read/write/OOB,
-startup exhaustion, the 100 000-allocation loop, recursion depth, and the two
-escape refusals.
+The prototype removed `E_DYNAMIC_GLOBAL`, restructured `ps_let_arr` so the local
+and top-level paths share one body (`pla_dyn` → declares a hidden pointer slot,
+declares the visible length slot, `genor` for the length, `mov [<visible>], eax`,
+`imul eax, eax, 4`, `call p_alloc`, `mov [<hidden>], eax`), added an emitted
+`p_zero` (byte-wise, `edi`/`ecx`) and a zeroing call after the pointer store, and
+moved `ppoolx` into the always-emitted data block so a frame checkpoint could read
+it in any program. Two things then worked end to end:
+
+* top-level `let a[n];` compiled and ran, allocated from the 16 KiB pool with
+  the exit-4 trap, and the block was zeroed;
+* `len(a)` was extended to accept arrays at all — a constant for a static array,
+  the visible slot for a dynamic one, the descriptor's second word for an
+  `a[]` parameter (`arrlen` returns −1 / −2 / count for exactly those three
+  cases).
+
+### 3.2 The measured blocker
+
+`arrlen` identifies a *local* dynamic array by the frame table's kind word
+(`loctab+28 == 2`); a global has no such marker, so it falls through to
+`varsz/4`, which for a dynamic global is **1** — the size of the slot, not the
+element count. Two consequences, both observed in the prototype:
+
+* `print len(a)` printed `1` instead of the runtime length;
+* `a[0] = 7` wrote into the array's **own length slot**, because `abase`'s
+  global path uses the visible slot as the base pointer, and for a dynamic array
+  that slot is the length. `print a[0]` then printed the 7 back, which is how the
+  alias was found: the read and the write agreed with each other and with
+  nothing else.
+
+Fixing it needs three coordinated changes, which is what a gate is:
+
+1. a per-global dynamic marker (a `gdyn` flag table set at declaration) and an
+   `arrlen` branch returning −2 for it, so `gl_dyn`/`bchr` bounds-check against
+   the runtime length;
+2. an `abase` branch for a dynamic global: the base is the *companion* slot the
+   same way `comp_of` finds a string's length companion (one table entry below
+   the visible slot), and `comp_of` already does exactly that walk;
+3. the store path (`ab_glob_store`) must go through the base pointer rather than
+   the visible slot, and the frame checkpoint (`ppoolx` saved in a hidden local
+   at entry, restored before `mov esp, ebp`) has to be emitted only where the
+   pool is emitted, or `ppoolx` has to stay unconditional as the prototype made
+   it.
+
+The escape rule is the easy half and already holds: `E_ARRAY_VALUE` refuses an
+array named as a value, so `return a;` and `b = a;` cannot leak a local pool
+block today. That check is why the gate is a *feature* gate rather than a safety
+hole.
+
+### 3.3 The gate as designed
+
+* A top-level runtime array keeps the convention a local one uses: the visible
+  slot holds the **length**, the hidden companion declared just before it holds
+  the **pointer**, and the storage comes from the pool rather than `.data`.
+* The allocation belongs in the startup block: evaluate the length, `p_alloc`
+  (trap 4), zero the block, store both words. For the documented shape — the
+  declaration first — emitting it at the declaration is equivalent, but the plan
+  is a hoisted init (`call Ldyinit` after the prologue, the body emitted after
+  the last statement where the symbol table is complete), because
+  `print len(a)` must work as the *first* statement even if the declaration
+  comes later.
+* Locals: the pool cursor is saved in the frame at entry and restored in the
+  shared epilogue, so a loop that allocates 100 000 times reuses one block and
+  recursion costs pool proportional to depth.
+* Tests this gate owes: global read/write/OOB, startup exhaustion, the 100 000
+  allocation loop, recursion depth, both escape refusals, `print len(a)` first,
+  identical on both containers.
+
+Until then `E_DYNAMIC_GLOBAL` stays: a structured refusal is the honest
+behaviour for a feature whose base pointer is not wired yet.
 
 ## 4. Gate 3, as designed (not implemented)
+
+This gate was not started: gate 2 stopped first, and the three items below are
+the plan of record rather than a partial state.
 
 Three independent items, in the order `BENCHMARKS.md` ranks them:
 
@@ -347,6 +402,6 @@ not on a run.
 | | |
 |---|---|
 | suites | `phase0` 115, `phase1` 289, `phase2` 179, `phase3` 173, `phase4` 67, `phase5` 61, `phase6` 322, `phase7` 60, `phase8` 222, `phase9` 44, `elf_rules` 84 — **1 616 checks, 0 failed** |
-| compiler | `lang.exe` 53 760 B (`.text` 20 424 / 20 480, `.data` 31 975 / 32 768) |
+| compiler | `lang.exe` 53 760 B (`.text` 20 424 / 32 768, `.data` 31 975 / 49 152 — free 12 344 / 17 177) |
 | bootstrap | unchanged: `bootstrap/indus` 24 576, `bootstrap/indus.exe` 14 848, `compiler/indus` 21 896 |
 | benchmarks | no codegen change in gate 1 that could move them: the string runtime is not on any benchmark's path. Gate 0's interleaved session (`/tmp/p9/bench0.md`, quoted in `BENCHMARKS.md`) stands as the baseline |

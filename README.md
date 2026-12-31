@@ -300,8 +300,13 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   raised the ceiling the honest way — 32 768 text / 49 152 data in the seed,
   both stage compilers and the binutils floor, the ELF data page moved to
   0xa000, the whole ladder regenerated and re-proved byte for byte
-  (`docs/PHASE9.md` §2), which leaves 12 344 bytes of text headroom. The
-  floats gate is the design note it was scoped as (`docs/PHASE9.md` §6).
+  (`docs/PHASE9.md` §2), which leaves 12 344 bytes of text headroom. Top-level
+  runtime arrays were then attempted against that headroom and stopped at a
+  measured blocker — `arrlen`/`abase`/the store path would each have had to learn
+  a dynamic-*global* case, and a half-wired one aliases its own length slot — so
+  `E_DYNAMIC_GLOBAL` stays a refusal and `docs/PHASE9.md` §3 records the three
+  changes and the observations that found them. Value numbering, range analysis,
+  integer kinds and the floats note are designed in §4–§6.
   Suites: 1 616 checks across eleven files, 0 failed.
 * **Phase 6 (started)** — the Indus language on the backend Phases 1–3 proved.
   **Indus-0 is done**: a compiler for integers, variables, expressions with
