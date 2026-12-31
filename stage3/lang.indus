@@ -102,6 +102,7 @@ pp_closed:
   lea esi, [ebx+r_rtq1]
   call eblob
   mov eax, [ebx+hasdyn]
+  add eax, [ebx+usedstr]
   cmp eax, 0
   je ed_nopck
   lea esi, [ebx+r_rtq5]
@@ -3590,6 +3591,8 @@ ps_let:
   mov eax, 0
   ret
 ps_let_str:
+  mov eax, 0
+  mov [ebx+sdeclmode], eax
   lea esi, [ebx+destbuf]
   lea edi, [ebx+svbuf]
   call scopy
@@ -3641,10 +3644,42 @@ sdecl_rest:
   call eline
   call store
   call reload_re
+  call escmaybe
   mov eax, 1
   ret
 sdr_no:
   jmp err_strtype
+
+# escmaybe: after a string was stored into the name in destbuf, decide whether
+# that name outlives the block.  If it does, the block's string allocation is
+# part of the program and the cursor must not roll back over it.
+escmaybe:
+  mov eax, [ebx+blkdepth]
+  cmp eax, 0
+  je em_ret
+  mov eax, [ebx+sdeclmode]
+  cmp eax, 0
+  je em_ret
+  lea esi, [ebx+destbuf]
+  lea edi, [ebx+knbuf]
+  call scopy
+  call findlocal
+  cmp eax, 0
+  je em_esc
+  mov ecx, [ebx+tmp5]
+  dec ecx
+  lea edi, [ebx+locdepth]
+  mov eax, [edi+ecx*4]
+  cmp eax, [ebx+blkdepth]
+  jb em_esc
+em_ret:
+  ret
+em_esc:
+  mov ecx, [ebx+blkdepth]
+  mov eax, 1
+  lea edi, [ebx+escq]
+  mov [edi+ecx*4], eax
+  ret
 
 # peek_str_init: 1 when the next token is '=' followed by a string expression.
 peek_str_init:
@@ -3816,7 +3851,25 @@ pla_alloc:
 # checkpoints nest because they are indexed by depth.  At a block boundary
 # only eax, ecx and edi are touched, and no promoted loop keeps a variable in
 # any of those.
+# needpck: 1 when the program allocates from a pool at all -- runtime arrays or
+# strings -- so a block has to checkpoint the two cursors it may move.
+needpck:
+  mov eax, [ebx+hasdyn]
+  cmp eax, 0
+  jne np_yes
+  mov eax, [ebx+usedstr]
+  cmp eax, 0
+  jne np_yes
+  mov eax, 0
+  ret
+np_yes:
+  mov eax, 1
+  ret
+
 pck_save:
+  mov eax, [ebx+hasdyn]
+  cmp eax, 0
+  je ps_nopool
   lea esi, [ebx+r_ldppx]
   call eline
   lea esi, [ebx+r_movcecx]
@@ -3827,8 +3880,26 @@ pck_save:
   call eline
   lea esi, [ebx+r_stpck]
   call eline
+ps_nopool:
+  mov eax, [ebx+usedstr]
+  cmp eax, 0
+  je ps_nostr
+  lea esi, [ebx+r_ldspx]
+  call eline
+  lea esi, [ebx+r_movcecx]
+  call puts
+  mov eax, [ebx+blkdepth]
+  call pnuml
+  lea esi, [ebx+r_leapcks]
+  call eline
+  lea esi, [ebx+r_stpck]
+  call eline
+ps_nostr:
   ret
 pck_rest:
+  mov eax, [ebx+hasdyn]
+  cmp eax, 0
+  je pr_nopool
   lea esi, [ebx+r_movcecx]
   call puts
   mov eax, [ebx+blkdepth]
@@ -3839,6 +3910,21 @@ pck_rest:
   call eline
   lea esi, [ebx+r_stppx]
   call eline
+pr_nopool:
+  mov eax, [ebx+usedstr]
+  cmp eax, 0
+  je pr_nostr
+  lea esi, [ebx+r_movcecx]
+  call puts
+  mov eax, [ebx+blkdepth]
+  call pnuml
+  lea esi, [ebx+r_leapcks]
+  call eline
+  lea esi, [ebx+r_ldpck]
+  call eline
+  lea esi, [ebx+r_stpspx]
+  call eline
+pr_nostr:
   ret
 
 # --------------------------------------------------------------- kinds -----
@@ -5006,6 +5092,8 @@ strlit_addr_eax:
 
 # s = "text";  a string variable holds the address of an interned literal.
 ps_s_store:
+  mov eax, 1
+  mov [ebx+sdeclmode], eax
   lea esi, [ebx+destbuf]
   lea edi, [ebx+svbuf]
   call scopy
@@ -5403,9 +5491,13 @@ parse_block:
   mov eax, [ebx+blkdepth]
   inc eax
   mov [ebx+blkdepth], eax
-  mov eax, [ebx+hasdyn]
+  call needpck
   cmp eax, 0
   je pb_loop
+  mov ecx, [ebx+blkdepth]
+  mov eax, 0
+  lea edi, [ebx+escq]
+  mov [edi+ecx*4], eax
   call pck_save
 pb_loop:
   call parse_stmt
@@ -5418,9 +5510,14 @@ pb_eof:
   mov edx, 125
   call expect
 pb_scope:
-  mov eax, [ebx+hasdyn]
+  call needpck
   cmp eax, 0
   je pb_leave
+  mov ecx, [ebx+blkdepth]
+  lea edi, [ebx+escq]
+  mov eax, [edi+ecx*4]
+  cmp eax, 0
+  jne pb_leave
   call pck_rest
 pb_leave:
   mov eax, [ebx+blksave]
@@ -6352,6 +6449,9 @@ klast1: dword 0
 kctmp: dword 0
 krel: dword 0
 pck: zero 128
+pcks: zero 128
+escq: zero 512
+sdeclmode: dword 0
 hasdyn: dword 0
 dyngl: zero 200
 dyngn: dword 0
@@ -6571,9 +6671,12 @@ r_callpz: bytes "  call p_zero\0"
 r_ppxs: bytes "  mov [ebx+ppoolx], eax\0"
 r_ldppx: bytes "  mov eax, [ebx+ppoolx]\0"
 r_stppx: bytes "  mov [ebx+ppoolx], eax\0"
-r_ldpck: bytes "  mov eax, [edi+ecx*4]\0"
-r_stpck: bytes "  mov [edi+ecx*4], eax\0"
-r_leapck: bytes "  lea edi, [ebx+pck]\0"
+r_ldpck: bytes "  mov eax, [edx+ecx*4]\0"
+r_ldspx: bytes "  mov eax, [ebx+sphx]\0"
+r_leapcks: bytes "  lea edx, [ebx+pcks]\0"
+r_stpspx: bytes "  mov [ebx+sphx], eax\0"
+r_stpck: bytes "  mov [edx+ecx*4], eax\0"
+r_leapck: bytes "  lea edx, [ebx+pck]\0"
 r_movcecx: bytes "  mov ecx, \0"
 r_ppxe: bytes "  mov eax, [ebx+ppoolx]\0"
 r_callinit: bytes "  call Ldyinit\0"
@@ -6596,7 +6699,7 @@ r_cmpeax: bytes "  cmp eax, \0"
 
 r_rtq1: bytes "pbuf: zero 12\tpwritten: dword 0\tpone: dword 0\tpout: dword 0\tptmp: dword 0\tpminus: bytes \"-\"\tpnl: bytes \"\\r\\n\"\tpstr: dword 0\tplen: dword 0\tm_oob: bytes \"indus: array index out of bounds\\r\\n\\0\"\t\0"
 r_rtq2: bytes "ppoolx: dword 0\tppool: zero 16384\t\0"
-r_rtq5: bytes "pck: zero 128\t\0"
+r_rtq5: bytes "pck: zero 128\tpcks: zero 128\t\0"
 r_rtq3: bytes "m_pout: bytes \"indus: out of pool\\r\\n\\0\"\t\0"
 r_rtq4: bytes "sph: zero 16384\tsphx: dword 0\tpcatp: dword 0\tpcatl: dword 0\tpsc_al: dword 0\tpsc_bl: dword 0\tm_sfall: bytes \"indus: no string returned\\r\\n\\0\"\t\0"
 r_rtb1: bytes "p_mul:\n  imul eax, ecx\n  ret\tp_print:\n  mov [ebx+ptmp], eax\n  push -11\n  call import0\n  mov [ebx+pout], eax\n  mov eax, [ebx+ptmp]\n  cmp eax, 0\n  jge pr_pos\n  push eax\n  mov edx, 45\n  call p_chr\n  pop eax\n  neg eax\tpr_pos:\n  lea edi, [ebx+pbuf]\n  add edi, 12\n  mov ecx, 10\npr_dig:\n  xor edx, edx\n  div ecx\n  add edx, 48\n  dec edi\n  mov [edi], dl\n  cmp eax, 0\n  jne pr_dig\t  lea ecx, [ebx+pbuf]\n  add ecx, 12\n  sub ecx, edi\n  mov esi, [ebx+pout]\n  push 0\n  lea eax, [ebx+pwritten]\n  push eax\n  push ecx\n  push edi\n  push esi\n  call import1\t  mov esi, [ebx+pout]\n  push 0\n  lea eax, [ebx+pwritten]\n  push eax\n  push 2\n  lea edi, [ebx+pnl]\n  push edi\n  push esi\n  call import1\n  ret\tp_chr:\n  mov [ebx+pone], dl\n  mov esi, [ebx+pout]\n  push 0\n  lea eax, [ebx+pwritten]\n  push eax\n  push 1\n  lea edi, [ebx+pone]\n  push edi\n  push esi\n  call import1\n  ret\tp_str0:\n  mov [ebx+pstr], edi\n  mov ecx, 0\n  mov esi, edi\tps0_len:\n  movzx eax, [esi]\n  cmp eax, 0\n  je ps0_w\n  inc esi\n  inc ecx\n  jmp ps0_len\tps0_w:\n  mov [ebx+plen], ecx\n  push -11\n  call import0\n  mov [ebx+pout], eax\n  push 0\n  lea eax, [ebx+pwritten]\n  push eax\t  mov eax, [ebx+plen]\n  push eax\n  mov eax, [ebx+pstr]\n  push eax\n  mov eax, [ebx+pout]\n  push eax\n  call import1\n  ret\t\tLbad:\n  lea edi, [ebx+m_oob]\n  call p_str0\n  push 3\n  call import2\t\0"

@@ -232,3 +232,84 @@ phase 4 still prove it rebuilds bit-identically from `compiler/indus.s`.
 Measured after gate 3: the language compiler image is 59 392 bytes with 4 822
 emitted instructions (was 56 320 / 4 406); thirteen suites, 1 695 checks, 0
 failed.
+
+## Gate 4 — strings: characterized, then the pool learned to give memory back
+
+### 4.1 The characterization (measured, not assumed)
+
+A string in this language is a four-byte descriptor in the data segment pointing
+into the 16 KiB string pool, a hidden dword holding the byte length, no NUL
+discipline anywhere (a zero byte is an ordinary byte), and a runtime bounds check
+on every subscript. Pinned in `tests/phase11.sh` §9:
+
+| fixture | result |
+|---|---|
+| `let s = "a\0bc"; len(s)` | 4 |
+| `s[0]`, `s[3]` | 97, 99 |
+| `print s;` | the four bytes, the zero included (`61 00 62 63` in the image output) |
+| `s == t`, `s < "b"` | 1, 3 — byte-wise, length-aware |
+| `s[5]`, `s[-1]` | exit 3, `indus: array index out of bounds` |
+| `a[0] = "z";` | `E_TYPE` — assigning into a string is refused, and this row of PHASE6 §6 is now closed |
+
+### 4.2 The pool cursor: what was wrong
+
+`print` already wrote by length for literals and variables, but the *block
+checkpoint* only covered the array pool, and only in programs that used runtime
+arrays. So:
+
+```
+let a = "abcdefgh";
+let n = 0;
+while n < 100000 { let t = a + a; n = n + 1; }   # 100 000 × 16 bytes
+print n;
+```
+
+answered `4` (`indus: out of pool`) for a 16 KiB pool it never had to exceed:
+every iteration allocated and every iteration's string was dead.
+
+A block now checkpoints **both** cursors (`pck` for the array pool, `pcks` for
+the string pool) whenever the program uses either pool (`needpck`), and restores
+them at exit unless a string escaped the block. The escape rule is the lifetime
+design: an *assignment* (`s = a + a;`, as opposed to a `let`) whose target was
+declared outside the block, or is a global, pins that block — the cursor is not
+rolled back over bytes the program can still reach. Measured:
+
+| fixture | before | after |
+|---|---|---|
+| 100 000 dropped concatenations in a loop | exit 4 | exit 0, prints 100000 |
+| `{ s = a + a; } let t = a + a + a; print s;` | (untested) | `xyxy` — the later concatenation does not overwrite it |
+| 100 000 *kept* concatenations (`keep = keep + s;`) | exit 4 | exit 4, still `indus: out of pool` |
+
+Both containers agree byte for byte on all of it.
+
+A real bug fell out of this and is worth recording, because it was latent in the
+phase-9 array checkpoint too: the checkpoint emitter used `edi` as its scratch
+base, and `edi` (with `esi`) is a *promoted local* in a loop — so a checkpointed
+loop body overwrote the loop variable with a table address and the program
+printed garbage (`1850498916` where `0` was due). The emitters now use `edx`,
+which no live value occupies at a statement boundary.
+
+### 4.3 What did NOT land in gate 4, and why
+
+* **`print <string expression>;`** — `print a + b;` is still `E_SYNTAX`; the
+  workaround is `let t = a + b; print t;`, which is pinned and works. Two
+  routes were tried. Routing a string *variable* through the general
+  string-expression generator (`genstr`) answers `E_TYPE` in print position: its
+  atom code asks `comp_of` for the companion-length slot of the name in
+  `addrname`, and that lookup is only satisfied by the declaration context
+  (`sdecl_rest`) that a `print` statement does not set up. Unpacking the
+  generator's (length, pointer) stack pair with `mov ecx, [esp]` is not
+  expressible either: `esp` is not a base register in this assembler
+  (`E_OPERAND`, "register or immediate"). `pop ecx` / `pop edi` would work, but
+  the generator itself is the blocker, not the pop.
+* **String parameters and string returns** — not started. A descriptor parameter
+  needs a two-slot calling convention on both sides of the call emitter and the
+  prologue binder; a return needs the escape rule extended from blocks to
+  frames. Both are design work on top of §4.2, not a bug fix.
+
+These are the honest state of the road: gates 1–3 are closed, gate 4 is closed
+for the pool discipline, the characterization and `s[i] = c`, and open for
+string-valued calls. VERSION stays `1.0.0-rc1` for that reason; `v1.0.0` is not
+tagged.
+
+Suites at this commit: thirteen, 1 717 checks, 0 failed.

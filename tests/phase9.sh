@@ -265,6 +265,9 @@ EOF
 lang_run oobneg "$TMP/oobneg.lang"
 eq "a negative index is the same unsigned check" "$?" "3"
 
+# Since phase 11 gate 4 a block checkpoints the string cursor, so a loop body
+# that builds a string and drops it costs nothing: 4 000 iterations of a 16-byte
+# concatenation would be 64 KiB through a 16 KiB pool.
 cat > "$TMP/pool.lang" <<'EOF'
 let s = "abcdefgh";
 let n = 0;
@@ -275,8 +278,25 @@ while n < 4000 {
 print n;
 EOF
 lang_run pool "$TMP/pool.lang"
-eq "a loop that concatenates past the string pool is exit 4" "$?" "4"
-eq "and it says so" "$(tr -d '\r' < "$TMP/pool.pe.out")" "indus: out of pool"
+eq "a loop body that drops its strings no longer exhausts the pool" "$?" "0"
+eq "and the loop ran to the end" "$(tr -d '\r' < "$TMP/pool.pe.out")" "4000"
+
+# The pool still runs out when the strings are kept: assigning to a global from
+# inside the block pins the block's allocation, because the block's result is
+# part of the program.
+cat > "$TMP/pool2.lang" <<'EOF'
+let s = "abcdefgh";
+let keep = "";
+let n = 0;
+while n < 100000 {
+  keep = keep + s;
+  n = n + 1;
+}
+print len(keep);
+EOF
+lang_run pool2 "$TMP/pool2.lang"
+eq "a loop that keeps every string is exit 4" "$?" "4"
+eq "and it says so" "$(tr -d '\r' < "$TMP/pool2.pe.out")" "indus: out of pool"
 
 section "8. the runtime the strings bring"
 

@@ -190,6 +190,13 @@ names the word. `target`, `linux` and `windows` are *directives*, read only at
 the start of a program, so a variable may be called `target` (one of the shipped
 examples is).
 
+Strings live in a 16 KiB pool whose cursor is checkpointed at every block: a
+block's strings are reclaimed when it exits, so a loop body may concatenate for
+as long as it likes as long as it does not keep the result. A block that assigns
+a string to a name declared outside it keeps that allocation, because the bytes
+are still reachable; a program that keeps every string it makes exhausts the
+pool and exits 4 (`indus: out of pool`).
+
 Scopes: a name declared inside a function's block lives until that block ends,
 and an inner block may shadow it. A `let` inside a **top-level** `{ }` block is
 a *global* and outlives the block, because a top-level block has no frame to put
@@ -262,8 +269,10 @@ each one with its measurement.
 * kinds in *annotations* (`let b: byte`) or kinds of arrays, parameters and
   return values: a conversion names a kind for a scalar slot only;
 * string parameters and string returns (a string is a local descriptor today);
-* `s + t` where both sides are string *variables* (a literal on one side works),
-  and `print s + t;`
+* `print <string expression>;` — `print a + b;` is `E_SYNTAX` (assign first:
+  `let t = a + b; print t;`); printing a literal or a variable is by length and
+  exact, including embedded zero bytes;
+* string parameters and string returns — a string is a local descriptor today;
 * a bare call as a statement: `f(b);` is not a statement — a statement starts
   with a keyword, so a call has to be used (`let r = f(b);`) or printed;
 * any library, any I/O beyond `print`, `exit` and the program's own arguments.

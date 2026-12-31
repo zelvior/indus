@@ -252,8 +252,8 @@ printf '%s\n' $SUBSET | sort > "$TMP/subset.txt"
 insn_lines stage3/lang.indus | sort -u > "$TMP/st3.mn"
 eq "the language compiler still uses nothing outside the 29-mnemonic subset" \
    "$(comm -23 "$TMP/st3.mn" "$TMP/subset.txt" | tr '\n' ' ')" ""
-eq "and its instruction count is 4822" \
-   "$(insn_lines stage3/lang.indus | wc -l | tr -d ' ')" "4822"
+eq "and its instruction count is 4903" \
+   "$(insn_lines stage3/lang.indus | wc -l | tr -d ' ')" "4903"
 eq "seed2 still refuses the nine non-CORE mnemonics" \
    "$(grep -c 'k_\(and\|cdq\|idiv\|int\|jg\|movsx\|nop\|not\|test\): bytes' bootstrap/seed2.indus)" "0"
 eq "and it still assembles stage1 to the shipped stage-1 image" \

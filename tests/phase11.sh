@@ -314,5 +314,112 @@ eq "a kind travels with the conversion, not the value" "$?" "0"
 eq "300 stays 300, byte(300) is 44, and a byte promotes into the addition" \
    "$(out_cat "$TMP/kindvar.out")" "300|44|344"
 
+section "9. gate 4: strings, characterized before anything moves"
+
+# What a string is, measured and not assumed: four bytes of descriptor in the
+# data segment pointing into the 16 KiB string pool, one hidden dword holding
+# the byte length, arithmetic free of any NUL, and a runtime bounds check on
+# every subscript.
+
+cat > "$TMP/strc.lang" <<'EOF'
+let s = "a\0bc";
+print len(s);
+print s[0];
+print s[3];
+let t = "a\0bc";
+if s == t { print 1; } else { print 2; }
+if s < "b" { print 3; } else { print 4; }
+print s;
+EOF
+run_pe strc "$TMP/strc.lang"
+eq "the string characterization program compiles" "$?" "0"
+eq "a NUL is an ordinary byte: len counts it, indexing finds it, print writes it" \
+   "$(out_cat "$TMP/strc.out")" "4|97|99|1|3|abc"
+eq "and print wrote every byte, including the zero" \
+   "$(od -An -tx1 -v "$TMP/strc.out" | tr -d ' \n' | grep -c '61006263')" "1"
+run_elf strcel "$TMP/strc.lang"
+eq "the same on ELF32" "$?" "0"
+cmp -s "$TMP/strc.out" "$TMP/strcel.elf.out" \
+   && ok "byte for byte the same output on both containers" \
+   || no "byte for byte the same output on both containers"
+
+cat > "$TMP/oob.lang" <<'EOF'
+let s = "ab";
+print s[5];
+EOF
+run_pe oob "$TMP/oob.lang"
+eq "an out-of-range subscript is a runtime trap" "$?" "3"
+eq "with the bounds message" "$(out_cat "$TMP/oob.out")" "indus: array index out of bounds"
+run_elf oobel "$TMP/oob.lang"
+eq "the same trap on ELF32" "$?" "3"
+
+refuse "s[i] = c is E_TYPE, closed by design" E_TYPE 'let a = "ab";\na[0] = "z";\n'
+
+cat > "$TMP/cat2.lang" <<'EOF'
+let a = "ab";
+let b = "cd";
+let c = a + b;
+print c;
+print len(c);
+EOF
+run_pe cat2 "$TMP/cat2.lang"
+eq "two string variables concatenate" "$?" "0"
+eq "into a string with the summed length" "$(out_cat "$TMP/cat2.out")" "abcd4"
+
+section "10. gate 4: the pool cursor, checkpointed and restored"
+
+# A block saves both pool cursors at entry and puts them back at exit, so a loop
+# body that allocates and drops strings costs nothing -- 100 000 iterations of
+# a 16-byte concatenation through a 16 KiB pool.
+cat > "$TMP/keep100k.lang" <<'EOF'
+let a = "abcdefgh";
+let n = 0;
+while n < 100000 {
+  let t = a + a;
+  n = n + 1;
+}
+print n;
+EOF
+run_pe keep100k "$TMP/keep100k.lang"
+eq "100 000 concatenations inside a loop no longer exhaust the pool" "$?" "0"
+eq "and the loop finished" "$(out_cat "$TMP/keep100k.out")" "100000"
+run_elf keep100kel "$TMP/keep100k.lang"
+eq "the same loop on ELF32" "$?" "0"
+eq "prints the same count" "$(out_cat "$TMP/keep100kel.elf.out")" "100000"
+
+# A string that escapes the block pins the block's allocation: the cursor is not
+# rolled back over bytes the program can still reach.
+cat > "$TMP/esc.lang" <<'EOF'
+let a = "xy";
+let s = "";
+{ s = a + a; }
+let t = a + a + a;
+print s;
+print "|";
+print t;
+EOF
+run_pe esc "$TMP/esc.lang"
+eq "a string assigned to an outer name survives the block" "$?" "0"
+eq "and a later concatenation does not overwrite it" \
+   "$(out_cat "$TMP/esc.out")" "xyxy|xyxyxy"
+
+# Keeping every string still runs out: the pool is 16 KiB and the answer is the
+# documented exit 4.
+cat > "$TMP/keeploop.lang" <<'EOF'
+let s = "abcdefgh";
+let keep = "";
+let n = 0;
+while n < 100000 {
+  keep = keep + s;
+  n = n + 1;
+}
+print len(keep);
+EOF
+run_pe keeploop "$TMP/keeploop.lang"
+eq "a loop that keeps every string is exit 4" "$?" "4"
+eq "with the pool message" "$(out_cat "$TMP/keeploop.out")" "indus: out of pool"
+run_elf keeploopel "$TMP/keeploop.lang"
+eq "the same exhaustion on ELF32" "$?" "4"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
