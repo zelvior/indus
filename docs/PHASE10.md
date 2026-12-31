@@ -61,3 +61,66 @@ allocation emits calls that no call site spills around, and the zero pass owns
 Cost, measured on the compiler image: `.text` 21 238 / 32 768, `.data`
 33 407 / 49 152, instruction count 4 280 (was 4 119), image 55 808 B (was
 53 760 B).  Eleven suites: 1 629 checks, 0 failed.
+
+## Gate 2 — the three codegen items, each measured, one landed
+
+`docs/PHASE9.md` §4 set out three items and one experiment.  The experiment was
+run first because the other three are additions and it is a subtraction; all
+four results are below, and only measured winners would have stayed.
+
+**1. The left-call temp slot: measured, rejected.**  `fib(n-1) + fib(n-2)` saves
+the result of the left call on the machine stack (`push eax` … `mov ecx, eax` /
+`pop eax`).  The proposed alternative was a compiler temp slot in `.data`
+(`mov [ebx+ctmp], eax` … `mov eax, [ebx+ctmp]`).  It was built and run:
+
+```
+MISMATCH fib: c -O2 said 9227465, indus said 18
+```
+
+The slot is global to the generated program, and the right-hand call is a
+*nested* `fib` that uses the same slot, so the left result is destroyed before
+it is read.  A temp slot can only work if it is a stack slot, and a stack slot
+is what `push`/`pop` already is — the winner is the code that was already
+there.  Reverted; `stage3/lang.indus` is unchanged by this item and the numbers
+in `BENCHMARKS.md` still describe the shipped emitter.
+
+**2. Value numbering per basic block: measured, not landed.**  The census on the
+current emitter, all four benchmarks (instruction counts of the emitted
+assembly, runtime included):
+
+| program | instructions | array bounds checks |
+|---|---:|---:|
+| `fib` | 118 | 0 |
+| `loop` | 104 | 0 |
+| `array` | 243 | 8 |
+| `callloop` | 112 | 0 |
+
+`fib`'s whole body is the case: three `mov eax, [ebp+8]` per call (the frame slot
+of `n`), of which the one after `call p_fib` cannot be dropped without knowing
+that a callee cannot write the caller's parameter — which is true, and is the
+analysis the item needs — and the one at `L3:` is reached both by fallthrough
+and by a jump, so it needs a fallthrough-aware block model rather than the flat
+one.  Nothing landed: a half-model here changes numbers that no fixture guards,
+and the release does not ship an unmeasured claim.  The gap stays where
+`BENCHMARKS.md` §"Where the remaining gap is" already puts it.
+
+**3. Bounds-check elision from range analysis: measured, not landed.**  The
+`array` benchmark is the target: `while i < n - 1 { if a[i] > a[i+1] … }` with
+`let a[1024]`.  Inside `sort(n)`, `n` is a parameter, and the compiler does not
+inline, so `i < n - 1` bounds `i` only in terms of `n` — nothing relates `n` to
+1024.  Every one of the eight checks in `array` is of that shape; the analysis
+would have to prove a property that is simply not in the program.  A constant
+index (`a[0]`) would be provable, and there are none in the benchmark set.
+Not landed, with the reason measured rather than assumed.
+
+**4. Direct `&&`/`||` jumps in conditions: measured, zero target.**  `grep -c
+'&&\|||'` over `bench/indus/*.lang` and `examples/lang/*.lang` returns 0 — no
+benched or shipped program uses a logical operator, and `if`/`while` on a plain
+comparison already jumps directly (that was gate 4 of phase 6).  The item buys
+nothing for any program the project measures, so it is not landed in the release.
+
+The benchmark session for this gate (interleaved, medians of five, same machine
+as `BENCHMARKS.md` states) is recorded there under "Phase 10"; `fib` 71.83 ms,
+`loop` 21.25, `array` 17.88, `callloop` 8.54 on PE32, all within noise of the
+phase-9 session, which is the expected result for a gate that changed no
+emitter path.
