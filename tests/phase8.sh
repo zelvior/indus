@@ -252,8 +252,8 @@ printf '%s\n' $SUBSET | sort > "$TMP/subset.txt"
 insn_lines stage3/lang.indus | sort -u > "$TMP/st3.mn"
 eq "the language compiler still uses nothing outside the 29-mnemonic subset" \
    "$(comm -23 "$TMP/st3.mn" "$TMP/subset.txt" | tr '\n' ' ')" ""
-eq "and its instruction count is 3500" \
-   "$(insn_lines stage3/lang.indus | wc -l | tr -d ' ')" "3500"
+eq "and its instruction count is 3950" \
+   "$(insn_lines stage3/lang.indus | wc -l | tr -d ' ')" "3950"
 eq "seed2 still refuses the nine non-CORE mnemonics" \
    "$(grep -c 'k_\(and\|cdq\|idiv\|int\|jg\|movsx\|nop\|not\|test\): bytes' bootstrap/seed2.indus)" "0"
 eq "and it still assembles stage1 to the shipped stage-1 image" \
@@ -884,6 +884,225 @@ build_both elseif && ok "the else-if fixture assembles for both targets" \
 both_say elseif "1|2|3|4|"
 eq "else if compiles to one test per condition" \
    "$(asm_text elseif | grep -c '^  jge L')" "3"
+
+section "10. 8.5: for, runtime-sized arrays and string variables"
+
+# for i in <lo> to <hi> { ... } -- the bound is inclusive and the limit is
+# evaluated once, before the first turn
+cat > "$TMP/for1.lang" <<'EOF'
+let s = 0;
+for i in 0 to 4 {
+  s = s + i;
+}
+print s;
+EOF
+build_both for1 && ok "the for fixture assembles for both targets" \
+    || no "the for fixture assembles for both targets"
+both_say for1 "10|"
+
+cat > "$TMP/for2.lang" <<'EOF'
+fn f(n) {
+  let s = 0;
+  for i in 1 to n {
+    if i == 3 { continue; }
+    if i > 5 { break; }
+    s = s + i;
+  }
+  return s;
+}
+print f(8);
+print f(2);
+EOF
+build_both for2 && ok "the break/continue fixture assembles for both targets" \
+    || no "the break/continue fixture assembles for both targets"
+both_say for2 "12|3|"
+
+cat > "$TMP/for3.lang" <<'EOF'
+let s = 0;
+for i in 0 to 2 {
+  for j in 0 to 2 {
+    s = s + 1;
+  }
+}
+print s;
+EOF
+build_both for3 && ok "the nested-for fixture assembles for both targets" \
+    || no "the nested-for fixture assembles for both targets"
+both_say for3 "9|"
+
+# the limit is a value, not a re-evaluation: a call in it runs exactly once
+cat > "$TMP/for4.lang" <<'EOF'
+let calls = 0;
+fn limit() {
+  calls = calls + 1;
+  return 3;
+}
+let t = 0;
+for i in 1 to limit() {
+  t = t + i;
+}
+print t;
+print calls;
+EOF
+build_both for4 && ok "the for-limit fixture assembles for both targets" \
+    || no "the for-limit fixture assembles for both targets"
+both_say for4 "6|1|"
+
+refuse "a for variable used after its loop" E_UNDEFINED_NAME 'fn f() {
+  for i in 0 to 2 {
+    print i;
+  }
+  return i;
+}
+print f();
+' "a declared name" "i"
+
+# let a[n]; -- the length is a runtime value and the storage comes from the
+# program's pool, so the array is a pointer and a count, bounds checked at run
+# time against the count
+cat > "$TMP/dyn1.lang" <<'EOF'
+fn fill(n) {
+  let a[n];
+  for i in 0 to n - 1 {
+    a[i] = i * i;
+  }
+  let s = 0;
+  for i in 0 to n - 1 {
+    s = s + a[i];
+  }
+  return s;
+}
+print fill(4);
+print fill(1);
+EOF
+build_both dyn1 && ok "the runtime-length array assembles for both targets" \
+    || no "the runtime-length array assembles for both targets"
+both_say dyn1 "14|0|"
+
+cat > "$TMP/dyn2.lang" <<'EOF'
+fn total(a[], n) {
+  let s = 0;
+  for i in 0 to n - 1 {
+    s = s + a[i];
+  }
+  return s;
+}
+fn build(n) {
+  let a[n];
+  for i in 0 to n - 1 {
+    a[i] = i + 1;
+  }
+  return total(a, n);
+}
+print build(5);
+EOF
+build_both dyn2 && ok "a runtime array passed as an array parameter assembles" \
+    || no "a runtime array passed as an array parameter assembles"
+both_say dyn2 "15|"
+
+cat > "$TMP/dyn3.lang" <<'EOF'
+fn rec(n) {
+  if n == 0 { return 0; }
+  let a[n];
+  a[n - 1] = n;
+  return rec(n - 1) + a[n - 1];
+}
+print rec(4);
+EOF
+build_both dyn3 && ok "a runtime array in a recursive frame assembles" \
+    || no "a runtime array in a recursive frame assembles"
+both_say dyn3 "10|"
+
+# the bounds check is the runtime length, and it traps like every other one
+cat > "$TMP/dyn4.lang" <<'EOF'
+fn pick(n, k) {
+  let a[n];
+  a[0] = 10;
+  a[1] = 20;
+  return a[k];
+}
+print pick(2, 1);
+print pick(2, 5);
+EOF
+build_both dyn4 && ok "the runtime-bounds fixture assembles for both targets" \
+    || no "the runtime-bounds fixture assembles for both targets"
+both_say dyn4 "20|indus: array index out of bounds|"
+"$LD" "$TMP/dyn4.exe" > /dev/null 2>&1
+eq "and it exits 3 on pe32" "$?" "3"
+"$TMP/dyn4.elf" > /dev/null 2>&1
+eq "and it exits 3 on elf32" "$?" "3"
+
+# the pool runs out loudly rather than writing past itself
+cat > "$TMP/dyn5.lang" <<'EOF'
+fn big(n) {
+  let a[n];
+  a[0] = 1;
+  return a[0];
+}
+print big(100000);
+EOF
+build_both dyn5 && ok "the oversized-allocation fixture assembles" \
+    || no "the oversized-allocation fixture assembles"
+both_say dyn5 "indus: out of pool|"
+"$TMP/dyn5.elf" > /dev/null 2>&1
+eq "and an exhausted pool exits 4" "$?" "4"
+
+refuse "a runtime length at the top level" E_DYNAMIC_GLOBAL 'let n = 3;
+let a[n];
+print 1;
+' "a compile-time size at the top level" "a"
+
+# let s = "text"; -- a string variable is the address of an interned literal
+cat > "$TMP/str1.lang" <<'EOF'
+let s = "hello";
+print s;
+print "!";
+print 1;
+s = "bye";
+print s;
+EOF
+build_both str1 && ok "the string fixture assembles for both targets" \
+    || no "the string fixture assembles for both targets"
+both_say str1 "hello!1|bye"
+
+cat > "$TMP/str2.lang" <<'EOF'
+fn greet(n) {
+  let msg = "n=";
+  print msg;
+  print n;
+  return 0;
+}
+print greet(7);
+EOF
+build_both str2 && ok "the string-in-a-function fixture assembles" \
+    || no "the string-in-a-function fixture assembles"
+both_say str2 "n=7|0|"
+
+# a string variable is never promoted: it holds an address, and the loop below
+# assigns it, which used to be enough to put it in a register
+cat > "$TMP/str3.lang" <<'EOF'
+let i = 0;
+let s = "a";
+while i < 2 {
+  s = "b";
+  print s;
+  i = i + 1;
+}
+EOF
+build_both str3 && ok "the string-in-a-loop fixture assembles" \
+    || no "the string-in-a-loop fixture assembles"
+both_say str3 "bb"
+eq "and the loop promotes the integer, not the string" \
+   "$(asm_text str3 | grep -c '^  mov edi, \[ebx+v_s\]$')" "1"
+
+refuse "a string variable used as an integer" E_TYPE 'let s = "abc";
+let x = 5;
+x = s;
+print x;
+' "an integer value" "s"
+refuse "a string variable assigned a number" E_TYPE 'let s = "abc";
+s = 5;
+' "a string value" "s"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

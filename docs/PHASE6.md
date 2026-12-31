@@ -70,16 +70,21 @@ Statements:
 | --- | --- |
 | `let <name> = <expr>;` | declare a variable (32-bit signed integer) and initialise it |
 | `let <name>[<n>];` | declare an array of `n` integers, zeroed |
+| `let <name>[<expr>];` | declare an array whose length is a runtime value, in the program's pool (phase 8.5) |
+| `let <name> = "<text>";` | declare a string variable, bound to an interned literal (phase 8.5) |
+| `<name> = "<text>";` | rebind a string variable |
 | `<name>[<expr>]` | read an element |
 | `<name>[<expr>] = <expr>;` | write an element; the index is checked against the declared size |
 | `print "<text>";` | write a string literal, escapes decoded, no newline added |
 | `<name> = <expr>;` | assign to a variable that was declared |
 | `print <expr>;` | write the value in decimal, then CRLF |
+| `print <name>;` | write a string variable's bytes, no newline (phase 8.5) |
 | `exit <expr>;` | terminate with that status |
 | `if <expr> { ... }` | run the block when the value is not zero |
 | `if <expr> { ... } else { ... }` | with an optional else block |
 | `if <expr> { ... } else if <expr> { ... }` | an else may be followed by an `if` instead of a block (phase 8.4) |
 | `while <expr> { ... }` | loop while the value is not zero |
+| `for <name> in <lo> to <hi> { ... }` | count from `lo` to `hi`, both bounds included, the limit read once (phase 8.5) |
 | `break;` | leave the innermost `while` (phase 8.4) |
 | `continue;` | skip to the next turn of the innermost `while` (phase 8.4) |
 | `{ ... }` | a bare block is a statement |
@@ -353,6 +358,8 @@ front end now owns the symbol table it was already keeping.
 | `E_ARITY` | a call passes a different number of arguments than the `fn` declares | `the declared arity` | the name |
 | `E_RETURN_OUTSIDE_FUNCTION` | `return` at the top level | `inside a function` | `return` |
 | `E_OUTSIDE_LOOP` | `break` or `continue` with no `while` around it | `a loop` | `break` or `continue` |
+| `E_DYNAMIC_GLOBAL` | `let a[expr];` at the top level, where the array's size is its storage | `a compile-time size at the top level` | the name |
+| `E_TYPE` | a string variable used as an integer, or assigned one | `an integer value` / `a string value` | the name |
 | `E_FRAME_FULL` | a function's parameters and locals exceed 240 bytes | `a frame under 240 bytes` | the function |
 | `E_LOCALS_FULL` | more locals than the slot table holds | `a frame under 240 bytes` | the function |
 | `E_NAME_LONG` | a function name longer than 12 characters | `a name of at most 12 chars` | the name |
@@ -406,14 +413,15 @@ Stated plainly, because the gap list is the roadmap:
 
 | missing | consequence | what it needs |
 | --- | --- | --- |
-| dynamic arrays | a size is a compile-time constant; `let a[n];` does not take a variable | array descriptors, or a heap |
-| string variables (only literals exist) | you cannot build a string | a heap, or a fixed buffer type and a length |
+| ~~dynamic arrays~~ | **closed in phase 8 gate 8.5** for a function's locals: `let a[n]` takes a runtime length, the storage comes from a 16 KiB pool and an overflow traps; a top-level length is still refused (`E_DYNAMIC_GLOBAL`) | a heap that can free, if that is ever wanted |
+| ~~string variables~~ | **closed in phase 8 gate 8.5** for literals: `let s = "text"`, `s = "other"`, `print s` | concatenation and comparison, which need a length rather than a NUL |
 | ~~arrays as parameters~~ | **closed in phase 8 gate 8.3**: `fn swap(a[], i, j)` takes a pointer and a length, and the callee bounds checks against the length | — |
 | ~~short-circuit `&&` `||`~~ | **closed in phase 7 gate 4c**: `&&`/`||` jump over the right operand, and a comparison used as a condition jumps directly | — |
 | ~~fixed 256-byte frames~~ | **closed in phase 7 gate 4b**: the frame is computed from the locals in use, aligned to 4, and omitted when it is 0 | — |
 | ~~block scoping~~ | **closed in phase 8 gate 8.4**: a `let` dies at its block's closing brace, a nested block may shadow, and the frame slots stay monotonic so no offset moves | — |
 | ~~`else if`, `break`, `continue`~~ | **closed in phase 8 gate 8.4**: `else` may be followed by an `if`, and the two loop statements belong to the innermost `while` | — |
-| `for` | a counting loop is written as `let i = 0; while i < n { ... i = i + 1; }` | a parser arm; the code generator already has the shape |
+| ~~`for`~~ | **closed in phase 8 gate 8.5**: `for i in 0 to n { }`, inclusive, limit read once | — |
+| explicit type annotations | there is no syntax for one, and none is needed: the initialiser says what a variable is | a second spelling of a declaration, which this language does not want (`docs/PHASE8.md` §5) |
 | 8/16-bit types, unsigned, floats | everything is a 32-bit int | independently large |
 | no register allocation | every value goes through `eax`/`ecx`; a value that must survive another evaluation still goes on the machine stack, and nothing survives a statement boundary | a codegen rewrite, and the biggest single win left (see `BENCHMARKS.md`); gates 4a–4e took the cheap wins below it, and the leaf-operand change (`docs/PHASE7.md` §4.2) took the stack out of the leaf cases |
 | ~~`imul reg,reg`~~ | **closed in phase 7 gate 4a**: multiplication is one `imul eax, ecx` | — |
@@ -437,6 +445,9 @@ a conventional code generator reaches for, frames included.
 | a block is a scope | a block's `let` is gone after the brace (`E_UNDEFINED_NAME`), a nested block shadows an enclosing name and a parameter without touching either, a same-block redeclare is `E_DUPLICATE_NAME`, a later local takes a fresh slot (offsets unchanged) |
 | the loop statements land where they should | `break` and `continue` in the innermost of two nested loops, in a promoted loop (store-back before a `break`, none before a `continue`), and `E_OUTSIDE_LOOP` for both outside any loop |
 | `else if` chains | four-way classification, and one test per condition in the emitted assembly |
+| `for` counts correctly | an inclusive bound, a limit read once, `break` and `continue` inside it, a nest of two, and the loop variable dying at the closing brace |
+| a runtime length works | `let a[n]` filling and summing, passed on to an array parameter, one per recursive frame, a bounds trap against the runtime length, and an pool overflow trapping instead of writing past itself |
+| strings hold bytes | a literal bound to a variable, rebound, printed, printed from inside a function, and refused where a number is wanted |
 | functions are right | a call and its return value, two arguments in the right order, arguments evaluated into the callee's parameters, three and sixteen parameters, twelve locals in one frame, a call nested in a call, a function with no `return` yielding 0, `return` from inside a loop, a call before the definition, two functions calling each other |
 | recursion is right | `fib(10)`/`fib(15)`, `fact(6)`, and 200 nested frames — each recursive call getting its own copy of the parameters |
 | logical operators are right | `&&`, `||`, `!`, and a combination of a comparison with a comparison |

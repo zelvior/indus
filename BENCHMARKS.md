@@ -204,20 +204,20 @@ on this page slightly wrong in the same direction.
 | `pe_loader exit0.exe` — loader plus an empty program | 1.46 |
 | `exit0.elf` — an empty elf32 program, no loader | 1.34 |
 | `indus.exe < stage2/compiler.indus > x.exe` — the whole 2 743-line compiler | 3.12 |
-| `indus.exe < stage3/lang.indus > lang.exe` — the 4 828-line language compiler | 5.01 |
+| `indus.exe < stage3/lang.indus > lang.exe` — the 5 405-line language compiler | 5.01 |
 | `lang.exe < examples/lang/primes.lang > primes.indus` — Indus-0 → assembly | 1.71 |
 | `indus.exe < primes.indus > primes.exe` — assembly → PE32 | 1.98 |
 
 The compiler that compiles a 2 743-line program in 3.48 ms is a 14 848-byte
 PE32 image. Its ELF32 twin is 24 576 bytes, because the ELF32 container carries
 the import shims and the four `int 0x80` stubs. The Indus-0 compiler it produces
-is 49 152 bytes.
+is 51 712 bytes.
 
 | image | size | what it is |
 | --- | ---: | --- |
 | `bootstrap/indus.exe` | 14 848 B | the shipped assembler/compiler, PE32, self-reproducing |
 | `bootstrap/indus` | 24 576 B | the same source as ELF32, cross-builds the other |
-| `stage3/lang.indus` → `lang.exe` | 49 152 B | the Indus-0 compiler, a normal Indus program |
+| `stage3/lang.indus` → `lang.exe` | 51 712 B | the Indus-0 compiler, a normal Indus program |
 | `tests/pe_loader` | 8 744 B | the test bench's PE loader (not part of the toolchain) |
 
 ## The programs
