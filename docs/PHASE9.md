@@ -164,44 +164,59 @@ gained the language reference for all of it. `SHA256SUMS` was regenerated, the
 
 ---
 
-## 2. Why gates 2–5 are not here
+## 2. Gate A — the capacity was raised, as bootstrap work
 
-Phase 9 is not a phase where the language got harder and the work is unfinished;
-it is a phase where the compiler ran out of room. The numbers:
+Gate 1 ended with 56 bytes of text headroom, which is not enough for any of the
+remaining gates. The decision for this phase was that **the ceiling goes up**,
+and that it goes up in the bootstrap rather than as a local hack: the same
+capacity has to hold in the shipped seed, the stage-1 and stage-2 compilers and
+the legacy binutils floor, or the ladder stops being one program.
 
-```
-MAXTEXT   20 480        .text now   20 424     free      56
-MAXDATA   32 768        .data now   31 975     free     793
-```
+### 2.1 The new limits, and where each number comes from
 
-Every feature left in the gate list needs compiler code, and the cheapest of them
-is far larger than 56 bytes:
+| quantity | before | now | why this value |
+|---|---|---|---|
+| `MAXTEXT` | 20 480 (0x5000) | **32 768 (0x8000)** | 0x8000 is the largest text that keeps the PE32 layout safe: text starts at RVA 0x10000 and the ELF text page starts at 0x1000, and 0x8000 is a page multiple |
+| `MAXDATA` | 32 768 (0x8000) | **49 152 (0xc000)** | PE32 `.data` sits at RVA 0x3000, so data must end below the text RVA: 0x3000 + 0xc000 = 0xf000 < 0x10000 |
+| ELF32 `.data` RVA | 0x5000 | **0xa000** | data above text with a guard page between: text ends at 0x1000 + 0x8000 = 0x9000, the guard page is 0x9000..0xa000, data begins at 0xa000 |
+| compiler stack | 302 336 B | **331 008 B** | source 131 072 + text 32 768 + data 49 152 + PE header 512 + labels 30 720 + fixups 86 016 + `.idata` 160 + 608 slack |
+| labels / fixups | 1 536 / 3 072 | unchanged | `stage1/compiler.indus` still names 355 labels and 1 086 references, so seed2's 512 / 1 536 tables still hold it |
 
-| gate | shape of the code it needs | realistic cost |
-|---|---|---|
-| 2 — global runtime arrays | startup emission (allocate, zero, store the hidden pointer/length), a new statement-level init pass, and the pool checkpoint in the prologue and shared epilogue | 250–400 B |
-| 3 — value numbering | a per-block table of slot → register, invalidation at calls/labels/jumps/array stores, plus the load/store elision | 400–700 B |
-| 3 — range analysis | an interval lattice per slot, a fixpoint over the loop body, and the elision rule | 400–600 B |
-| 4A/4B — kinds | a kind lattice in the expression emitter, masking, unsigned comparison selection, the conversion syntax, two new diagnostics | 300–500 B |
-| 5 — bundle | no compiler code; documentation and runs | — |
+The compiler's whole workspace is therefore **331 KiB of stack** — under the
+512 KiB cap `tests/phase1.sh` asserts for the target class, and trivial against
+the 1 GB machine the project is aimed at. Nothing is allocated dynamically and
+nothing moved to `.data`, so the budget is a compile-time fact rather than a
+runtime hope.
 
-There are two ways to make room, and both are worse than saying so:
+### 2.2 The ladder was re-proved, not assumed
 
-1. **Raise `MAXTEXT`.** It is one line in `compiler/indus.s`, but that image is a
-   shipped artifact (`compiler/indus`, `SHA256SUMS`, and the stage-1 hash in
-   `tests/phase5.sh`), and the whole point of the ceiling is that the compiler is
-   built by the assembler it builds. Raising it is a phase-5 decision about the
-   bootstrap, not a way to fit a phase-9 feature.
-2. **Squeeze harder.** The thunk passes are already applied; what is left is
-   algorithmic sharing (a common expression emitter), which is a refactor of
-   `stage3/lang.indus` on the scale of a phase, not a commit.
+The change is six immediates per compiler plus the seed's own copy of the ELF
+data RVA — but the seed is shipped as *bytes*, so it had to be regenerated and
+every rung re-proved:
 
-So gate 1 is the last feature this phase can carry, and the honest thing to write
-down is the budget, the measurement, and the design of what comes next. The next
-phase should either raise the ceiling with the bootstrap work to match, or split
-the compiler into overlays — those are phase-10 decisions.
+1. `compiler/indus.s` (the binutils floor) was rebuilt with `as`/`ld` and
+   re-pinned in `tests/phase5.sh`; its `.space` buffers live in `.bss`, so the
+   floor's file size did not move (21 896 B).
+2. `bootstrap/seed2.indus` took the same ELF data-RVA constant, and seed2 was
+   re-derived through the disclosed route (`compiler/indus < seed2.indus` for
+   PE32, the `mk-elf-src.sh` variant for ELF32), then dumped to
+   `bootstrap/seed2.hex` and disassembled again into `DISASSEMBLY-seed2.md` —
+   in which exactly **one instruction row changed** (`mov $0x5000,%eax` →
+   `mov $0xa000,%eax`) plus the four hash rows.
+3. seed2 assembles `stage1/compiler.indus` to `bootstrap/indus.exe` (14 848 B)
+   and to `bootstrap/indus` (24 576 B) byte for byte; stage1 rebuilds itself,
+   rebuilds stage2 to the same bytes, and each container cross-builds the other.
+4. The seed does **not** need wider tables: the source it assembles is
+   unchanged in size and shape (1 981 instruction lines, 355 labels), so no
+   mnemonic, directive or operand form was added anywhere — the phase-8 §4 pin
+   still holds.
 
----
+### 2.3 Headroom after the raise
+
+| | used | capacity | free |
+|---|---|---|---|
+| `stage3/lang.indus` `.text` | 20 424 | 32 768 | **12 344** |
+| `stage3/lang.indus` `.data` | 31 975 | 49 152 | **17 177** |
 
 ## 3. Gate 2, as designed (not implemented)
 

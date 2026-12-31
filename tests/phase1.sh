@@ -649,19 +649,21 @@ end
 EOF
 expect_error "unterminated string" "$TMP/bad-string.indus" "E_UNTERMINATED_STRING" 7
 
-# Overflow trips where capacity runs out: prologue 12 B, MAXTEXT 0x5000, and the
-# fixture is `nop` (1 byte each) so the line number is exactly 5 + MAXTEXT - 12.
+# Overflow trips where capacity runs out: the 12-byte prologue plus MAXTEXT
+# 0x8000 of text, and `push 0x12345678` is 5 bytes per line, which keeps the
+# fixture inside the 131 064-byte source buffer.  The 6 552nd push is the one
+# whose second byte would reach 0x8000, so the report is line 5 + 6 551.
 {
     printf 'unit big\nentry start\ntext\nstart:\n'
     i=0
-    while [ "$i" -lt 20500 ]; do printf 'nop\n'; i=$((i + 1)); done
+    while [ "$i" -lt 6600 ]; do printf 'push 0x12345678\n'; i=$((i + 1)); done
     printf 'end\nend\n'
 } > "$TMP/big.indus"
-expect_error "text section overflow" "$TMP/big.indus" "E_TEXT_FULL" $((5 + 20480 - 12))
+expect_error "text section overflow" "$TMP/big.indus" "E_TEXT_FULL" 6556
 
 # The data buffer has its own ceiling: one long `bytes` string packs one byte per
-# source byte, so a single line overruns MAXDATA 0x8000.
-BIGD=$(awk 'BEGIN { for (i = 0; i < 33000; i++) printf "a" }')
+# source byte, so a single line overruns MAXDATA 0xc000.
+BIGD=$(awk 'BEGIN { for (i = 0; i < 49500; i++) printf "a" }')
 {
     printf 'unit big\nentry start\ntext\nstart:\n  ret\ndata\n'
     printf 'blob: bytes "%s"\n' "$BIGD"

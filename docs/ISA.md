@@ -291,7 +291,7 @@ few inputs where the two disagree. Do not rely on it in programs.
   what the general `rmrr` path emits. Real assemblers pick the shortest form; this
   one picks the fixed one, which is why `and eax, 255` is six bytes and not three,
   and `[ecx+4]` is `mod 10` instead of `mod 01`. The cost is code size (`.text` is
-  capped at 16 KiB, and the compiler itself needs 0x2283 of it); the benefit is that
+  capped at 32 KiB since phase 9, and the compiler itself needs 0x26c3 of it); the benefit is that
   stage 1 and stage 2 cannot drift.
 * `esp`/`ebp` are refused as a base register in `[<reg>]` (`E_OPERAND`): mod 00 has
   no encoding for either. Both work with a displacement.

@@ -180,8 +180,8 @@ program.
 
 | Limit | Value | Error |
 |---|---|---|
-| code bytes (`.text`) | 16 384 | `E_TEXT_FULL` |
-| data bytes (`.data`) | 32 768 | `E_DATA_FULL` |
+| code bytes (`.text`) | 32 768 | `E_TEXT_FULL` |
+| data bytes (`.data`) | 49 152 | `E_DATA_FULL` |
 | labels (name 16 B + RVA 4 B each) | 1 536 | `E_TABLE_FULL` |
 | unresolved references (28 B each) | 3 072 | `E_TABLE_FULL` |
 | imports available | 4 (`import0..3`) | `E_UNDEFINED_LABEL` |
@@ -271,8 +271,8 @@ no partial executable is written to stdout. Every field is present:
 | `E_UNDEFINED_LABEL` | a reference never resolved | the line that made it |
 | `E_LABEL_SECTION` | a `jmp`/`call` target is a `.data` label | the line that made it |
 | `E_UNTERMINATED_STRING` | `bytes "` with no closing quote | the string's line |
-| `E_TEXT_FULL` | code exceeded 16 384 bytes | the statement that overflowed |
-| `E_DATA_FULL` | data exceeded 32 768 bytes | the statement that overflowed |
+| `E_TEXT_FULL` | code exceeded 32 768 bytes | the statement that overflowed |
+| `E_DATA_FULL` | data exceeded 49 152 bytes | the statement that overflowed |
 | `E_TABLE_FULL` | more than 1 536 labels or 3 072 references | the statement that overflowed |
 | `E_NAME_LONG` | a label or reference name over 15 characters | the statement |
 | `E_DUP_LABEL` | the same label name defined twice | the second definition |

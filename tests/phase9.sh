@@ -49,12 +49,15 @@ section "1. the compiler still builds, and inside the ceilings"
 eq "stage3/lang.indus assembles" "$?" "0"
 eq "no diagnostics" "$(wc -c < "$TMP/lang.err" | tr -d ' ')" "0"
 
-# The assembler's own limits (compiler/indus.s: MAXTEXT 0x5000, MAXDATA 0x8000)
-# are what the compiler's build has to fit in.  An image whose sections are
-# larger than that could not have been produced at all, so this is a check that
-# the image is what the ceiling allows -- not a style rule.
-eq "the compiler image is under the 20 480-byte text ceiling" \
-   "$( [ "$(stat -c %s "$LANGEXE")" -lt 70000 ] && echo yes )" "yes"
+# The assembler's own limits (compiler/indus.s: MAXTEXT 0x8000, MAXDATA 0xc000)
+# are what the compiler's build has to fit in: the .text VirtualSize of the
+# image is read out of its own section header (e_lfanew + 0x18 + 0xe0 + 8).
+txt_vs() {   # txt_vs <image> -- .text VirtualSize, decimal
+    pe=$(od -An -tu4 -j 60 -N 4 "$1" | tr -d ' ')
+    od -An -tu4 -j $((pe + 248 + 8)) -N 4 "$1" | tr -d ' '
+}
+eq "the compiler's .text fits the 32 768-byte ceiling" \
+   "$( [ "$(txt_vs "$LANGEXE")" -le 32768 ] && echo yes )" "yes"
 
 # lang_run <name> <source-file> : compile, assemble, run; stdout in $TMP/<name>.pe.out
 lang_run() {

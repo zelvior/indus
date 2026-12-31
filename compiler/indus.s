@@ -78,10 +78,10 @@
     .set SYS_read,  3
     .set SYS_write, 4
 
-    .set MAXTEXT,   0x5000
+    .set MAXTEXT,   0x8000
     .set MAXLABELS, 1536
     .set MAXFIXUPS, 3072
-    .set MAXDATA,   0x8000
+    .set MAXDATA,   0xc000
     .set MAXSRC,    0x20000
     .set ELFBASE,   0x08048000
     .set OUTSIZE,   1536
@@ -702,7 +702,7 @@ fix_apply:
     jnz     5f
     /* rel32: the target must be inside .text. The two RVAs bases put the
        sections in opposite orders (pe32: data 0x3000 below text 0x10000;
-       elf32: data 0x5000 above text 0x1000), so the test is not a comparison
+       elf32: data 0xa000 above text 0x1000), so the test is not a comparison
        against a base but a range check: text-relative offset < MAXTEXT. */
     mov     edx, eax
     sub     edx, [trva]
@@ -856,7 +856,7 @@ do_unit:
  *
  *            text RVA   data RVA     container
  *   pe32      0x10000    0x3000      the Phase 0 PE image (the default)
- *   elf32     0x1000     0x5000      a static ELF32 EXEC at 0x08048000
+ *   elf32     0x1000     0xa000      a static ELF32 EXEC at 0x08048000
  *
  * The bases differ because the two containers place their segments
  * differently: PE maps the headers at 0, so text starts one 64 KiB block up;
@@ -888,7 +888,7 @@ do_target:
     test    eax, eax
     jz      err_targetunk
     mov     dword ptr [trva], 0x1000
-    mov     dword ptr [drva], 0x5000
+    mov     dword ptr [drva], 0xa000
     mov     dword ptr [targetset], 1
     mov     dword ptr [targetelf], 1
     jmp     stmt_done
@@ -2129,7 +2129,7 @@ emit_pe:
     mov     word ptr [outbuf+0x46], 3   # NumberOfSections
     jmp     7f
 6:  mov     word ptr [outbuf+0x46], 2
-    /* SizeOfImage: .text starts at 0x10000 and the data area (0x3000..0xB000
+    /* SizeOfImage: .text starts at 0x10000 and the data area (0x3000..0xF000
        at the MAXDATA cap) always ends below it, so the image ends with .text. */
 7:  mov     eax, [textlen]
     add     eax, 0x10000
@@ -2259,7 +2259,7 @@ wr_zero:
  *   PT_LOAD  R|W  offset 0x1000+textraw     vaddr 0x0804D000  data only
  *
  * The text page and the data page are what make the internal RVAs (text 0x1000,
- * data 0x5000) both page-congruent, so one ebx -- the image base, computed by
+ * data 0xa000) both page-congruent, so one ebx -- the image base, computed by
  * the prologue from its own load address -- addresses both segments and every
  * fixup, lea and call displacement is identical to the pe32 build's.
  *
@@ -2622,7 +2622,7 @@ numbuf:     .space 16
 labels:     .space MAXLABELS*20
 fixups:     .space MAXFIXUPS*28
 textbuf:    .space MAXTEXT
-databuf:    .space 32768
+databuf:    .space 49152
 outbuf:     .space 2048
 srcbuf:     .space 131072
 probe:      .space 4

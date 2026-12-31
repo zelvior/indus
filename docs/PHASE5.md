@@ -48,7 +48,7 @@ assemble — actually uses, and by nothing else:
 | memory operand kinds | 4 | `[reg]`, `[reg+reg]`, `[reg+disp]`, `[reg+reg+disp]` |
 | directives | 5 | `text`, `data`, `bytes`, `dword`, `zero` |
 | labels needed | 355 | plus 1 086 label references |
-| text / data emitted | 9 400 / 4 600 B | `.text` 0x26c3 of the shipped image |
+| text / data emitted | 9 923 / 2 966 B | `.text` 0x26c3 of the shipped image |
 | error codes reachable | 18 | `docs/PHASE1.md#error-codes` |
 
 The full assembler carries **38** mnemonics. Nine of them —

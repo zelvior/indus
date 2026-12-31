@@ -11,8 +11,8 @@ text
 # per program, so the compiler depends on no file, no seed image and no host
 # tool at run time.
 #
-# Memory: the source (131072), the .text image (20480), the .data image
-# (32768) and the 512-byte PE header all live on the stack; ebp holds the
+# Memory: the source (131072), the .text image (32768), the .data image
+# (49152) and the 512-byte PE header all live on the stack; ebp holds the
 # source base, ebx is ImageBase, esi is the parse cursor.
 # =============================================================================
 # stage1/compiler.indus -- rung 1: the assembler, written in the Indus subset.
@@ -36,14 +36,14 @@ text
 # =============================================================================
 
 start:
-  sub esp, 302336
+  sub esp, 331008
   mov ebp, esp
   mov eax, ebp
   add eax, 131072
   mov [ebx+txp], eax
-  add eax, 20480
-  mov [ebx+dtp], eax
   add eax, 32768
+  mov [ebx+dtp], eax
+  add eax, 49152
   mov [ebx+hbp], eax
   add eax, 512
   mov [ebx+labp], eax
@@ -106,7 +106,7 @@ readdone:
 # eb: al -> text image; ed: eax -> text image; db/dd: the same for .data
 eb:
   mov ecx, [ebx+txl]
-  cmp ecx, 20480
+  cmp ecx, 32768
   jae err_full
   mov edi, [ebx+txp]
   add edi, ecx
@@ -117,7 +117,7 @@ eb:
 
 ed:
   mov ecx, [ebx+txl]
-  cmp ecx, 20480
+  cmp ecx, 32768
   jae err_full
   mov edi, [ebx+txp]
   add edi, ecx
@@ -128,7 +128,7 @@ ed:
 
 db:
   mov ecx, [ebx+dtl]
-  cmp ecx, 32768
+  cmp ecx, 49152
   jae err_datafull
   mov edi, [ebx+dtp]
   add edi, ecx
@@ -632,11 +632,11 @@ fix_apply:
   jne 3f
   # rel32: the target must be inside .text. The RVA bases put the sections in
   # opposite orders on the two targets (data 0x3000 below text 0x10000 on pe32,
-  # data 0x5000 above text 0x1000 on elf32), so this is a range check on the
+  # data 0xa000 above text 0x1000 on elf32), so this is a range check on the
   # text-relative offset, not a comparison against the base.
   mov edx, eax
   sub edx, [ebx+trva]
-  cmp edx, 20480
+  cmp edx, 32768
   jae 4f
   mov eax, edx
   sub eax, ecx
@@ -867,7 +867,7 @@ do_unit:
 #
 #            text RVA   data RVA     container
 #   pe32      0x10000    0x3000      the Phase 0 PE image (the default)
-#   elf32     0x1000     0x5000      a static ELF32 EXEC at 0x08048000
+#   elf32     0x1000     0xa000      a static ELF32 EXEC at 0x08048000
 #
 # The bases differ because the containers place their segments differently. Both
 # keep data above the 16 KiB text cap and both leave ebx = image base as the one
@@ -903,7 +903,7 @@ do_target:
   je err_targetunk
   mov eax, 0x1000
   mov [ebx+trva], eax
-  mov eax, 0x5000
+  mov eax, 0xa000
   mov [ebx+drva], eax
   mov eax, 1
   mov [ebx+targetset], eax
@@ -2129,7 +2129,7 @@ prep_entry:
   jmp err_noentry
 1: mov edx, eax
   sub edx, [ebx+trva]
-  cmp edx, 20480
+  cmp edx, 32768
   jae err_entrydata
   mov [ebx+entryrva], eax
   ret
@@ -2348,7 +2348,7 @@ wr_zero:
 #   PT_LOAD  R|X  offset 0                    vaddr 0x08048000  headers + text
 #   PT_LOAD  R|W  offset 0x1000+textraw       vaddr 0x0804C000..  guard + data
 #
-# The text page is what makes the internal RVAs (text 0x1000, data 0x5000) both
+# The text page is what makes the internal RVAs (text 0x1000, data 0xa000) both
 # page-congruent, so one ebx -- the image base, computed by the prologue from its
 # own load address -- addresses both segments and every fixup, lea and call
 # displacement is identical to the pe32 build's.

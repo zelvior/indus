@@ -5,10 +5,10 @@ Reproduce any line below with the command printed next to it.
 
 | Artifact | Size | SHA-256 |
 |---|---|---|
-| `bootstrap/seed2.exe` (the PE32 rung) | 14336 bytes | `dadaeac3b6a283b9bb5a6c27a6cd07a65ca5825fdb47ed771c18b0a290f7b6c4` |
-| `bootstrap/seed2` (the ELF32 rung) | 24576 bytes | `36744baf832d741ff6d8e4e8ad488916b1b2b98d26fafd331e5f3ea8e25ad7d4` |
-| `bootstrap/seed2.hex` (the byte listing) | 43008 bytes | `f12963686b2e146cdb66508f1b269bdb74a354dde5630bf2655d1e9763e628a9` |
-| `bootstrap/seed2.indus` (the source it reproduces) | 52720 bytes | `28e1f1dfd056418998177ec35b2939bd686f7b62944a4cf0015ed3d526966ddb` |
+| `bootstrap/seed2.exe` (the PE32 rung) | 14336 bytes | `4d35e6574750581b0a87cd12afa1b6e47cafad4111bd8267b32fc484bd78f530` |
+| `bootstrap/seed2` (the ELF32 rung) | 24576 bytes | `66650f9d2f4b512663d73484269842af64249740d140a7ad1bee1c2cd4db9629` |
+| `bootstrap/seed2.hex` (the byte listing) | 43008 bytes | `cc93f8940e852d0db5e30cac75966dc40bf1fcbef46ae3942cecbeaef6cae5ac` |
+| `bootstrap/seed2.indus` (the source it reproduces) | 52720 bytes | `c419580658fe2af0cd285c9c5efcad49068292ac3323c7f0e67f8b62d4cf63dc` |
 
 ```
 sha256sum bootstrap/seed2.exe bootstrap/seed2 bootstrap/seed2.hex bootstrap/seed2.indus
@@ -792,7 +792,7 @@ objdump -D -b binary -m i386 --adjust-vma=0x410000 bootstrap/seed2.exe   # then 
 | `0x410cc2` | `0f 84 23 19 00 00` | `je     0x4125eb` |
 | `0x410cc8` | `b8 00 10 00 00` | `mov    $0x1000,%eax` |
 | `0x410ccd` | `89 83 50 30 00 00` | `mov    %eax,0x3050(%ebx)` |
-| `0x410cd3` | `b8 00 50 00 00` | `mov    $0x5000,%eax` |
+| `0x410cd3` | `b8 00 a0 00 00` | `mov    $0xa000,%eax` |
 | `0x410cd8` | `89 83 54 30 00 00` | `mov    %eax,0x3054(%ebx)` |
 | `0x410cde` | `b8 01 00 00 00` | `mov    $0x1,%eax` |
 | `0x410ce3` | `89 83 58 30 00 00` | `mov    %eax,0x3058(%ebx)` |
