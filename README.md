@@ -280,7 +280,15 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   written down in `docs/PHASE8.md` §5 rather than implied. What strings could
   not do in phase 8.5 — concatenation, comparison, `len`, indexing — needs a
   length rather than a NUL scan, and that is phase 9 gate 1.
-* **Phase 9 (started)** — the language and the backend again, one gate at a
+* **Phase 10 (current)** — the release phase. Gate 0 locked the baseline
+  (77/77 hashes, 1 616 checks). Gate 1 closed what phase 9 gate 2 had measured
+  and left open: a top-level `let a[n];` now takes its block from the pool with
+  the length in the visible slot and the base in the hidden one, every block is
+  zeroed, `len(a)` answers the element count for static and runtime arrays
+  alike, the pool cursor is saved at each block entry and put back at its end —
+  so a loop can allocate a runtime array per iteration, 100 000 times — and
+  `E_DYNAMIC_GLOBAL` is retired (`docs/PHASE10.md` §1).
+* **Phase 9** — the language and the backend again, one gate at a
   time. Gate 0 re-ran every suite and the benchmark set before a byte changed
   and made the low-level rebuild checks compare code bytes instead of whole
   object files, since binutils stamps an object name and a symbol table into

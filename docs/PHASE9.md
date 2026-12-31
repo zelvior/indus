@@ -219,7 +219,7 @@ every rung re-proved:
 | `stage3/lang.indus` `.text` | 20 424 | 32 768 | **12 344** |
 | `stage3/lang.indus` `.data` | 31 975 | 49 152 | **17 177** |
 
-## 3. Gate 2 — top-level runtime arrays: attempted, measured, not landed
+## 3. Gate 2 — top-level runtime arrays: attempted in phase 9, landed in phase 10
 
 The capacity work in §2 made this gate *affordable* (12 344 bytes of text
 headroom), so it was started rather than only designed. What that produced is a
@@ -296,7 +296,7 @@ hole.
   allocation loop, recursion depth, both escape refusals, `print len(a)` first,
   identical on both containers.
 
-Until then `E_DYNAMIC_GLOBAL` stays: a structured refusal is the honest
+Landed in phase 10 gate 1 (`docs/PHASE10.md`); `E_DYNAMIC_GLOBAL` is retired. Until then it stayed: a structured refusal is the honest
 behaviour for a feature whose base pointer is not wired yet.
 
 ## 4. Gate 3, as designed (not implemented)

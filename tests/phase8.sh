@@ -252,8 +252,8 @@ printf '%s\n' $SUBSET | sort > "$TMP/subset.txt"
 insn_lines stage3/lang.indus | sort -u > "$TMP/st3.mn"
 eq "the language compiler still uses nothing outside the 29-mnemonic subset" \
    "$(comm -23 "$TMP/st3.mn" "$TMP/subset.txt" | tr '\n' ' ')" ""
-eq "and its instruction count is 4119" \
-   "$(insn_lines stage3/lang.indus | wc -l | tr -d ' ')" "4119"
+eq "and its instruction count is 4280" \
+   "$(insn_lines stage3/lang.indus | wc -l | tr -d ' ')" "4280"
 eq "seed2 still refuses the nine non-CORE mnemonics" \
    "$(grep -c 'k_\(and\|cdq\|idiv\|int\|jg\|movsx\|nop\|not\|test\): bytes' bootstrap/seed2.indus)" "0"
 eq "and it still assembles stage1 to the shipped stage-1 image" \
@@ -1047,10 +1047,19 @@ both_say dyn5 "indus: out of pool|"
 "$TMP/dyn5.elf" > /dev/null 2>&1
 eq "and an exhausted pool exits 4" "$?" "4"
 
-refuse "a runtime length at the top level" E_DYNAMIC_GLOBAL 'let n = 3;
+# let a[n]; at the top level -- phase 10 gate 1: the block comes from the pool,
+# the visible slot holds the length, and every element starts at zero
+cat > "$TMP/tldyn.lang" <<'EOF'
+let n = 3;
 let a[n];
-print 1;
-' "a compile-time size at the top level" "a"
+a[0] = 7;
+print a[0];
+print len(a);
+print a[1];
+EOF
+build_both tldyn && ok "a runtime length at the top level assembles" \
+    || no "a runtime length at the top level assembles"
+both_say tldyn "7|3|0|"
 
 # let s = "text"; -- a string variable is the address of an interned literal
 cat > "$TMP/str1.lang" <<'EOF'
