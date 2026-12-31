@@ -337,12 +337,34 @@ if command -v as >/dev/null 2>&1 && command -v ld >/dev/null 2>&1; then
         ld -m elf_i386 -static -nostdlib -o "$TMP/floor/indus" "$TMP/floor/indus.o" 2>/dev/null
     if cmp -s "$TMP/floor/indus" "$FLOOR"; then
         ok "compiler/indus still rebuilds bit-identically from compiler/indus.s"
+    elif sh tools/elf-core.sh --same "$TMP/floor/indus" "$FLOOR" >/dev/null 2>&1; then
+        ok "compiler/indus still rebuilds to the same code, data and layout (this binutils writes other metadata)"
     else
-        no "compiler/indus rebuilds from compiler/indus.s" "the binary differs"
+        no "compiler/indus rebuilds from compiler/indus.s" \
+           "$(sh tools/elf-core.sh --same "$TMP/floor/indus" "$FLOOR" 2>&1 | head -4)"
     fi
 else
     skip "legacy floor rebuild (as/ld unavailable)"
 fi
+
+# The rebuild comparison drops the symbol tables on purpose (tools/elf-core.sh
+# records why: `as` stamps the input object's name into .symtab, so the same
+# program links to different bytes under a different path or binutils).  These
+# two checks are what keeps that tolerance honest: identical images compare
+# equal, and a single flipped byte in .text does not.
+cp "$FLOOR" "$TMP/core.a"
+if sh tools/elf-core.sh --same "$TMP/core.a" "$FLOOR" >/dev/null 2>&1; then
+    ok "the core comparison accepts an identical image"
+else
+    no "the core comparison accepts an identical image"
+fi
+printf '\\377' | dd of="$TMP/core.a" bs=1 seek=4100 conv=notrunc 2>/dev/null
+if sh tools/elf-core.sh --same "$TMP/core.a" "$FLOOR" >/dev/null 2>&1; then
+    no "and rejects one flipped byte in .text" "the comparison said they match"
+else
+    ok "and rejects one flipped byte in .text"
+fi
+rm -f "$TMP/core.a"
 
 # ------------------------------------- 7. the rung is below what it builds
 section "7. the rung is smaller than the thing it builds"
