@@ -69,7 +69,7 @@ measurements in `docs/PHASE10.md`.
   assembly time. Pinned in `tests/phase10.sh` §5. Fixing it means either raising
   the assembler's data ceiling — the sources say 49 152, the shipped image
   enforces 32 768, which is worth its own investigation — or making the pools
-  share one arena, and neither belongs in a release candidate with this much
+  share one pool, and neither belongs in a release candidate with this much
   else behind it.
 * `docs/PHASE5.md` §6 carries a census line (`9 923 / 2 966 B`) that was written
   without a measurement; it is marked unverified rather than repeated here.
