@@ -139,7 +139,7 @@ db:
 
 dd:
   mov ecx, [ebx+dtl]
-  cmp ecx, 32764
+  cmp ecx, 49148
   jae err_datafull
   mov edi, [ebx+dtp]
   add edi, ecx

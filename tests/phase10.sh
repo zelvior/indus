@@ -273,24 +273,28 @@ eq "the same source is refused the same way twice" \
 
 section "5. the assembler's data ceiling is a refusal, not a corruption"
 
-# The written-data offset is capped; `zero` reservations are recorded without
-# being written, so the boundary is exactly where a written word would cross it.
-# Measured: a dword at 32 760 assembles, a dword at 33 000 does not.  This is
-# also why a program cannot hold the 16 KiB array pool and the 16 KiB string
-# pool at once (docs/RELEASE-1.0.md names the limit).
-mkasm() {  # mkasm <zero-bytes> <file>
+# The written-data offset is capped at MAXDATA (49 152), and `zero` reservations
+# are recorded without being written, so the boundary falls exactly where a
+# written word would cross it.  Phase 10 pinned 32 768 because the stage-1
+# assembler's dword emitter still carried the pre-gate-A constant (32 764);
+# phase 11 gate 1 found that path and fixed it.  Measured now: a dword at
+# 49 144 assembles, at 49 148 it is refused; bytes fill to 49 150.
+mkasm() {  # mkasm <zero-bytes> <file> <what>
     { printf 'unit prog\nentry start\ntext\nstart:\n  push 0\n  call import2\n'
-      printf 'data\npad: zero %d\nz: dword 0\nend\nend\n' "$1"
+      printf 'data\npad: zero %d\nz: %s\nend\nend\n' "$1" "$3"
     } > "$2"
 }
-mkasm 32760 "$TMP/fits.indus"
+mkasm 49144 "$TMP/fits.indus" 'dword 0'
 "$LD" "$ASM" < "$TMP/fits.indus" > "$TMP/fits.exe" 2> "$TMP/fits.err"
-eq "a written word at 32 760 assembles" "$?" "0"
-mkasm 33000 "$TMP/over.indus"
+eq "a written word at 49 144 assembles" "$?" "0"
+mkasm 49148 "$TMP/over.indus" 'dword 0'
 "$LD" "$ASM" < "$TMP/over.indus" > /dev/null 2> "$TMP/over.err"
-eq "a written word at 33 000 is refused" "$?" "2"
+eq "a written word at 49 148 is refused" "$?" "2"
 eq "and it is E_DATA_FULL" \
    "$(grep -c 'E_DATA_FULL' "$TMP/over.err" | tr -d ' ')" "1"
+mkasm 49150 "$TMP/bytesfit.indus" 'bytes "ab"'
+"$LD" "$ASM" < "$TMP/bytesfit.indus" > /dev/null 2> "$TMP/bytesfit.err"
+eq "and a two-byte string ending at 49 152 assembles" "$?" "0"
 
 section "6. a source that compiles assembles into a well formed image"
 
