@@ -21,8 +21,10 @@ byte. Compiling that source with itself yields the *same 14 848-byte image*, so
 stage 3, stage 4 and every later stage are the same binary. Above it sits **Indus-0**
 (`stage3/lang.indus`), a compiler for a small but real language — integers,
 variables, arrays, string literals, expressions with precedence, `&&`/`||`/`!`,
-`if`/`else`, `while`, signed division, **functions with parameters, locals,
-`return` and recursion**, bounds-checked arrays and `print` — written in the
+`if`/`else`/`else if`, `while` with `break`/`continue`, `for`, block scope,
+signed division, **functions with parameters, locals, `return` and
+recursion**, bounds-checked arrays (fixed and runtime-sized), string
+variables and `print` — written in the
 same subset and built by the same binary, so
 `examples/lang/primes.lang` is source code in a programming language, compiled by
 self-hosted Indus, running natively (`docs/PHASE6.md`).
@@ -111,14 +113,14 @@ block the i386/XP goal.
 
 | Item | Value |
 |---|---|
-| `compiler/indus` | 19 292-byte stage-1 compiler — ELF32 i386, static, **no libc** |
+| `compiler/indus` | 21 896-byte stage-1 compiler — ELF32 i386, static, **no libc** |
 | source | `compiler/indus.s`, 43 721 bytes of i386 assembly (1887 lines) |
 | input | Indus assembly subset on stdin (labels, 31 instruction forms, `bytes`/`dword`) |
 | output | i386 PE32 executable on stdout (1 536 B small, 2 048 B with data, more pages as code grows), byte-reproducible |
 | sections | `.text` RX at `0x10000`, `.idata` RW at `0x2000`, `.data` RW at `0x3000` (only when the program has data) |
 | container | `seed.exe`'s validated header + a 4-import `.idata`; entry point, section sizes and raw pointers computed per program |
 | imports | `GetStdHandle`, `WriteFile`, `ExitProcess`, `ReadFile` — the four a compiler needs |
-| limits | 16 KiB of code, 32 KiB of data, 1024 labels, 2048 fixups, 131 064 B of source |
+| limits | 16 KiB of code, 32 KiB of data, 1 536 labels, 3 072 fixups, 131 064 B of source |
 | errors | 12 codes, single-line JSON on stderr, exit 2, no partial output |
 | tests | `sh tests/phase1.sh` → **154 passed, 0 failed** |
 | memory | compiler completes with address space capped at **512 KiB**, asserted by the suite |
@@ -270,10 +272,12 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   containers, and the four runtime routines read out of their own emitted
   source. Only `ebx`, `ebp` and `esp` survive all of them, which is why a
   register cache that outlives a call is a calling-convention decision
-  (`docs/PHASE8.md` §1). Gates 8.2–8.4 — the cache, array parameters, block
-  scoping with `break`/`continue` — are not started, and the deferred list
-  (`for`, string variables, dynamic arrays, type annotations) is written down
-  there rather than implied.
+  (`docs/PHASE8.md` §1). All five gates are done: the cache across a call,
+  array parameters, block scope with `break`/`continue` and `else if`, and
+  `for` with runtime-sized arrays from a 16 KiB pool and string variables.
+  Type annotations were dropped rather than deferred, and the reasoning —
+  plus what is still missing (string concatenation, a top-level runtime
+  length) — is written down in `docs/PHASE8.md` §5 rather than implied.
 * **Phase 6 (started)** — the Indus language on the backend Phases 1–3 proved.
   **Indus-0 is done**: a compiler for integers, variables, expressions with
   precedence, comparisons as values, `&&`/`||`/`!`, `if`/`else`, `while`, signed

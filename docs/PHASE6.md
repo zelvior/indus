@@ -70,17 +70,26 @@ Statements:
 | --- | --- |
 | `let <name> = <expr>;` | declare a variable (32-bit signed integer) and initialise it |
 | `let <name>[<n>];` | declare an array of `n` integers, zeroed |
+| `let <name>[<expr>];` | declare an array whose length is a runtime value, in the program's pool (phase 8.5) |
+| `let <name> = "<text>";` | declare a string variable, bound to an interned literal (phase 8.5) |
+| `<name> = "<text>";` | rebind a string variable |
 | `<name>[<expr>]` | read an element |
 | `<name>[<expr>] = <expr>;` | write an element; the index is checked against the declared size |
 | `print "<text>";` | write a string literal, escapes decoded, no newline added |
 | `<name> = <expr>;` | assign to a variable that was declared |
 | `print <expr>;` | write the value in decimal, then CRLF |
+| `print <name>;` | write a string variable's bytes, no newline (phase 8.5) |
 | `exit <expr>;` | terminate with that status |
 | `if <expr> { ... }` | run the block when the value is not zero |
 | `if <expr> { ... } else { ... }` | with an optional else block |
+| `if <expr> { ... } else if <expr> { ... }` | an else may be followed by an `if` instead of a block (phase 8.4) |
 | `while <expr> { ... }` | loop while the value is not zero |
+| `for <name> in <lo> to <hi> { ... }` | count from `lo` to `hi`, both bounds included, the limit read once (phase 8.5) |
+| `break;` | leave the innermost `while` (phase 8.4) |
+| `continue;` | skip to the next turn of the innermost `while` (phase 8.4) |
 | `{ ... }` | a bare block is a statement |
 | `fn <name>(<a>, <b>) { ... }` | declare a function, top level only, up to 16 parameters |
+| `fn <name>(<a>[], <b>) { ... }` | declare a function that takes an array as `a` (phase 8.3) |
 | `return <expr>;` | leave the function with that value |
 | `<name>(<a>, <b>)` | call a function; a call is an expression, so it nests |
 
@@ -101,9 +110,38 @@ recursion needs no forward declarations. Its parameters and its `let`
 variables are *locals*: they live in a fresh 256-byte frame on every call, so
 two calls to the same function cannot see each other's values, and a recursive
 call gets its own copy of `n`. `let` at the top level still declares a global,
-which every function can read and write — that is how a function gets at an
-array, because an array parameter is not a thing yet. Falling off the end of a
-function returns 0.
+which every function can read and write. Falling off the end of a function
+returns 0.
+
+A block is a scope (phase 8.4). A local declared between braces is visible from
+its `let` to the closing brace and no further, a nested block may shadow a name
+from an enclosing one (including a parameter), and a second `let` for a name
+that is already live in the *same* block is `E_DUPLICATE_NAME`. The frame slots
+a block used are not handed out again, so the offsets of everything declared
+before or after it are the same as they would have been without the block. At
+the top level there is no frame, so a `let` there is a global and a block does
+not end its life — a global lives for the whole program.
+
+`break;` and `continue;` belong to the innermost `while` whether or not it is
+inside an `if`, and a `break` or `continue` with no loop around it is
+`E_OUTSIDE_LOOP`. `else if` is not a separate statement: `else` may be followed
+by an `if` statement instead of a block, and the chain nests the same way.
+
+An `a[]` parameter is an *array* parameter (phase 8.3). The caller passes two
+words — the array's length first, then a pointer to its first element — and the
+callee sees them as one parameter that `a[i]` addresses. The length is therefore
+whatever the caller passed, not a constant: `a[i]` checks `i` against it with
+the same single unsigned compare, and an index at or past it traps the same way
+a global array's does. A parameter descriptor is a *copy*: the pointer points at
+the caller's storage, so writes through `a` are visible to the caller (that is
+how `sort.lang` sorts), and the parameter itself cannot be reseated. Passing one
+array parameter to another function passes its descriptor on. A recursion over
+the same array gets a fresh pair of descriptor slots in each frame.
+
+What the verifier refuses, all as structured JSON: a scalar where the `fn` wants
+an array (`E_SCALAR_ARG`), an array where it wants a scalar (`E_ARRAY_ARG`), an
+array named as a value rather than indexed (`E_ARRAY_VALUE`), and the wrong
+number of arguments (`E_ARITY`).
 
 A comparison is a *value*, not just a condition, so `print 1 < 2;` prints `1`
 and `x = a < b;` is legal. `/` truncates toward zero and `%` takes the sign of
@@ -311,11 +349,17 @@ front end now owns the symbol table it was already keeping.
 | `E_UNDEFINED_NAME` | a variable is read, written or indexed that was never declared | `a declared name` | the name |
 | `E_UNDEFINED_NAME` | an assignment's target was never declared | `a declared name` | the name |
 | `E_DUPLICATE_NAME` | a `let` re-declares a name that is live in the same scope | `a fresh name` | the name |
-| `E_KIND` | a scalar is indexed, or an array is used as a scalar | `scalar or array, as declared` | the name |
+| `E_KIND` | a scalar is indexed | `scalar or array, as declared` | the name |
+| `E_ARRAY_VALUE` | an array is named where a value is expected | `a scalar value` | the name |
+| `E_SCALAR_ARG` | an argument is a scalar where the `fn` takes an array | `an array argument` | the name |
+| `E_ARRAY_ARG` | an argument is an array where the `fn` takes a scalar | `a scalar argument` | the name |
 | `E_UNDEFINED_FUNCTION` | a call names a function that is never defined | `a declared function` | the name |
 | `E_DUPLICATE_FUNCTION` | two `fn`s share a name | `a fresh name` | the name |
 | `E_ARITY` | a call passes a different number of arguments than the `fn` declares | `the declared arity` | the name |
 | `E_RETURN_OUTSIDE_FUNCTION` | `return` at the top level | `inside a function` | `return` |
+| `E_OUTSIDE_LOOP` | `break` or `continue` with no `while` around it | `a loop` | `break` or `continue` |
+| `E_DYNAMIC_GLOBAL` | `let a[expr];` at the top level, where the array's size is its storage | `a compile-time size at the top level` | the name |
+| `E_TYPE` | a string variable used as an integer, or assigned one | `an integer value` / `a string value` | the name |
 | `E_FRAME_FULL` | a function's parameters and locals exceed 240 bytes | `a frame under 240 bytes` | the function |
 | `E_LOCALS_FULL` | more locals than the slot table holds | `a frame under 240 bytes` | the function |
 | `E_NAME_LONG` | a function name longer than 12 characters | `a name of at most 12 chars` | the name |
@@ -369,13 +413,15 @@ Stated plainly, because the gap list is the roadmap:
 
 | missing | consequence | what it needs |
 | --- | --- | --- |
-| dynamic arrays | a size is a compile-time constant; `let a[n];` does not take a variable | array descriptors, or a heap |
-| string variables (only literals exist) | you cannot build a string | a heap, or a fixed buffer type and a length |
-| arrays as parameters | a function reaches an array through a global | a calling convention for pointers; the subset has the instructions |
+| ~~dynamic arrays~~ | **closed in phase 8 gate 8.5** for a function's locals: `let a[n]` takes a runtime length, the storage comes from a 16 KiB pool and an overflow traps; a top-level length is still refused (`E_DYNAMIC_GLOBAL`) | a heap that can free, if that is ever wanted |
+| ~~string variables~~ | **closed in phase 8 gate 8.5** for literals: `let s = "text"`, `s = "other"`, `print s` | concatenation and comparison, which need a length rather than a NUL |
+| ~~arrays as parameters~~ | **closed in phase 8 gate 8.3**: `fn swap(a[], i, j)` takes a pointer and a length, and the callee bounds checks against the length | — |
 | ~~short-circuit `&&` `||`~~ | **closed in phase 7 gate 4c**: `&&`/`||` jump over the right operand, and a comparison used as a condition jumps directly | — |
 | ~~fixed 256-byte frames~~ | **closed in phase 7 gate 4b**: the frame is computed from the locals in use, aligned to 4, and omitted when it is 0 | — |
-| block scoping | a `let` inside a block lives until the end of the *function*, so a name used after its block is still visible | a symbol table with depth; today a `let` in the same scope is a duplicate, and one in a nested block is not |
-| `for`, `else if`, `break`, `continue` | sugar only; all expressible today | — |
+| ~~block scoping~~ | **closed in phase 8 gate 8.4**: a `let` dies at its block's closing brace, a nested block may shadow, and the frame slots stay monotonic so no offset moves | — |
+| ~~`else if`, `break`, `continue`~~ | **closed in phase 8 gate 8.4**: `else` may be followed by an `if`, and the two loop statements belong to the innermost `while` | — |
+| ~~`for`~~ | **closed in phase 8 gate 8.5**: `for i in 0 to n { }`, inclusive, limit read once | — |
+| explicit type annotations | there is no syntax for one, and none is needed: the initialiser says what a variable is | a second spelling of a declaration, which this language does not want (`docs/PHASE8.md` §5) |
 | 8/16-bit types, unsigned, floats | everything is a 32-bit int | independently large |
 | no register allocation | every value goes through `eax`/`ecx`; a value that must survive another evaluation still goes on the machine stack, and nothing survives a statement boundary | a codegen rewrite, and the biggest single win left (see `BENCHMARKS.md`); gates 4a–4e took the cheap wins below it, and the leaf-operand change (`docs/PHASE7.md` §4.2) took the stack out of the leaf cases |
 | ~~`imul reg,reg`~~ | **closed in phase 7 gate 4a**: multiplication is one `imul eax, ecx` | — |
@@ -387,7 +433,7 @@ a conventional code generator reaches for, frames included.
 
 ## 7. What the suite proves
 
-`sh tests/phase6.sh` — **216 checks**, all passing:
+`sh tests/phase6.sh` — **321 checks**, all passing:
 
 | claim | how |
 | --- | --- |
@@ -396,6 +442,12 @@ a conventional code generator reaches for, frames included.
 | arithmetic is right | precedence, associativity, unary minus, `/` and `%` on negative operands, and `-2147483648` |
 | comparisons are values | all six operators, printed |
 | control flow is right | `while` (taken and skipped), `if`/`else`, `if` without `else`, two-level nesting, 0 as false, non-zero as true |
+| a block is a scope | a block's `let` is gone after the brace (`E_UNDEFINED_NAME`), a nested block shadows an enclosing name and a parameter without touching either, a same-block redeclare is `E_DUPLICATE_NAME`, a later local takes a fresh slot (offsets unchanged) |
+| the loop statements land where they should | `break` and `continue` in the innermost of two nested loops, in a promoted loop (store-back before a `break`, none before a `continue`), and `E_OUTSIDE_LOOP` for both outside any loop |
+| `else if` chains | four-way classification, and one test per condition in the emitted assembly |
+| `for` counts correctly | an inclusive bound, a limit read once, `break` and `continue` inside it, a nest of two, and the loop variable dying at the closing brace |
+| a runtime length works | `let a[n]` filling and summing, passed on to an array parameter, one per recursive frame, a bounds trap against the runtime length, and an pool overflow trapping instead of writing past itself |
+| strings hold bytes | a literal bound to a variable, rebound, printed, printed from inside a function, and refused where a number is wanted |
 | functions are right | a call and its return value, two arguments in the right order, arguments evaluated into the callee's parameters, three and sixteen parameters, twelve locals in one frame, a call nested in a call, a function with no `return` yielding 0, `return` from inside a loop, a call before the definition, two functions calling each other |
 | recursion is right | `fib(10)`/`fib(15)`, `fact(6)`, and 200 nested frames — each recursive call getting its own copy of the parameters |
 | logical operators are right | `&&`, `||`, `!`, and a combination of a comparison with a comparison |

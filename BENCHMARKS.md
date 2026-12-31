@@ -10,9 +10,10 @@ anything — so the tables compare equal work, not five different programs with
 the same name.
 
 Everything below was measured on **one** machine, with the same `bench/run.sh`,
-in four sessions: before and after the gate-4 backend work (`9c44987` → gate 4),
-again after the leaf-operand change, again after the loop-in-register change, and
-again after the two array-access changes. Both halves of each comparison are reported, and the sessions are never
+in five sessions: before and after the gate-4 backend work (`9c44987` → gate 4),
+again after the leaf-operand change, again after the loop-in-register change,
+again after the two array-access changes, and again after gate 8.2, the cache
+across a call. Both halves of each comparison are reported, and the sessions are never
 mixed, because a benchmark page that only shows the good half is an
 advertisement and one that compares runs from different days is worse.
 
@@ -123,6 +124,35 @@ operators and three conditions per iteration, which is exactly what the two
 changes between them shrank — and the register loop then took the memory out of
 it entirely.
 
+## Gate 8.2: the cache across a call, measured three ways
+
+The register loops of `docs/PHASE7.md` §4.4 refuse a body that calls, prints or
+returns, because 8.1's clobber model says only `ebx ebp esp` survive any call.
+Gate 8.2 lifted that refusal for calls, and the way it did it was decided by
+measurement, not by preference.  The three candidates, all measured on the same
+program (`fn step(k) { return k + 2; }`, then four million iterations of
+`k = step(k); i = i + 1;`), elf32, 21 interleaved rounds, minimum:
+
+| variant | what it costs per call | time |
+| --- | --- | ---: |
+| A — the 8.1 behaviour: a call in the body means no promotion at all | five memory accesses per iteration | 8.76 ms |
+| **B — store the cache before the call, reload after (landed)** | two memory instructions per cached variable | **7.48 ms** |
+| C — B plus a callee-save prologue/epilogue in every function that touches `esi`/`edi` | B, plus four instructions in the callee on every call | 9.86 ms |
+
+B is 1.17× faster than doing nothing; C is 32 % *slower* than B and slower than
+doing nothing, because the store cannot be removed (`p_print`, `p_str0` and
+`p_chr` clobber the pair, and a callee reads the variable through its home
+anyway) while the four push/pop instructions are paid on every call.
+`bench/indus/callloop.lang` measures the same change on the benchmark set:
+9.51 ms before gate 8.2, 8.24 ms after — 1.15×.  `fib`, `loop` and `array`
+compile to byte-identical assembly before and after, which is the other half of
+the result: the cache did not slow down anything that does not call.
+
+The `callloop` row in the table below is 3.7× behind `gcc -O2`, and that number
+should be read narrowly: gcc inlines `step()` and turns the loop into `i++`, so
+the C column is not paying for a call at all.  It is a control for the machine
+and for the Indus-0 number next to it, not a claim about call overhead.
+
 ## The results
 
 Same run, all implementations. The two Indus-0 columns are the same source
@@ -130,9 +160,10 @@ compiled for the two containers; the elf32 column has no test loader in it.
 
 | benchmark | Indus-0 (pe32) | Indus-0 (elf32) | C `-O2` | C `-O0` | Python 3.11 | Node 22 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `fib` | 70.47 | **70.22** | 19.81 | 83.72 | 1243.90 | 135.45 |
-| `loop` | 21.15 | **21.03** | 21.50 | 51.66 | 2419.85 | 52.01 |
-| `array` | 15.41 | **16.50** | 15.71 | 35.43 | 504.45 | 55.67 |
+| `fib` | 70.22 | **70.15** | 20.11 | 82.73 | 1267.47 | 131.83 |
+| `loop` | 21.26 | **20.71** | 21.26 | 53.52 | 2337.33 | 53.03 |
+| `array` | 15.57 | **15.29** | 15.37 | 35.48 | 503.58 | 52.62 |
+| `callloop` | 8.54 | **9.12** | 2.44 | 11.81 | 414.45 | 31.48 |
 
 Ratios against `gcc -O2` (how many times slower; below 1.0 would be faster), and
 against `gcc -O0`, using the elf32 numbers:
@@ -140,8 +171,9 @@ against `gcc -O0`, using the elf32 numbers:
 | benchmark | vs C `-O2` | vs C `-O0` | vs Python 3.11 | vs Node 22 |
 | --- | ---: | ---: | ---: | ---: |
 | `fib` | 3.5× | 0.84× | 17.7× | 1.9× |
-| `loop` | **0.98×** | 0.41× | 115.1× | 2.5× |
-| `array` | **1.05×** | 0.47× | 30.6× | 3.4× |
+| `loop` | **0.97×** | 0.39× | 112.9× | 2.6× |
+| `array` | **0.99×** | 0.43× | 32.9× | 3.4× |
+| `callloop` | 3.7× | 1.29× | 45.4× | 3.5× |
 
 Read plainly: Indus-0 is **level with `gcc -O2` on `loop` and on `array`**
 (0.98× and 1.05×), 3.5× off it on `fib`, **2–3.5× faster than `gcc -O0` on all
@@ -168,24 +200,24 @@ on this page slightly wrong in the same direction.
 
 | step | ms |
 | --- | ---: |
-| `/bin/true` — process start, for reference | 2.49 |
-| `pe_loader exit0.exe` — loader plus an empty program | 1.69 |
-| `exit0.elf` — an empty elf32 program, no loader | 1.53 |
-| `indus.exe < stage2/compiler.indus > x.exe` — the whole 2 743-line compiler | 3.48 |
-| `indus.exe < stage3/lang.indus > lang.exe` — the 4 215-line language compiler | 5.33 |
-| `lang.exe < examples/lang/primes.lang > primes.indus` — Indus-0 → assembly | 1.98 |
-| `indus.exe < primes.indus > primes.exe` — assembly → PE32 | 1.90 |
+| `/bin/true` — process start, for reference | 2.21 |
+| `pe_loader exit0.exe` — loader plus an empty program | 1.46 |
+| `exit0.elf` — an empty elf32 program, no loader | 1.34 |
+| `indus.exe < stage2/compiler.indus > x.exe` — the whole 2 743-line compiler | 3.12 |
+| `indus.exe < stage3/lang.indus > lang.exe` — the 5 405-line language compiler | 5.01 |
+| `lang.exe < examples/lang/primes.lang > primes.indus` — Indus-0 → assembly | 1.71 |
+| `indus.exe < primes.indus > primes.exe` — assembly → PE32 | 1.98 |
 
 The compiler that compiles a 2 743-line program in 3.48 ms is a 14 848-byte
 PE32 image. Its ELF32 twin is 24 576 bytes, because the ELF32 container carries
 the import shims and the four `int 0x80` stubs. The Indus-0 compiler it produces
-is 46 080 bytes.
+is 51 712 bytes.
 
 | image | size | what it is |
 | --- | ---: | --- |
 | `bootstrap/indus.exe` | 14 848 B | the shipped assembler/compiler, PE32, self-reproducing |
 | `bootstrap/indus` | 24 576 B | the same source as ELF32, cross-builds the other |
-| `stage3/lang.indus` → `lang.exe` | 46 080 B | the Indus-0 compiler, a normal Indus program |
+| `stage3/lang.indus` → `lang.exe` | 51 712 B | the Indus-0 compiler, a normal Indus program |
 | `tests/pe_loader` | 8 744 B | the test bench's PE loader (not part of the toolchain) |
 
 ## The programs
@@ -206,7 +238,11 @@ deliberately boring:
   swaps: array addressing, a multiply in `fill`, and a branch that is taken
   about half the time.
 
-Each is written in the plainest form the language allows — no unrolling, no
+* **`callloop` — a call per iteration.** Four million trips through
+  `i = step(i)`, where `step` is an ordinary Indus-0 function.  It measures the
+  call path from inside a promoted loop; `gcc -O2` inlines `step` and its column
+  is therefore a different program (see above).
+  Each is written in the plainest form the language allows — no unrolling, no
 tricks, no language-specific idioms — because the intent is to measure the
 compiler's ordinary output, not the author's cleverness. The C is `-std=c99`
 with `-w`, compiled at `-O2` and `-O0` on the same `cc`.
@@ -215,15 +251,15 @@ with `-w`, compiled at `-O2` and `-O0` on the same `cc`.
 
 Ranked by what the code generator still does badly:
 
-1. **Registers only inside a loop, and only for two variables.** A loop body
-   that calls anything keeps its variables in memory, which is every statement
-   in `fib`: `fib(n-1) + fib(n-2)` still saves the left call on the machine
-   stack (the two calls cannot both be in `eax`), and `n` is reloaded from the
-   frame for each argument. That is most of the `fib` gap — `-O2` is 3.5× ahead,
-   and 7 ms of its 20 come from inlining and the rest from turning the double
-   recursion into a loop — and it is the reason the
-   register work stopped where it did: a cache that has to be invalidated
-   around a call is a different, larger proof than a loop with no calls in it.
+1. **Registers only inside one loop, and only for two variables.** Gate 8.2
+   taught the cache to survive a call (store before, reload after), which is
+   worth 1.15–1.17× on a loop with a call in it — but `fib` has no loop at all,
+   so it is untouched: `fib(n-1) + fib(n-2)` still saves the left call on the
+   machine stack (the two calls cannot both be in `eax`), and `n` is reloaded
+   from the frame for each argument. That is the whole of the `fib` gap — `-O2`
+   is 3.5× ahead, and 7 ms of its 20 come from inlining while the rest comes
+   from turning the double recursion into a loop, which no register allocator
+   does.
 2. **Every array access still pays a bounds check.** `a[i]` compares the index
    against the declared length once now, unsigned, and jumps to a trap that
    prints `indus: array index out of bounds` and exits 3. Two instructions out
@@ -250,9 +286,9 @@ of its own may clobber them too — so "a cache that survives a call" is a
 calling-convention decision, not a peephole. The same measurement is why `fib`
 is scoped honestly: `gcc -O2 -fno-inline` is still 28 ms on `fib.c` because it
 turns the double recursion into a loop, so no register allocator closes that
-gap; gate 8.2 is scoped to spills that are provably cheaper than the reload they
-replace, and will be priced before and after, interleaved, with `gcc -O2` as the
-control.
+gap. Gate 8.2 then made the cache survive a call, priced it three ways with
+`gcc -O2` interleaved as the control, and landed the variant that measured
+fastest (above).
 
 ## What these numbers do not mean
 

@@ -1,24 +1,23 @@
 # sort.lang -- bubble sort over a global array, with the comparison and the
-# swap in functions.  Locals live in the frame, so the helpers can be called
-# from inside loops.
-fn swap(i, j) {
-  let t = g[i];
-  g[i] = g[j];
-  g[j] = t;
+# swap in functions that take the array as a parameter.
+fn swap(a[], i, j) {
+  let t = a[i];
+  a[i] = a[j];
+  a[j] = t;
   return 0;
 }
 
-fn greater(i, j) {
-  return g[i] > g[j];
+fn greater(a[], i, j) {
+  return a[i] > a[j];
 }
 
-fn sort_n(n) {
+fn sort_n(a[], n) {
   let i = 0;
   while i < n {
     let j = 0;
     while j < n - 1 - i {
-      if greater(j, j + 1) {
-        let r = swap(j, j + 1);
+      if greater(a, j, j + 1) {
+        let r = swap(a, j, j + 1);
       }
       j = j + 1;
     }
@@ -31,7 +30,7 @@ let g[10];
 g[0] = 42; g[1] = 7; g[2] = 19; g[3] = 3; g[4] = 88;
 g[5] = 1; g[6] = 23; g[7] = 56; g[8] = 4; g[9] = 11;
 
-let n = sort_n(10);
+let n = sort_n(g, 10);
 let i = 0;
 while i < 10 {
   print g[i];

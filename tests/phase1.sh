@@ -644,15 +644,15 @@ end
 EOF
 expect_error "unterminated string" "$TMP/bad-string.indus" "E_UNTERMINATED_STRING" 7
 
-# Overflow trips where capacity runs out: prologue 12 B, MAXTEXT 0x4000, and the
+# Overflow trips where capacity runs out: prologue 12 B, MAXTEXT 0x5000, and the
 # fixture is `nop` (1 byte each) so the line number is exactly 5 + MAXTEXT - 12.
 {
     printf 'unit big\nentry start\ntext\nstart:\n'
     i=0
-    while [ "$i" -lt 16450 ]; do printf 'nop\n'; i=$((i + 1)); done
+    while [ "$i" -lt 20500 ]; do printf 'nop\n'; i=$((i + 1)); done
     printf 'end\nend\n'
 } > "$TMP/big.indus"
-expect_error "text section overflow" "$TMP/big.indus" "E_TEXT_FULL" $((5 + 16384 - 12))
+expect_error "text section overflow" "$TMP/big.indus" "E_TEXT_FULL" $((5 + 20480 - 12))
 
 # The data buffer has its own ceiling: one long `bytes` string packs one byte per
 # source byte, so a single line overruns MAXDATA 0x8000.

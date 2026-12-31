@@ -56,8 +56,8 @@ section "1. the Indus-0 compiler is an ordinary Indus program"
 asm stage3/lang.indus "$TMP/lang.exe" 2> "$TMP/lang.err"
 eq "the shipped compiler assembles stage3/lang.indus (exit 0)" "$?" "0"
 eq "no diagnostics on stderr" "$(wc -c < "$TMP/lang.err" | tr -d ' ')" "0"
-eq "the compiler image is a PE32 of 46080 bytes" \
-   "$(stat -c %s "$TMP/lang.exe")" "46080"
+eq "the compiler image is a PE32 of 51712 bytes" \
+   "$(stat -c %s "$TMP/lang.exe")" "51712"
 eq "with the PE signature where the loader expects it" \
    "$(od -An -tx1 -j 64 -N 2 "$TMP/lang.exe" | tr -d ' \n')" "5045"
 "$LD" "$TMP/lang.exe" < /dev/null > "$TMP/empty.out" 2>/dev/null
@@ -505,10 +505,14 @@ REG
 lang_run "$TMP/reg.lang"
 out_is "a body that prints still counts" "0|1|2"
 "$LD" "$TMP/lang.exe" < "$TMP/reg.lang" > "$TMP/reg.asm" 2>/dev/null
-eq "a call in the body declines the promotion" \
-   "$(regasm | sed -n '/^start:/,/^p_print:/p' | grep -c '^  mov esi, \[')" "0"
-eq "so the loop counter stays in memory" \
-   "$(regasm | grep -c '^  mov eax, \[ebx+v_i\]$')" "3"
+eq "a call in the body keeps the promotion" \
+   "$(regasm | sed -n '/^start:/,/^p_print:/p' | grep -c '^  mov esi, \[')" "2"
+eq "the counter is stored back before the call" \
+   "$(regasm | grep -c '^  mov \[ebx+v_i\], esi$')" "2"
+eq "and reloaded after it" \
+   "$(regasm | sed -n '/call p_print/,/jmp L1/p' | grep -c '^  mov esi, \[ebx+v_i\]$')" "1"
+eq "so the loop counter never returns to memory as a load" \
+   "$(regasm | grep -c '^  mov eax, \[ebx+v_i\]$')" "0"
 
 # a nested loop would want the same two registers, so only the inner one is done
 cat > "$TMP/reg.lang" <<'REG'
@@ -1015,7 +1019,7 @@ let x = 2;' E_DUPLICATE_NAME
 verr "index a scalar" 'let x = 1;
 print x[0];' E_KIND
 verr "use an array bare" 'let a[4];
-print a;' E_KIND
+print a;' E_ARRAY_VALUE
 verr "return outside a function" 'return 1;' E_RETURN_OUTSIDE_FUNCTION
 verr "call with too many arguments" 'fn f(a) { return a; }
 print f(1, 2);' E_ARITY

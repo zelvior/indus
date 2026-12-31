@@ -86,7 +86,7 @@ forms, 14 diagnostic classes, the fixpoint, and an end-to-end self-hosted build.
 seed.exe        1 536 B   hand-authored bytes (Phase 0)
    │  (docs/SEED.md)
    ▼
-stage 1         19 292 B  compiler/indus — i386 ELF, assembled by binutils as/ld
+stage 1         21 896 B  compiler/indus — i386 ELF, assembled by binutils as/ld
    │  ./compiler/indus
    ▼
 stage 2         12 800 B  PE32, compiled from stage2/compiler.indus by stage 1
