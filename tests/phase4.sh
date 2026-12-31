@@ -158,13 +158,16 @@ run_all_rules
 section "4. the rung below it is reproducible"
 
 if command -v as >/dev/null 2>&1 && command -v ld >/dev/null 2>&1; then
-    # Object must be named indus.o: ld records that basename in the image.
+    # Object named indus.o, because ld records that basename in the image; the
+    # comparison drops the symbol tables (tools/elf-core.sh says why).
     as --32 -o "$TMP/indus.o" compiler/indus.s 2>/dev/null &&
         ld -m elf_i386 -static -nostdlib -o "$TMP/indus" "$TMP/indus.o" 2>/dev/null
     if cmp -s "$TMP/indus" "$CC"; then
         ok "compiler/indus rebuilds bit-identically from compiler/indus.s"
+    elif sh tools/elf-core.sh --same "$TMP/indus" "$CC" >/dev/null 2>&1; then
+        ok "compiler/indus rebuilds to the same code, data and layout (this binutils writes other metadata)"
     else
-        no "compiler/indus rebuilds from source" "binary differs"
+        no "compiler/indus rebuilds from source" "$(sh tools/elf-core.sh --same "$TMP/indus" "$CC" 2>&1 | head -4)"
     fi
     eq "stage 1 is ELF32 i386" "$(readelf -h "$CC" | sed -n 's/.*Machine:[[:space:]]*//p')" "Intel 80386"
     ok "binutils is needed only to rebuild that ELF, never to run the compiler"

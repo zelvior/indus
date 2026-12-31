@@ -172,6 +172,7 @@ stage2/compiler.indus   the whole compiler, written in Indus (Phase 3)
 stage2/frontend.indus   the Phase 2 front end, written in Indus
 stage3/lang.indus       the Indus-0 compiler, written in Indus (Phase 6)
 examples/lang/*.lang    Indus-0 programs: hello, sum, fib, primes, collatz, squares,
+                        strings (phase 9),
                         fibrec (recursion), sort (bubble sort through functions)
 assets/indus-logo*.svg  the logo: transparent, one path, light and dark variants
 assets/*.png            the same mark rasterised: 512, 128 and 64 px
@@ -275,17 +276,48 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   (`docs/PHASE8.md` §1). All five gates are done: the cache across a call,
   array parameters, block scope with `break`/`continue` and `else if`, and
   `for` with runtime-sized arrays from a 16 KiB pool and string variables.
-  Type annotations were dropped rather than deferred, and the reasoning —
-  plus what is still missing (string concatenation, a top-level runtime
-  length) — is written down in `docs/PHASE8.md` §5 rather than implied.
+  Type annotations were dropped rather than deferred, and the reasoning is
+  written down in `docs/PHASE8.md` §5 rather than implied. What strings could
+  not do in phase 8.5 — concatenation, comparison, `len`, indexing — needs a
+  length rather than a NUL scan, and that is phase 9 gate 1.
+* **Phase 9 (started)** — the language and the backend again, one gate at a
+  time. Gate 0 re-ran every suite and the benchmark set before a byte changed
+  and made the low-level rebuild checks compare code bytes instead of whole
+  object files, since binutils stamps an object name and a symbol table into
+  everything it links (`docs/PHASE5.md` §6). Gate 1 turned a string into a
+  **pointer and a length**: the lexer counts each literal's decoded bytes, a
+  string variable keeps its length in a hidden companion slot, `print` writes
+  that many bytes and never scans for a NUL, and `s + t`, `==`/`!=`/`<`/`<=`/
+  `>`/`>=` (lexicographic over unsigned bytes), `len(s)` and `s[i]` (bounds
+  checked, exit 3) exist. Strings are immutable and never convert implicitly;
+  concatenation allocates from a 16 KiB string pool and an exhausted pool is
+  exit 4. `tests/phase9.sh` pins all of it, byte-identically on both
+  containers. Gates 2–5 — runtime-sized globals with pool discipline, value
+  numbering and range analysis, integer kinds, and the XP run — are **not
+  implemented**, and `docs/PHASE9.md` §2 says why with the measurement: the
+  compiler is an Indus program inside the assembler it is built by, and after
+  gate 1 it had 56 bytes of text left of its 20 480-byte ceiling, so gate A
+  raised the ceiling the honest way — 32 768 text / 49 152 data in the seed,
+  both stage compilers and the binutils floor, the ELF data page moved to
+  0xa000, the whole ladder regenerated and re-proved byte for byte
+  (`docs/PHASE9.md` §2), which leaves 12 344 bytes of text headroom. Top-level
+  runtime arrays were then attempted against that headroom and stopped at a
+  measured blocker — `arrlen`/`abase`/the store path would each have had to learn
+  a dynamic-*global* case, and a half-wired one aliases its own length slot — so
+  `E_DYNAMIC_GLOBAL` stays a refusal and `docs/PHASE9.md` §3 records the three
+  changes and the observations that found them. Value numbering, range analysis,
+  integer kinds and the floats note are designed in §4–§6.
+  Suites: 1 616 checks across eleven files, 0 failed.
 * **Phase 6 (started)** — the Indus language on the backend Phases 1–3 proved.
   **Indus-0 is done**: a compiler for integers, variables, expressions with
   precedence, comparisons as values, `&&`/`||`/`!`, `if`/`else`, `while`, signed
   `/` and `%`, bounds-checked arrays, string literals, **functions with
   parameters, locals, `return` and recursion**, `print` and `exit`, written in the subset
-  (`stage3/lang.indus`) and verified by running eight example programs end to end
+  (`stage3/lang.indus`) and verified by running nine example programs end to end
   (`docs/PHASE6.md`). Next in the language: string variables and dynamic arrays
-  (`docs/PHASE6.md` §6 lists each gap and what it needs). The backend work
+  (`docs/PHASE6.md` §6 lists each gap and what it needs) — both landed in phase
+  8 gate 8.5, and strings grew a length, concatenation, comparison, `len` and
+  indexing in phase 9 gate 1. The backend work
   `BENCHMARKS.md` priced — a two-operand `imul` and a peephole — landed in
   phase 7 gate 4, along with exact frames, direct conditional jumps with
   short-circuit `&&`/`||` and one-instruction array access, then took the
@@ -305,7 +337,7 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   **Indus-0** the same directive — `target linux;` as an optional first
   statement — and a verifier that settles names, kinds, arities and frames
   **before** a byte is emitted, answering in the same one-line JSON envelope as
-  the assembler (`docs/PHASE6.md#error-codes`). All eight examples now compile
+  the assembler (`docs/PHASE6.md#error-codes`). All nine examples now compile
   for both containers and agree byte for byte when run
   (`docs/PHASE7.md` §3). Gates 4 and 5 then measured the backend — imul, exact
   frames, short-circuiting conditions, a peephole and the
@@ -314,7 +346,7 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   stack from `x + 1` and `x + y` (§4.2). Gate 5 stopped at the bootstrap floor
   (`docs/PHASE7.md` §5); phase 5 then finished it, and the floor is retired
   from the build path (`docs/PHASE5.md`).
-  Suites: 1 345 checks across nine files, 0 failed.
+  Suites: see the phase-9 bullet for the current count.
 
 `BENCHMARKS.md` compares Indus-0 against C (`-O0` and `-O2`), Python and Node on
 three integer programs, on the machine described there, with the method and the

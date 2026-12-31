@@ -48,7 +48,7 @@ assemble — actually uses, and by nothing else:
 | memory operand kinds | 4 | `[reg]`, `[reg+reg]`, `[reg+disp]`, `[reg+reg+disp]` |
 | directives | 5 | `text`, `data`, `bytes`, `dword`, `zero` |
 | labels needed | 355 | plus 1 086 label references |
-| text / data emitted | 9 400 / 4 600 B | `.text` 0x26c3 of the shipped image |
+| text / data emitted | 9 923 / 2 966 B | `.text` 0x26c3 of the shipped image |
 | error codes reachable | 18 | `docs/PHASE1.md#error-codes` |
 
 The full assembler carries **38** mnemonics. Nine of them —
@@ -140,3 +140,25 @@ it.
   unchanged outside this document's own tests.
 - Still i686, no SSE2-only code, no host language in the toolchain outside
   `bench/`.
+
+### The one rebuild check that is not a byte comparison
+
+The shipped ladder is compared byte for byte, always, and the seed2 path
+assertions are exact. The *legacy floor* (`compiler/indus.s`, the rung binutils
+builds) is the exception, and the reason is in the toolchain rather than in the
+program: `as` stamps the name of the input object into `.symtab` as its
+`STT_FILE` entry, `ld` copies that table into the image, and a binutils that
+adds a non-allocated section of its own (`.note.*`, `.comment`, an attribute
+section) changes the file again. The same source, linked from a different path
+or by a different release, is therefore *the same program in a different file*.
+
+Since phase 9 the three rebuild checks (`tests/phase1.sh`, `phase4.sh`,
+`phase5.sh`) compare `tools/elf-core.sh` output instead: the entry point as an
+offset into `.text`, every program header, and every `SHF_ALLOC` section's
+address, size and SHA-256 — that is, the bytes a loader gives the program and
+the addresses it gives them at — while the symbol and string tables are listed
+separately and ignored. When the images are bit-identical, as they are here with
+binutils 2.40, the check still says so; when they are not, it says the code,
+data and layout match and names the metadata. `tests/phase5.sh` proves the
+comparison is not blind: it accepts an identical image and rejects a single
+flipped byte in `.text`.

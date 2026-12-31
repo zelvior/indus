@@ -48,13 +48,18 @@ eq "stage 1 is ELF32 i386" "$(readelf -h $CC | sed -n 's/.*Machine:[[:space:]]*/
 eq "stage 1 links no shared library" "$(readelf -d $CC 2>/dev/null | grep -c NEEDED)" "0"
 
 if command -v as >/dev/null 2>&1 && command -v ld >/dev/null 2>&1; then
-    # Object must be named indus.o: ld records that basename in the image.
+    # The object is named indus.o because ld records that basename in the
+    # image; the comparison below drops the symbol tables for the reason written
+    # up in tools/elf-core.sh: a different binutils writes different metadata
+    # for the same program, and the program is what this check is about.
     as --32 -o "$TMP/indus.o" compiler/indus.s 2>/dev/null &&
         ld -m elf_i386 -static -nostdlib -o "$TMP/indus" "$TMP/indus.o" 2>/dev/null
     if cmp -s "$TMP/indus" "$CC"; then
         ok "stage 1 rebuilds bit-identically from compiler/indus.s"
+    elif sh tools/elf-core.sh --same "$TMP/indus" "$CC" >/dev/null 2>&1; then
+        ok "stage 1 rebuilds to the same code, data and layout (this binutils writes other metadata)"
     else
-        no "stage 1 rebuilds from source" "binary differs"
+        no "stage 1 rebuilds from source" "$(sh tools/elf-core.sh --same "$TMP/indus" "$CC" 2>&1 | head -4)"
     fi
 else
     printf '  SKIP  rebuild (as/ld unavailable)\n'
@@ -644,19 +649,21 @@ end
 EOF
 expect_error "unterminated string" "$TMP/bad-string.indus" "E_UNTERMINATED_STRING" 7
 
-# Overflow trips where capacity runs out: prologue 12 B, MAXTEXT 0x5000, and the
-# fixture is `nop` (1 byte each) so the line number is exactly 5 + MAXTEXT - 12.
+# Overflow trips where capacity runs out: the 12-byte prologue plus MAXTEXT
+# 0x8000 of text, and `push 0x12345678` is 5 bytes per line, which keeps the
+# fixture inside the 131 064-byte source buffer.  The 6 552nd push is the one
+# whose second byte would reach 0x8000, so the report is line 5 + 6 551.
 {
     printf 'unit big\nentry start\ntext\nstart:\n'
     i=0
-    while [ "$i" -lt 20500 ]; do printf 'nop\n'; i=$((i + 1)); done
+    while [ "$i" -lt 6600 ]; do printf 'push 0x12345678\n'; i=$((i + 1)); done
     printf 'end\nend\n'
 } > "$TMP/big.indus"
-expect_error "text section overflow" "$TMP/big.indus" "E_TEXT_FULL" $((5 + 20480 - 12))
+expect_error "text section overflow" "$TMP/big.indus" "E_TEXT_FULL" 6556
 
 # The data buffer has its own ceiling: one long `bytes` string packs one byte per
-# source byte, so a single line overruns MAXDATA 0x8000.
-BIGD=$(awk 'BEGIN { for (i = 0; i < 33000; i++) printf "a" }')
+# source byte, so a single line overruns MAXDATA 0xc000.
+BIGD=$(awk 'BEGIN { for (i = 0; i < 49500; i++) printf "a" }')
 {
     printf 'unit big\nentry start\ntext\nstart:\n  ret\ndata\n'
     printf 'blob: bytes "%s"\n' "$BIGD"

@@ -63,8 +63,8 @@ LD=tests/pe_loader
 # The pinned facts.  A change to any of these is the point of a commit, and the
 # line has to move with it -- which is what "the source of truth is the bytes"
 # means here.
-SEED2_SHA=dadaeac3b6a283b9bb5a6c27a6cd07a65ca5825fdb47ed771c18b0a290f7b6c4
-SEED2ELF_SHA=36744baf832d741ff6d8e4e8ad488916b1b2b98d26fafd331e5f3ea8e25ad7d4
+SEED2_SHA=4d35e6574750581b0a87cd12afa1b6e47cafad4111bd8267b32fc484bd78f530
+SEED2ELF_SHA=66650f9d2f4b512663d73484269842af64249740d140a7ad1bee1c2cd4db9629
 SEED2_SIZE=14336
 SEED2ELF_SIZE=24576
 SEED2_HEX_ROWS=896
@@ -76,7 +76,7 @@ SEED2_TEXT_VMA=0x410000
 # the nine mnemonics the full assembler carries and CORE does not
 CUT="and cdq idiv int jg movsx nop not test"
 # legacy rung: frozen, out of the path, still rebuildable
-FLOOR_SRC_SHA=8078caa76b3fa73e09856c2cc9070a0a837b89a390e36dd06b93dda0c7978f75
+FLOOR_SRC_SHA=ea4983545bfb8c1eb7dd96f6a96065e35fa3b5bf2d381a1b1f33cd5bc85de5d1
 FLOOR_SRC_LINES=2638
 FLOOR_ERRCODES=18
 FLOOR_SIZE=21896
@@ -337,12 +337,34 @@ if command -v as >/dev/null 2>&1 && command -v ld >/dev/null 2>&1; then
         ld -m elf_i386 -static -nostdlib -o "$TMP/floor/indus" "$TMP/floor/indus.o" 2>/dev/null
     if cmp -s "$TMP/floor/indus" "$FLOOR"; then
         ok "compiler/indus still rebuilds bit-identically from compiler/indus.s"
+    elif sh tools/elf-core.sh --same "$TMP/floor/indus" "$FLOOR" >/dev/null 2>&1; then
+        ok "compiler/indus still rebuilds to the same code, data and layout (this binutils writes other metadata)"
     else
-        no "compiler/indus rebuilds from compiler/indus.s" "the binary differs"
+        no "compiler/indus rebuilds from compiler/indus.s" \
+           "$(sh tools/elf-core.sh --same "$TMP/floor/indus" "$FLOOR" 2>&1 | head -4)"
     fi
 else
     skip "legacy floor rebuild (as/ld unavailable)"
 fi
+
+# The rebuild comparison drops the symbol tables on purpose (tools/elf-core.sh
+# records why: `as` stamps the input object's name into .symtab, so the same
+# program links to different bytes under a different path or binutils).  These
+# two checks are what keeps that tolerance honest: identical images compare
+# equal, and a single flipped byte in .text does not.
+cp "$FLOOR" "$TMP/core.a"
+if sh tools/elf-core.sh --same "$TMP/core.a" "$FLOOR" >/dev/null 2>&1; then
+    ok "the core comparison accepts an identical image"
+else
+    no "the core comparison accepts an identical image"
+fi
+printf '\\377' | dd of="$TMP/core.a" bs=1 seek=4100 conv=notrunc 2>/dev/null
+if sh tools/elf-core.sh --same "$TMP/core.a" "$FLOOR" >/dev/null 2>&1; then
+    no "and rejects one flipped byte in .text" "the comparison said they match"
+else
+    ok "and rejects one flipped byte in .text"
+fi
+rm -f "$TMP/core.a"
 
 # ------------------------------------- 7. the rung is below what it builds
 section "7. the rung is smaller than the thing it builds"

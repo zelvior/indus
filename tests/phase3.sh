@@ -210,7 +210,7 @@ err_case "scale in the label form" "$(printf "$HDR"; printf '  mov eax, [ebx+tab
 awk 'BEGIN{ printf "unit u\nentry start\ntext\nstart:\n"; for(i=0;i<1600;i++) printf "L%d: nop\n", i; printf "end\nend\n" }' > "$TMP/many.indus"
 err_case "more than 1536 labels" "$(cat "$TMP/many.indus")" E_TABLE_FULL
 
-awk 'BEGIN{ printf "unit u\nentry start\ntext\nstart:\n"; for(i=0;i<20500;i++) printf "  nop\n"; printf "end\nend\n" }' > "$TMP/big.indus"
+awk 'BEGIN{ printf "unit u\nentry start\ntext\nstart:\n"; for(i=0;i<6600;i++) printf "  push 0x12345678\n"; printf "end\nend\n" }' > "$TMP/big.indus"
 err_case "text section overflow" "$(cat "$TMP/big.indus")" E_TEXT_FULL
 
 # ------------------------------------------------------------- 4. the fixpoint

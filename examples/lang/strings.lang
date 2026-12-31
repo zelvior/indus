@@ -1,0 +1,23 @@
+# strings.lang -- a string is a pointer and a length (phase 9).
+let greeting = "hello";
+let target = " world";
+let line = greeting + target;
+print line;
+print "\r\n";
+print len(line);
+print 10;
+if greeting < target {
+  print 1;
+} else {
+  print 2;
+}
+let i = 1;
+print line[i];
+print 10;
+let empty = "";
+print len(empty);
+print 10;
+print "a\0b";
+print "\r\n";
+print len("a\0b");
+print 10;

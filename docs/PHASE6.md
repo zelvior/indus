@@ -72,8 +72,10 @@ Statements:
 | `let <name>[<n>];` | declare an array of `n` integers, zeroed |
 | `let <name>[<expr>];` | declare an array whose length is a runtime value, in the program's pool (phase 8.5) |
 | `let <name> = "<text>";` | declare a string variable, bound to an interned literal (phase 8.5) |
+| `let <name> = <string>;` | declare one over any string expression: a literal, another variable, a concatenation (phase 9) |
 | `<name> = "<text>";` | rebind a string variable |
-| `<name>[<expr>]` | read an element |
+| `<name>[<expr>]` | read an element; for a string, a byte 0..255 checked against its length (phase 9) |
+| `len(<name>)`, `len("<text>")` | a string's length (phase 9) |
 | `<name>[<expr>] = <expr>;` | write an element; the index is checked against the declared size |
 | `print "<text>";` | write a string literal, escapes decoded, no newline added |
 | `<name> = <expr>;` | assign to a variable that was declared |
@@ -151,8 +153,54 @@ expects, not a Python programmer's floor division).
 `print "text";` writes the literal exactly: it does *not* append a newline, so a
 line needs `\r\n` in the literal. The escapes are the assembler's (`\r`, `\n`,
 `\t`, `\0`, `\\`, `\"`), because the literal is copied verbatim into a `bytes`
-directive and the assembler decodes it — the compiler never counts a string's
-length, the runtime finds the terminating NUL.
+directive and the assembler decodes it — and the lexer counts the decoded bytes as
+it goes, so the compiler knows every literal's length without scanning for
+anything (phase 9; see the next section).
+
+### Strings carry their length (phase 9)
+
+A string is a *descriptor*: a pointer and a length, in that order, and the
+length is never guessed by scanning for a NUL. A string variable has two words
+in the frame or in `.data` — the pointer in the variable's own slot, the length
+in a hidden slot declared just before it — and the compiler knows each literal's
+length because the lexer counts the bytes it copies, escapes included, while it
+writes the literal out. `"a\0b"` is three bytes and `print` writes three bytes.
+
+| form | meaning |
+|---|---|
+| `let s = "<text>";` | a string variable over an interned literal |
+| `let s = <string>;` | any string expression: a literal, another variable, a concatenation |
+| `s = <string>;` | rebind, same forms |
+| `print s;` | writes the length's worth of bytes, no newline |
+| `len(s)` / `len("<text>")` | the length, an integer |
+| `s[i]` | byte *i* as an integer 0..255, bounds checked against the length (exit 3) |
+| `s + t` | a new string copied into the string pool (exit 4 when it is exhausted) |
+| `s < t` … all six | lexicographic over unsigned bytes, `-1`/`0`/`1` from `p_scmp`, turned into 0 or 1 |
+
+Strings are **immutable**: `s[i] = c` is `E_TYPE`. Mixing a string and an
+integer in one operator is `E_TYPE` in either direction (`s == 1`, `1 == s`,
+`s < n`), because there is no implicit conversion and no truthiness. A string is
+never an integer value either: naming one where a number is expected gives the
+same `E_TYPE` the language has always given for `x = s;`.
+
+The comparison cost is one runtime routine: `p_scmp` compares the overlapping
+prefix byte by byte, then the lengths. Concatenation is `p_cat`, which asks
+`p_salloc` for `len(s) + len(t)` bytes from a 16 KiB string pool of its own
+(separate from the array pool, because nothing ever reclaims string storage:
+a program that concatenates in a loop will trap out of pool, and that is the
+documented behaviour rather than a leak that silently corrupts).
+
+**What the parser cannot tell apart.** A `let` initialiser decides the kind from
+its first token, so a string operand at the start of a `let` makes a string
+variable. That means a *comparison* cannot be the whole initialiser of a `let`
+(`let b = s == t;` reads as a string declaration and is refused); put the
+comparison in a condition, or inside an expression that does not begin with a
+string. Likewise `print` takes a name, so `print s[1];` is a syntax error — bind
+the byte first (`let b = s[1]; print b;`).
+
+String *parameters and results* keep the same descriptor shape the array
+parameter has — two stack words — but the phase-9 compiler does not implement
+them; see `docs/PHASE9.md` for why and what is left.
 
 `#` starts a comment; it runs to the end of the line. A statement ends at `;`.
 Names are `[A-Za-z_][A-Za-z0-9_]*` and are limited to 14 characters (the
@@ -268,8 +316,10 @@ out-of-range access is a clean failure instead of silent corruption.
 A string literal is deferred: the code for `print "text"` is emitted where the
 statement is, but its `bytes` line belongs in the data section, so the compiler
 collects those lines in a buffer and splices them in after the variables, in
-front of `end`. The runtime finds the length by scanning for the NUL, which is
-why no length has to be computed at compile time.
+front of `end`. Since phase 9 the same pass counts the literal's decoded bytes
+(`strlit_copy` increments `slen` once per byte and once per escape), and that
+count is what `print` passes to `p_strv`: a literal is printed by length, not by
+scanning for a NUL.
 
 That is the whole of the code generator. Its correctness rests on two rules that
 the compiler follows everywhere, both learned the hard way:
@@ -292,7 +342,16 @@ compiler itself is written in:
   `-` first, then emits digits by dividing (`div`, unsigned, on the absolute
   value: that way `-2147483648` prints correctly, which a signed `idiv` would
   not), writing pointers backwards from the end of a 12-byte buffer.
-* `p_str0` — writes the NUL-terminated string at `edi`, length by scanning.
+* `p_str0` — writes the NUL-terminated string at `edi`, length by scanning. Since
+  phase 9 this is used only for the compiler's own trap messages, where the text
+  is a constant and the scan happens once per trap; a program's own `print` of a
+  string goes through `p_strv`.
+* `p_strv` — writes `ecx` bytes at `edi`, no newline. Emitted only for a program
+  that uses strings (phase 9).
+* `p_cp`, `p_salloc`, `p_cat`, `p_scmp` — the string runtime: copy (phase 9), bump
+  the 16 KiB string pool with an exit-4 trap, concatenate two descriptors, and
+  compare two descriptors byte by byte then by length, returning −1/0/1. Also
+  emitted only when a program uses strings.
 * `p_mul` — `eax * ecx`, signed, by shift-and-add, because the subset has only
   three-operand `imul`. It costs a loop per multiply; a two-operand `imul`
   encoding (`0F AF /r`) is the obvious next addition, and would need the
@@ -404,7 +463,7 @@ statement.
 The interesting part is that the compiler emits *text*, so the directive is a
 one-line change to its output and the whole Linux backend — the import shims,
 the `int 0x80` runtime, the ELF32 header — is inherited from Phase 7 unchanged.
-Section 15 of the suite proves it the only way worth doing: all eight examples
+Section 15 of the suite proves it the only way worth doing: all nine examples
 are compiled twice and run, and the bytes and exit statuses match.
 
 ## 6. What is not there
@@ -414,7 +473,11 @@ Stated plainly, because the gap list is the roadmap:
 | missing | consequence | what it needs |
 | --- | --- | --- |
 | ~~dynamic arrays~~ | **closed in phase 8 gate 8.5** for a function's locals: `let a[n]` takes a runtime length, the storage comes from a 16 KiB pool and an overflow traps; a top-level length is still refused (`E_DYNAMIC_GLOBAL`) | a heap that can free, if that is ever wanted |
-| ~~string variables~~ | **closed in phase 8 gate 8.5** for literals: `let s = "text"`, `s = "other"`, `print s` | concatenation and comparison, which need a length rather than a NUL |
+| ~~string variables~~ | **closed in phase 8 gate 8.5** for literals: `let s = "text"`, `s = "other"`, `print s` | — |
+| ~~string concatenation, comparison, `len`, indexing~~ | **closed in phase 9 gate 1**: a string is a pointer and a length, so `s + t`, all six comparisons, `len(s)`, `len("text")` and `s[i]` (bounds-checked, exit 3) work, and printing never scans for a NUL | — |
+| string parameters and returns | a string cannot be passed to a function or returned from one: the call's argument parse is an integer/array parse, so it is a structured refusal, not a crash | two-word argument passing for kind 2, and a return-value protocol for a descriptor (`docs/PHASE9.md` §1) |
+| mutable strings | `s[i] = c` is `E_TYPE`: a string is immutable this phase | a decision about aliasing, not a missing encoding |
+| string storage is never reclaimed | concatenation allocates from a 16 KiB pool and an overflow exits 4, so a loop that concatenates traps | a heap that can free (`docs/PHASE9.md` §1.2) |
 | ~~arrays as parameters~~ | **closed in phase 8 gate 8.3**: `fn swap(a[], i, j)` takes a pointer and a length, and the callee bounds checks against the length | — |
 | ~~short-circuit `&&` `||`~~ | **closed in phase 7 gate 4c**: `&&`/`||` jump over the right operand, and a comparison used as a condition jumps directly | — |
 | ~~fixed 256-byte frames~~ | **closed in phase 7 gate 4b**: the frame is computed from the locals in use, aligned to 4, and omitted when it is 0 | — |
@@ -422,7 +485,8 @@ Stated plainly, because the gap list is the roadmap:
 | ~~`else if`, `break`, `continue`~~ | **closed in phase 8 gate 8.4**: `else` may be followed by an `if`, and the two loop statements belong to the innermost `while` | — |
 | ~~`for`~~ | **closed in phase 8 gate 8.5**: `for i in 0 to n { }`, inclusive, limit read once | — |
 | explicit type annotations | there is no syntax for one, and none is needed: the initialiser says what a variable is | a second spelling of a declaration, which this language does not want (`docs/PHASE8.md` §5) |
-| 8/16-bit types, unsigned, floats | everything is a 32-bit int | independently large |
+| 8/16-bit types, unsigned, floats | everything is a 32-bit int; gate 4A/4B and the floats note are designed in `docs/PHASE9.md` §5–§6 and not implemented | independently large, and blocked by the compiler's own size ceiling (`docs/PHASE9.md` §2) |
+| top-level runtime-sized arrays | `let a[n];` at top level is still `E_DYNAMIC_GLOBAL` | startup allocation and pool discipline, designed in `docs/PHASE9.md` §3 |
 | no register allocation | every value goes through `eax`/`ecx`; a value that must survive another evaluation still goes on the machine stack, and nothing survives a statement boundary | a codegen rewrite, and the biggest single win left (see `BENCHMARKS.md`); gates 4a–4e took the cheap wins below it, and the leaf-operand change (`docs/PHASE7.md` §4.2) took the stack out of the leaf cases |
 | ~~`imul reg,reg`~~ | **closed in phase 7 gate 4a**: multiplication is one `imul eax, ecx` | — |
 | ~~two instructions per array access~~ | **closed in phase 7 gate 4e**: `[ebx+label+reg*4]`, one `mov` | — |
@@ -460,7 +524,7 @@ a conventional code generator reaches for, frames included.
 | bad source is refused | twelve syntax fixtures in §11, plus the verifier's own eleven in §14 — every one exit 2, one line of JSON on stderr, nothing on stdout |
 | the verifier is right | §14: undefined and duplicate names, an assignment to an undeclared name, a scalar indexed, an array used bare, `return` at top level, too many and too few arguments, an undefined function, a duplicate function, a full frame — each with the code, a line number, both `expected` and `actual`, and the `fix` anchor; and the legal cases it must keep allowing: recursion, mutual recursion, a call inside a call's arguments, a function reading a global declared later, a local shadowing a global |
 | the target directive is right | §13: `target linux;` emits `target elf32` on line 2 and nothing else changes, `target windows;` is byte-identical to omitting it, a leading comment does not displace it, and a bad name, a missing name and a late directive are refused |
-| both targets agree | §15: all eight examples compiled for pe32 and for elf32, run, and compared on stdout and exit status — not a claim about the code generator, a measurement |
+| both targets agree | §15: all nine examples compiled for pe32 and for elf32, run, and compared on stdout and exit status — not a claim about the code generator, a measurement |
 | determinism | the same source gives byte-identical assembly and a byte-identical executable |
 
 The eight programs in `examples/lang/` are the acceptance fixtures, and their

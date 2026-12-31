@@ -102,8 +102,8 @@ eq "phdr2 p_type is PT_LOAD" "$(b32 "$TMP/min.elf" $PH2)" "00000001"
 eq "phdr2 flags are R|W" "$(b32 "$TMP/min.elf" $((PH2 + 24)))" "00000006"
 eq "phdr2 p_align is the page size" "$(b32 "$TMP/min.elf" $((PH2 + 28)))" "00001000"
 eq "phdr2 p_filesz equals p_memsz" "$(b32 "$TMP/min.elf" $((PH2 + 16)))" "$(b32 "$TMP/min.elf" $((PH2 + 20)))"
-eq "phdr2 p_vaddr is the data page minus the guard page" "$(b32 "$TMP/min.elf" $((PH2 + 8)))" "0804c000"
-eq "phdr2 p_paddr equals p_vaddr" "$(b32 "$TMP/min.elf" $((PH2 + 12)))" "0804c000"
+eq "phdr2 p_vaddr is the data page minus the guard page" "$(b32 "$TMP/min.elf" $((PH2 + 8)))" "08051000"
+eq "phdr2 p_paddr equals p_vaddr" "$(b32 "$TMP/min.elf" $((PH2 + 12)))" "08051000"
 
 # offset congruency is what makes the kernel map the two segments at the
 # addresses the internal RVAs assume

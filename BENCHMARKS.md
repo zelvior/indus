@@ -290,6 +290,24 @@ gap. Gate 8.2 then made the cache survive a call, priced it three ways with
 `gcc -O2` interleaved as the control, and landed the variant that measured
 fastest (above).
 
+## Phase 9: no codegen change on any benchmark path
+
+Phase 9 gate 1 adds a string type — a descriptor, a print that uses the length,
+concatenation, comparison, `len` and indexing — and the runtime routines it emits
+are emitted only for a program that uses strings (`tests/phase9.sh` asserts the
+absence: a program without strings carries no `p_cat`, no `p_scmp`, no
+`p_salloc`, no string pool).
+
+None of `fib`, `loop`, `array` or `callloop` uses a string, so none of them emits
+a byte that differs from the phase-0 baseline beyond the compiler's own bookkeeping:
+the four benchmark `.indus` files are byte-identical to gate 0's. No measurement
+was therefore re-run for this phase, and the phase-0 interleaved session (the
+`Before and after, measured four times` section above) remains the baseline of
+record. When a gate does change codegen — gates 2 and 3 are the ones that would —
+the rule from the phase plan applies: **interleaved, before and after, in one
+session, with the `gcc -O2` control re-measured in the same session**, and only
+what was measured is claimed.
+
 ## What these numbers do not mean
 
 * **They are not XP numbers.** The host is the Xeon above. The target is a
