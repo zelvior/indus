@@ -116,8 +116,8 @@ for a static array, a runtime array and (in a function) a local.
 let x = expr;                 # declare, never re-declare in the same scope
 x = expr;                     # assign to a declared name
 a[i] = expr;                  # assign an element
-print name;  print "text";    # one value, then CRLF -- a name or a literal,
-                              # not an expression: `print s + t;` is refused
+print name;  print "text";    # an integer prints its digits and a CRLF; a
+                              # string prints exactly its bytes and no newline
 if cond { ... } else { ... }  # cond is an integer, non-zero is true
 while cond { ... }            # 0 or more times
 for i in 0 to 9 { ... }       # to is inclusive; the variable is a fresh local
@@ -153,6 +153,7 @@ Every error is one line of JSON on stderr, nothing on stdout, exit 2:
 | code | when |
 |---|---|
 | `E_SYNTAX` | the token stream cannot be a statement, a valid escape, or a `}` with no open block |
+| `E_RESERVED` | a reserved word used as a name — variable, parameter, function or array (`let fn = 1;`) |
 | `E_EXPRESSION` | an operand is missing |
 | `E_UNDEFINED_NAME` | a name is used before it is declared |
 | `E_DUPLICATE_NAME` | a second `let` of the same name in one scope |
@@ -179,7 +180,24 @@ Runtime failures are exit codes, not messages that a caller has to parse:
 | 4 | the runtime pool is exhausted |
 | 5 | the string pool is exhausted |
 
-## 5. Capacity limits
+## 5. Names and scopes
+
+A name is a letter or `_` followed by letters, digits or `_`, at most 14
+characters. The reserved words are `let print exit if while for in to else fn
+return break continue` and the builtin `len`: none of them can be a variable, a
+parameter, a function or an array name — the compiler answers `E_RESERVED` and
+names the word. `target`, `linux` and `windows` are *directives*, read only at
+the start of a program, so a variable may be called `target` (one of the shipped
+examples is).
+
+Scopes: a name declared inside a function's block lives until that block ends,
+and an inner block may shadow it. A `let` inside a **top-level** `{ }` block is
+a *global* and outlives the block, because a top-level block has no frame to put
+a local in — it exists for the pool checkpoint. That is a decision, not an
+accident: it is pinned in `tests/phase11.sh` §6 and stated here so no program has
+to discover it.
+
+## 6. Capacity limits
 
 A program's data segment holds 32 768 bytes of *written* data (a `dword` or a
 `bytes` string); `zero` reservations are recorded and paid for in the image but
@@ -194,7 +212,7 @@ limit of 1.0.0-rc1, not a guess; `tests/phase10.sh` pins the boundary and
 Other ceilings, all compile-time refusals with a code: 16 locals per function,
 240 bytes of frame, 60 globals, 1 536 labels, 3 072 fixups, 14 bytes per name.
 
-## 6. What is not in the language (1.0.0-rc1)
+## 7. What is not in the language (1.0.0-rc1)
 
 Named here so nobody has to discover it by accident; `RELEASE-1.0.md` explains
 each one with its measurement.
@@ -205,6 +223,6 @@ each one with its measurement.
 * string parameters and string returns (a string is a local descriptor today);
 * `s + t` where both sides are string *variables* (a literal on one side works),
   and `print s + t;`
-* passing an array declared above a function to that function;
-* a keyword used as a variable name (`let fn = 1;` is accepted and is a gap);
+* a bare call as a statement: `f(b);` is not a statement — a statement starts
+  with a keyword, so a call has to be used (`let r = f(b);`) or printed;
 * any library, any I/O beyond `print`, `exit` and the program's own arguments.

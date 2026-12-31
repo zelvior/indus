@@ -580,6 +580,11 @@ err_strval:
   lea edx, [ebx+x_int]
   lea esi, [ebx+namebuf]
   call fail_json
+err_reserved:
+  lea ecx, [ebx+e_reserved]
+  lea edx, [ebx+x_reserved]
+  lea esi, [ebx+namebuf]
+  call fail_json
 err_escape:
   lea ecx, [ebx+e_syntax]
   lea edx, [ebx+x_esc]
@@ -833,6 +838,12 @@ fkq_hit:
 # fn_declare: namebuf + nparams -> the function table. A name may be declared
 # once: a second `fn` with the same name is E_DUPLICATE_FUNCTION.
 fn_declare:
+  lea esi, [ebx+fnname]
+  lea edi, [ebx+namebuf]
+  call scopy
+  call kwq
+  cmp eax, 0
+  jne err_reserved
   lea esi, [ebx+fnname]
   call fkq
   cmp eax, -1
@@ -3612,6 +3623,86 @@ pck_rest:
   call eline
   ret
 
+# kwq: 1 when namebuf is one of the language's reserved words.  A name is
+# asked for in four places -- a variable, a parameter, a function, an array --
+# and all four go through this one list, so a keyword can never be shadowed.
+kwq:
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_let]
+  call scmp
+  cmp eax, 0
+  jne kwq_yes
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_print]
+  call scmp
+  cmp eax, 0
+  jne kwq_yes
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_exit]
+  call scmp
+  cmp eax, 0
+  jne kwq_yes
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_if]
+  call scmp
+  cmp eax, 0
+  jne kwq_yes
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_while]
+  call scmp
+  cmp eax, 0
+  jne kwq_yes
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_for]
+  call scmp
+  cmp eax, 0
+  jne kwq_yes
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_in]
+  call scmp
+  cmp eax, 0
+  jne kwq_yes
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_to]
+  call scmp
+  cmp eax, 0
+  jne kwq_yes
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_else]
+  call scmp
+  cmp eax, 0
+  jne kwq_yes
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_fn]
+  call scmp
+  cmp eax, 0
+  jne kwq_yes
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_return]
+  call scmp
+  cmp eax, 0
+  jne kwq_yes
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_break]
+  call scmp
+  cmp eax, 0
+  jne kwq_yes
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_continue]
+  call scmp
+  cmp eax, 0
+  jne kwq_yes
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_len]
+  call scmp
+  cmp eax, 0
+  jne kwq_yes
+  mov eax, 0
+  ret
+kwq_yes:
+  mov eax, 1
+  ret
+
 # gdynset: the newest global variable is a runtime sized array.
 gdynset:
   mov ecx, [ebx+vcnt]
@@ -4536,6 +4627,9 @@ pf_ploop:
   call readname
   cmp eax, 0
   je ps_err
+  call kwq
+  cmp eax, 0
+  jne err_reserved
   mov eax, [ebx+nparams]
   cmp eax, 16
   jae ps_err
@@ -4835,6 +4929,9 @@ pb_leave:
 
 # declare records namebuf in the variable table when it is new.
 declare:
+  call kwq
+  cmp eax, 0
+  jne err_reserved
   call lkclose
   cmp eax, -1
   jne err_dupvar
@@ -5768,6 +5865,7 @@ e_frame: bytes "E_FRAME_FULL\0"
 e_locals: bytes "E_LOCALS_FULL\0"
 e_strs: bytes "E_STRINGS_FULL\0"
 e_syntax: bytes "E_SYNTAX\0"
+e_reserved: bytes "E_RESERVED\0"
 e_expr: bytes "E_EXPRESSION\0"
 e_namlong: bytes "E_NAME_LONG\0"
 e_table: bytes "E_TABLE_FULL\0"
@@ -5777,6 +5875,7 @@ x_scalval: bytes "a scalar value\0"
 x_loop: bytes "a loop\0"
 x_str: bytes "a string value\0"
 x_range: bytes "a value in 0 .. 2147483648\0"
+x_reserved: bytes "a name that is not a reserved word\0"
 x_esc: bytes "one of \\n \\r \\t \\0 \\\\ \\\"\0"
 x_int: bytes "an integer value\0"
 x_scalarg: bytes "a scalar argument\0"
@@ -5837,6 +5936,7 @@ k_fn: bytes "fn\0"
 k_return: bytes "return\0"
 k_break: bytes "break\0"
 k_continue: bytes "continue\0"
+k_len: bytes "len\0"
 m_fnname: bytes "lang: function name is longer than 12\r\n\0"
 m_frame: bytes "lang: function frame is full (240 bytes)\r\n\0"
 m_locals: bytes "lang: too many locals in one function\r\n\0"

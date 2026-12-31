@@ -124,5 +124,114 @@ eq "stage 1 builds stage 2, and stage 2 rebuilds itself byte for byte" \
    "$(sha256sum "$TMP/s2.exe" | cut -d' ' -f1)" \
    "$(sha256sum "$TMP/s2b.exe" | cut -d' ' -f1)"
 
+section "4. gate 2: a reserved word is never a name"
+
+refuse() {  # refuse <label> <code> <source>
+    printf '%b' "$3" > "$TMP/r.lang"
+    if "$LD" "$LANGEXE" < "$TMP/r.lang" > "$TMP/r.out" 2> "$TMP/r.err"; then
+        no "$1" "it compiled"
+    else
+        if [ -s "$TMP/r.out" ]; then
+            no "$1" "wrote to stdout before refusing"
+        elif grep -q "\"code\":\"$2\"" "$TMP/r.err"; then
+            ok "$1"
+        else
+            no "$1" "expected $2, got $(cat "$TMP/r.err")"
+        fi
+    fi
+}
+refuse "let fn = 1; is E_RESERVED"            E_RESERVED 'let fn = 1;\n'
+refuse "let print = 2; is E_RESERVED"         E_RESERVED 'let print = 2;\n'
+refuse "let len = 3; is E_RESERVED"           E_RESERVED 'let len = 3;\n'
+refuse "let while = 1; is E_RESERVED"         E_RESERVED 'let while = 1;\n'
+refuse "fn if(n) {} is E_RESERVED"            E_RESERVED 'fn if(n) {\n  return n;\n}\nprint 1;\n'
+refuse "a parameter named let is E_RESERVED"  E_RESERVED 'fn f(let) {\n  return 1;\n}\nprint f(1);\n'
+refuse "an array named fn is E_RESERVED"      E_RESERVED 'let fn[3];\n'
+refuse "let to = 1; is E_RESERVED"            E_RESERVED 'let to = 1;\n'
+
+# `target`, `linux` and `windows` are directives, not names: they are only read
+# as such at the start of a program, so a variable may be called `target` (and
+# one of the shipped examples is), which is pinned by that example's own suite.
+
+# the diagnostic names the word, so a generator can repair the source
+printf 'let fn = 1;\n' > "$TMP/kw.lang"
+"$LD" "$LANGEXE" < "$TMP/kw.lang" > /dev/null 2> "$TMP/kw.err"
+eq "and it names the word that was refused" \
+   "$(sed -n 's/.*"actual":"\([^"]*\)".*/\1/p' "$TMP/kw.err")" "fn"
+
+section "5. gate 2: an array declared above its function"
+
+# The recorded gap was a misdiagnosis: the fixture that "failed" was a bare
+# `f(b);`, and a call is an expression -- a statement has to start with a
+# keyword, so `f(b);` was never a statement.  Both declaration orders work, and
+# what a callee writes is visible to the caller, because an array parameter is
+# the caller's array and not a copy.
+cat > "$TMP/above.lang" <<'EOF'
+let b[3];
+b[0] = 5;
+fn g(x[]) {
+  x[1] = 9;
+  return x[0] + 1;
+}
+let r = g(b);
+print r;
+print b[1];
+EOF
+run_pe above "$TMP/above.lang"
+eq "array declared above the function" "$?" "0"
+eq "reads and writes through it" "$(out_cat "$TMP/above.out")" "6|9"
+cat > "$TMP/below.lang" <<'EOF'
+fn g(x[]) {
+  x[1] = 9;
+  return x[0] + 1;
+}
+let b[3];
+b[0] = 5;
+let r = g(b);
+print r;
+print b[1];
+EOF
+run_pe below "$TMP/below.lang"
+eq "array declared below the function" "$?" "0"
+eq "the same answers, both orders" "$(out_cat "$TMP/below.out")" "6|9"
+run_elf aboveelf "$TMP/above.lang"
+eq "and the same on ELF32" "$(out_cat "$TMP/aboveelf.elf.out")" "6|9"
+
+section "6. gate 2: a let inside a top-level block is a global, by decision"
+
+# A top-level block exists for the pool checkpoint, not for names: it has no
+# frame to put a local in.  That is pinned here and stated in LANGUAGE.md rather
+# than left as an accident.
+cat > "$TMP/blk.lang" <<'EOF'
+{
+  let x = 7;
+}
+print x;
+EOF
+run_pe blk "$TMP/blk.lang"
+eq "a let inside a top-level block outlives the block" "$?" "0"
+eq "and keeps its value" "$(out_cat "$TMP/blk.out")" "7"
+refuse "the same name in a second block is E_DUPLICATE_NAME" E_DUPLICATE_NAME \
+'{\n  let x = 7;\n}\n{\n  let x = 8;\n}\nprint x;\n'
+refuse "and it cannot shadow an outer name" E_DUPLICATE_NAME \
+'let x = 1;\n{\n  let x = 2;\n}\nprint x;\n'
+
+section "7. gate 2: how a string prints"
+
+# print of an integer writes the number and a CRLF; print of a string writes
+# exactly its bytes and nothing else.  The canonical line of text is
+# `print s; print "\r\n";` and this is pinned so it cannot drift.
+cat > "$TMP/pr.lang" <<'EOF'
+let s = "ab";
+print s;
+print 1;
+print "cd";
+print 2;
+print "\r\n";
+EOF
+run_pe pr "$TMP/pr.lang"
+eq "a string prints its bytes, an integer prints its digits and a CRLF" \
+   "$(od -An -c "$TMP/pr.out" | tr -d ' \n')" "ab1\\r\\ncd2\\r\\n\\r\\n"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

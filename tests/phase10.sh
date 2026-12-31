@@ -254,16 +254,17 @@ done
 eq "no case crashed the compiler" "$crashed" "0"
 eq "every refusal is one line of JSON with code, line, expected, actual and fix" "$bad_json" "0"
 eq "no refusal wrote anything to stdout" "$bad_stdout" "0"
-eq "thirty-eight of forty are refused (the two accepted ones are named in section 3)" "$compiled" "2"
+eq "thirty-nine of forty are refused (the one accepted case is the empty program)" "$compiled" "1"
 
-section "3. the known gap, pinned so it cannot be forgotten"
+section "3. the closed gap, pinned so it cannot come back"
 
-# `let fn = 1;` compiles today: readname accepts a keyword where a name is
-# expected, and nothing rejects it afterwards.  docs/RELEASE-1.0.md names it.
-# An empty program is legal and compiles to one that exits 0; that is by
-# design, and it is pinned here so the corpus count above stays meaningful.
-"$LD" "$LANGEXE" < "$TMP/c35.lang" > /dev/null 2>&1
-eq "a keyword is still accepted as a variable name (gap)" "$?" "0"
+# `let fn = 1;` was accepted until phase 11 gate 2, which taught every door a new
+# name comes through to refuse a reserved word (E_RESERVED).  An empty program
+# is legal and compiles to one that exits 0; that is by design, and it is pinned
+# here so the corpus count above stays meaningful.
+"$LD" "$LANGEXE" < "$TMP/c35.lang" > /dev/null 2> "$TMP/c35.err"
+eq "a keyword as a variable name is now E_RESERVED" \
+   "$(grep -c E_RESERVED "$TMP/c35.err" | tr -d ' ')" "1"
 
 section "4. the refusal is stable"
 

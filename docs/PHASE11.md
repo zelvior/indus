@@ -93,3 +93,57 @@ both containers, the emitted pools, the ceiling in both rungs, the boundaries,
 and the ladder.
 
 Suites: twelve plus the new one, 1 661 checks, 0 failed.
+
+## Gate 2 — the parser's leftovers, three of them
+
+### 2.1 A reserved word is never a name
+
+`let fn = 1;` compiled. The cause was not one door: a name enters the compiler at
+four places — a variable, a parameter, a function and an array — and none of them
+consulted the keyword list. All four now do, through one routine (`kwq`) and one
+new diagnostic:
+
+```
+{"code":"E_RESERVED","line":1,"expected":"a name that is not a reserved word","actual":"fn","fix":"docs/PHASE6.md#error-codes"}
+```
+
+The reserved set is `let print exit if while for in to else fn return break
+continue` and the builtin `len`. `target`, `linux` and `windows` were in the
+first cut and came out again: they are *directives*, read only at the start of a
+program, and `examples/lang/strings.lang` — the shipped string example — has a
+variable called `target`. Refusing them broke that example, which is how the
+distinction was found; the test now pins that `let target = 1;` still compiles.
+
+Pinned in `tests/phase11.sh` §4: one refusal per class (variable, parameter,
+function, array), the word named in `actual`, and nothing on stdout. The old
+`tests/phase10.sh` §3 "known gap" assertion is inverted to require the refusal.
+
+### 2.2 The array-above-function gap does not exist
+
+The recorded gap was a misdiagnosis. The fixture that failed was
+
+```
+fn f(x[]) { print x[0]; }
+let b[3];
+f(b);
+```
+
+and it fails in *both* declaration orders, because `f(b);` is not a statement in
+this language: a statement starts with a keyword, and a call is an expression
+that has to be used (`let r = f(b);`) or printed. With that fixed, both orders
+compile, run, and agree on both containers, including a callee that writes
+through the parameter and a caller that reads the change back
+(`tests/phase11.sh` §5). No parser change was needed; the release note was wrong
+and is corrected.
+
+### 2.3 A top-level block's `let` is a global — frozen, on purpose
+
+A top-level `{ }` block has no frame, so a `let` in one cannot be a frame slot;
+it is registered as a global. That is now stated in `docs/LANGUAGE.md` §5 and
+pinned in `tests/phase11.sh` §6: the name outlives the block, a second block
+cannot redeclare it (`E_DUPLICATE_NAME`), and it cannot shadow an outer name. The
+alternative — giving top-level blocks a frame or a heap — buys nothing the
+language needs and would have to be paid for in the emitter.
+
+Suites: thirteen, 1 680 checks, 0 failed.  The compiler image is 56 320 B with
+4 406 emitted instructions (was 55 808 / 4 316); `.text` is inside its ceiling.

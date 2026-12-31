@@ -54,14 +54,9 @@ measurements in `docs/PHASE10.md`.
 
 ## Smaller gaps, named so they can be found
 
-* `let fn = 1;` — a keyword is accepted as a variable name (`readname` does not
-  know the keyword list). Pinned as accepted in `tests/phase10.sh` §3 so it
-  cannot be forgotten.
-* passing an array to a function when the array is declared *above* that
-  function is refused with `E_SYNTAX` (a parser gap that predates phase 9, found
-  while measuring gate 2 there).
 * a `let` inside a top-level block is a global, not a block local: top-level
-  `{ … }` scopes exist for the pool checkpoint, not for names.
+  `{ … }` scopes exist for the pool checkpoint, not for names. Pinned and
+  documented rather than changed (`docs/LANGUAGE.md` §5).
 * **the array pool and the string pool cannot both be in one program.** Each is
   16 KiB and the shipped assembler refuses a written word past 32 768 bytes of
   data (measured boundary: 32 760 assembles, 33 000 is `E_DATA_FULL`), so a
