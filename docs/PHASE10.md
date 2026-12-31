@@ -161,3 +161,68 @@ named in `docs/RELEASE-1.0.md` as a 1.0.0-rc1 gap.
 
 Suites after this gate: twelve, 1 642 checks, 0 failed.  The compiler image is
 unchanged at 55 808 B (`.text` 21 238 / 32 768).
+
+## Gate 3, 4, 5 and 7 — not done, and named
+
+This is the part of the record that a release page usually leaves out. Four of
+phase 10's gates are **not implemented**, so this run produced a release
+candidate and not 1.0.0:
+
+| gate | what it needed | state |
+|---|---|---|
+| 3 | `byte`/`word`/`uint`/`sint`, the kind lattice, unsigned division and comparisons, `E_TYPE` on mixed signedness | not implemented. `E_RANGE` landed early, in gate 6, because the hardening corpus needed it |
+| 4 | strings as parameters and return values with descriptor lifetimes, `print s + t`, a string-pool checkpoint | not implemented; the gaps are in `docs/PHASE6.md` §6 and `docs/LANGUAGE.md` §6 |
+| 5 | the x87 CORE-v2 float procedure, or a documented blocker | not implemented; the design and its ~700-byte cost are `docs/PHASE9.md` §6 |
+| 7 | a real Windows XP SP3 run | not attempted; no VM was available in this environment and Wine is not evidence. `docs/XP-RESULTS.md` stays "pending" |
+
+What that costs the release is written where a user will meet it:
+`docs/RELEASE-1.0.md` lists each one with its measurement, `VERSION` says
+`1.0.0-rc1`, and no claim anywhere in the tree says the tag is 1.0.0.
+
+## Gate 8 — the bundle
+
+`tools/make-release.sh` builds `dist/indus-1.0.0-rc1/` (423 KiB): both
+assemblers (PE32 and ELF32), the seed, the compiler's source, `build.sh`,
+`verify.sh`, the examples, the language reference, the quick start, the release
+notes, the ISA and the benchmarks, and a `SHA256SUMS` over the bundle itself.
+
+`verify.sh` is the standalone check, and it is strict about "standalone": it
+copies the handful of coreutils it needs into a directory, sets
+`PATH` to that directory plus the bundle's own `bin/`, and then builds the
+compiler from source, compiles a program, assembles it for both containers, and
+runs the ELF32 image. Output on this machine, measured:
+
+```
+PATH=/…/dist/indus-1.0.0-rc1/bin:/…/dist/indus-1.0.0-rc1/build/path
+assembled build/lang.exe (pe32) and build/lang (elf32)
+pe32:  build/probe.exe (run it on windows, or under the project's pe_loader)
+elf32:
+42
+4
+```
+
+Writing that check found one more real limit, which is now documented and
+pinned rather than hidden: the shipped assembler refuses a written word past
+32 768 bytes of data, and since the array pool and the string pool are 16 KiB
+each, **one program cannot use both**. `tests/phase10.sh` §5 holds the measured
+boundary (32 760 assembles, 33 000 is `E_DATA_FULL`) and `RELEASE-1.0.md` names
+the consequence.
+
+## Gate 9 — the documentation and the truth sweep
+
+`docs/LANGUAGE.md` is now the canonical reference: every statement, every kind,
+the array and pool rules, every diagnostic, the exit codes, the capacity limits
+and the list of what the candidate does not have. It was written against the
+compiler rather than from memory, and four claims in the first draft were wrong
+and were corrected after being run: `for … to` is *inclusive*, `&&`/`||` yield
+0/1, `print s + t;` is refused (a concatenation has to be bound to a name), and
+`let t = s;` for strings works. `docs/QUICKSTART.md` and
+`docs/RELEASE-1.0.md` are new.
+
+The truth sweep for this run: `SHA256SUMS` regenerated for every changed file,
+twelve suites green (1 645 checks), the purity grep for the words that must not
+appear in a shipped tree clean, and `docs/PHASE5.md` §6's unmeasured census line
+marked unverified rather than repeated.
+
+`v1.0.0` is **not** tagged: four definition-of-done items are missing. The tag
+this run could defend is `1.0.0-rc1`, and `VERSION` says so.

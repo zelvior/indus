@@ -4,3 +4,4 @@
 *.tmp.hdr2
 *.tmp.pairs
 *.tmp.hex
+dist/

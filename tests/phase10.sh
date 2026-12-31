@@ -271,7 +271,28 @@ section "4. the refusal is stable"
 eq "the same source is refused the same way twice" \
    "$(cmp -s "$TMP/c20.err" "$TMP/again.err" && echo same)" "same"
 
-section "5. a source that compiles assembles into a well formed image"
+section "5. the assembler's data ceiling is a refusal, not a corruption"
+
+# The written-data offset is capped; `zero` reservations are recorded without
+# being written, so the boundary is exactly where a written word would cross it.
+# Measured: a dword at 32 760 assembles, a dword at 33 000 does not.  This is
+# also why a program cannot hold the 16 KiB array pool and the 16 KiB string
+# pool at once (docs/RELEASE-1.0.md names the limit).
+mkasm() {  # mkasm <zero-bytes> <file>
+    { printf 'unit prog\nentry start\ntext\nstart:\n  push 0\n  call import2\n'
+      printf 'data\npad: zero %d\nz: dword 0\nend\nend\n' "$1"
+    } > "$2"
+}
+mkasm 32760 "$TMP/fits.indus"
+"$LD" "$ASM" < "$TMP/fits.indus" > "$TMP/fits.exe" 2> "$TMP/fits.err"
+eq "a written word at 32 760 assembles" "$?" "0"
+mkasm 33000 "$TMP/over.indus"
+"$LD" "$ASM" < "$TMP/over.indus" > /dev/null 2> "$TMP/over.err"
+eq "a written word at 33 000 is refused" "$?" "2"
+eq "and it is E_DATA_FULL" \
+   "$(grep -c 'E_DATA_FULL' "$TMP/over.err" | tr -d ' ')" "1"
+
+section "6. a source that compiles assembles into a well formed image"
 
 cat > "$TMP/good.lang" <<'EOF'
 let n = 4;

@@ -11,9 +11,17 @@ A general-purpose programming language for AI agents, built to compile straight 
 native Windows executables — and to give i386 machines from the Windows XP era a
 reason to keep running.
 
-**Status: Phases 0–4 and 6 complete, phase 7's backend done — the compiler is
-written in Indus, the fixpoint holds, there is a language on top of it, and that
-language now compiles to a measurably faster binary on both containers.** Indus
+**Status: 1.0.0-rc1 — a release candidate, not 1.0.0.** `VERSION` says so and
+`docs/RELEASE-1.0.md` says why: integer kinds, floats, strings as parameters and
+returns, and a real Windows XP SP3 run are still missing, so nothing here claims
+to be 1.0.0. What *is* here: the language and its compiler, twelve test suites
+(1 645 checks), a bundle that builds and verifies itself with no host toolchain
+(`sh tools/make-release.sh`, then `sh dist/indus-1.0.0-rc1/verify.sh`), and a
+canonical language reference in `docs/LANGUAGE.md`.
+
+Phases 0–9 are complete: the compiler is written in Indus, the fixpoint holds,
+there is a language on top of it, and that language compiles to a measurably
+faster binary on both containers. Indus
 source compiles to a working i386 PE32 executable, the executable runs, and the
 compiler that does the compiling is itself Indus source (`stage2/compiler.indus`,
 2 743 lines) that reproduces stage 1's output — and its diagnostics — byte for
