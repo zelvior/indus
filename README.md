@@ -21,8 +21,9 @@ byte. Compiling that source with itself yields the *same 14 848-byte image*, so
 stage 3, stage 4 and every later stage are the same binary. Above it sits **Indus-0**
 (`stage3/lang.indus`), a compiler for a small but real language — integers,
 variables, arrays, string literals, expressions with precedence, `&&`/`||`/`!`,
-`if`/`else`, `while`, signed division, **functions with parameters, locals,
-`return` and recursion**, bounds-checked arrays and `print` — written in the
+`if`/`else`/`else if`, `while` with `break`/`continue`, block scope, signed
+division, **functions with parameters, locals, `return` and recursion**,
+bounds-checked arrays and `print` — written in the
 same subset and built by the same binary, so
 `examples/lang/primes.lang` is source code in a programming language, compiled by
 self-hosted Indus, running natively (`docs/PHASE6.md`).
@@ -270,10 +271,10 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   containers, and the four runtime routines read out of their own emitted
   source. Only `ebx`, `ebp` and `esp` survive all of them, which is why a
   register cache that outlives a call is a calling-convention decision
-  (`docs/PHASE8.md` §1). Gates 8.2–8.4 — the cache, array parameters, block
-  scoping with `break`/`continue` — are not started, and the deferred list
-  (`for`, string variables, dynamic arrays, type annotations) is written down
-  there rather than implied.
+  (`docs/PHASE8.md` §1). Gates 8.2–8.4 are done — the cache across a call,
+  array parameters, and block scope with `break`/`continue` and `else if` —
+  and the deferred list (`for`, string variables, dynamic arrays, type
+  annotations) is written down there rather than implied.
 * **Phase 6 (started)** — the Indus language on the backend Phases 1–3 proved.
   **Indus-0 is done**: a compiler for integers, variables, expressions with
   precedence, comparisons as values, `&&`/`||`/`!`, `if`/`else`, `while`, signed

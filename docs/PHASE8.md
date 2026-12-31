@@ -1,7 +1,8 @@
 # Phase 8 — the code generator, one gap at a time
 
-**Status: open. Gates 8.1 (the clobber model), 8.2 (the cache across a call) and
-8.3 (array parameters) are done and tested; gate 8.4 is not started.** This document is
+**Status: open. Gates 8.1 (the clobber model), 8.2 (the cache across a call),
+8.3 (array parameters) and 8.4 (block scope, `break`/`continue`, `else if`) are
+done and tested; gate 8.5 is not started.** This document is
 the record of what the code generator may rely on when it keeps a value in a
 register across a call, plus what each remaining gate changes and what it must
 not.
@@ -250,15 +251,130 @@ functions. It now passes the array: `fn swap(a[], i, j)`, `fn greater(a[], i, j)
 `tests/phase8.sh` §8 compares it on both containers — and the file no longer
 needs a module-level array to be sortable.
 
-## 4. Gate 8.4 — block scoping, `break` and `continue` (not started)
+## 4. Gate 8.4 — block scope, `break` and `continue`, `else if` (done)
 
-Locals are one flat table per function today (`loctab`, `loccnt`), so a `let`
-inside a block is visible to the end of the function. The gate gives the table a
-depth: nested shadowing is legal, a redeclare in the same scope is refused, a
-use after the block is refused (`E_UNDEFVAR`), and the frame slots stay
-monotonic so the emitted offsets do not move. `break;` and `continue;` jump to
-the innermost loop's end and counter labels, and both invalidate the promoted
-registers — a promoted loop whose body breaks must store back before the jump.
+Locals were one flat table per function (`loctab`, `loccnt`), so a `let` inside
+a block stayed visible to the end of the function and two sibling blocks could
+not both declare `i`. The gate gives every local a depth, adds the two loop
+statements and lets `else` be followed by `if`, without a new mnemonic or a new
+form of any existing one.
+
+### The depth tag
+
+`parse_block` is the scope boundary. It records `loccnt` on entry, raises
+`blkdepth` by one, and on the closing brace restores both — so the names a
+block declared leave the table exactly when the brace is compiled, and a use
+after the block is the ordinary undeclared-name path:
+
+```
+fn f() { let s = 0; while s < 2 { let t = 7; s = s + 1; } return t; }
+$ tests/pe_loader lang.exe < leak.lang
+{"code":"E_UNDEFINED_NAME","line":2,"expected":"a declared name","actual":"t", ...}
+```
+
+`declare` stamps each slot with the current depth in a parallel dword array
+(`locdepth`, one entry per local). `lkclose` — the duplicate check — now
+collides only with an entry at the *same* depth, so a nested block may shadow a
+name from an enclosing one. A parameter is stamped with depth 1, the function
+body's own block, which is why `fn f(a) { let a = 2; }` is still refused while
+
+```
+fn f(a) { let b = 2; if a > 0 { let a = 10; b = a + b; } return a * 100 + b; }
+print f(1);        # 112 -- the shadow is local, the parameter keeps its value
+```
+
+is not. Lookup had to follow: every local-table scan (`lkvar`, `findlocal`,
+`put_addr`, `arrlen`, `findpar`) now walks the table **backwards**, because the
+innermost binding is the last one declared. Without that, a shadowing `let`
+would silently write the enclosing variable, which is exactly what the first
+draft did (`f` above returned 100 instead of 51 in its first form).
+
+### The slots do not move
+
+`framepos` is still never rewound, and a block does not give its slots back.
+Every offset the compiler emitted before this gate is therefore unchanged, and
+the only visible effect of the gate on an existing program is that names go out
+of scope. The fixture that pins it:
+
+```
+fn g(n) { let a = 1; if n > 0 { let b = 2; let c = 3; } let d = 4; return a + d; }
+```
+
+compiles to `sub esp, 16`, `a` at `[ebp-4]`, `b` at `[ebp-8]`, `c` at
+`[ebp-12]` and `d` at `[ebp-16]` — `d` does not reuse `b`'s slot, and nothing
+that was already emitted has to be renumbered.
+
+The example corpus was audited for scope leaks and needed no change: every
+`let` in `examples/lang/*.lang` and `bench/indus/*.lang` is used inside the
+block that declares it, and all of them still print the same bytes on both
+containers.
+
+### The top-level asymmetry, stated on purpose
+
+At the top level there is no frame, so a `let` there is a global, and a global
+lives for the whole program (`docs/PHASE6.md` §2). A block at the top level
+therefore does **not** take its `let` away, and `tests/phase8.sh` §9 pins that
+with a program that reads such a variable after the block. Making top-level
+blocks scope would mean renaming the data labels a block's globals already
+emitted, which is a change to every program's assembly for no gain in safety;
+the rule is stated instead of half-implemented.
+
+### `break` and `continue`
+
+Two statements, one form each, and both belong to the innermost `while`. The
+loop keeps its two target labels in `lstart` (the loop top, which `promo_begin`
+already reloads the cache at) and `lend` (the exit label). `while` saves the
+enclosing pair and the loop depth around the body, so a nested loop simply
+overwrites them and gets them back afterwards — the inner loop owns `break`,
+which is what a reader expects:
+
+```
+let i = 0; let s = 0;
+while i < 3 { let j = 0; while j < 5 { if j == 2 { break; } s = s + 1; j = j + 1; } i = i + 1; }
+print s;           # 6, not 0
+```
+
+Outside any loop both are compile-time errors, and the reported line is the
+statement's own:
+
+```
+$ ... < outside.lang
+{"code":"E_OUTSIDE_LOOP","line":1,"expected":"a loop","actual":"break",
+ "fix":"docs/PHASE6.md#error-codes"}
+```
+
+### What the cache does at each jump
+
+Gate 8.2's rule is that a promoted variable lives in its register for as long as
+the loop body runs, and memory is written at the loop's edges. The two
+statements sit on opposite sides of that rule, so they are generated
+differently:
+
+* **`break`** leaves the loop, so the cached registers are written back
+  (`spill_re`) before the jump, and the loop's own store-back runs again at the
+  exit label — the same value twice, which is free and keeps the invariant
+  local.
+* **`continue`** stays in the loop and jumps to the loop top, which is the
+  normal reload point *after* the cache was filled, so the registers are still
+  live and nothing is stored. `docs/PHASE8.md` §2's reload loop is the only
+  place the cache is filled.
+
+`tests/phase8.sh` §9 pins both shapes in the assembly: the breaking fixture has
+exactly one store followed by a jump, the continuing fixture has none.
+
+### `else if`
+
+No new statement. `ps_if`'s else arm peeks at the next word without consuming
+it, and when that word is `if` it calls `parse_stmt`, so the chain is a nested
+`if` with its own labels:
+
+```
+fn cls(n) { if n < 10 { return 1; } else if n < 100 { return 2; } else { return 3; } }
+```
+
+emits `jge L3` … `L3:` `jge L5` … `L5:` …, one test per condition and one exit
+label per `if`, which is also how the dangling `else` keeps binding to the
+nearest `if`.
 
 **Deferred, and this is the list people will look for:** `for`, string
 variables, dynamic arrays, and explicit type annotations. Each needs parser
@@ -267,11 +383,12 @@ work this phase does not do.
 ## 5. What is verified today
 
 ```
-sh tests/phase8.sh      # 114 checks: the clobber model, the emitted runtime's
-                        # register sets, the cache across a call and array
-                        # parameters (assembly-level fixtures plus fib/fact/
-                        # mutual/nested/print/trap programs on both containers),
-                        # CORE protection
+sh tests/phase8.sh      # 170 checks: the clobber model, the emitted runtime's
+                        # register sets, the cache across a call, array
+                        # parameters, block scope, break/continue and else if
+                        # (assembly-level fixtures plus fib/fact/mutual/nested/
+                        # print/trap programs on both containers), CORE
+                        # protection
 ```
 
-and the rest of the suite is at 1 458 checks over the other nine files.
+and the rest of the suite is at 1 347 checks over the other nine files.

@@ -252,8 +252,8 @@ printf '%s\n' $SUBSET | sort > "$TMP/subset.txt"
 insn_lines stage3/lang.indus | sort -u > "$TMP/st3.mn"
 eq "the language compiler still uses nothing outside the 29-mnemonic subset" \
    "$(comm -23 "$TMP/st3.mn" "$TMP/subset.txt" | tr '\n' ' ')" ""
-eq "and its instruction count is 3400" \
-   "$(insn_lines stage3/lang.indus | wc -l | tr -d ' ')" "3400"
+eq "and its instruction count is 3500" \
+   "$(insn_lines stage3/lang.indus | wc -l | tr -d ' ')" "3500"
 eq "seed2 still refuses the nine non-CORE mnemonics" \
    "$(grep -c 'k_\(and\|cdq\|idiv\|int\|jg\|movsx\|nop\|not\|test\): bytes' bootstrap/seed2.indus)" "0"
 eq "and it still assembles stage1 to the shipped stage-1 image" \
@@ -628,6 +628,262 @@ eq "sort.lang sorts through array parameters on pe32" \
 eq "and says the same on elf32" \
    "$("$TMP/sort.elf" 2>/dev/null | tr -d '\r' | tr '\n' '|')" \
    "1| 3| 4| 7| 11| 19| 23| 42| 56| 88| |"
+
+section "9. 8.4: block scope, break and continue, else if"
+
+# a block is a scope: what it declares lives only inside it, and the frame
+# slots it used are not handed out again (so no earlier offset moves)
+cat > "$TMP/fscope.lang" <<'EOF'
+fn f() {
+  let s = 0;
+  let total = 0;
+  while s < 3 {
+    let t = s * 2;
+    let u = t + 1;
+    total = total + u;
+    s = s + 1;
+  }
+  return total;
+}
+print f();
+EOF
+build_both fscope && ok "the nested-block fixture assembles for both targets" \
+    || no "the nested-block fixture assembles for both targets"
+both_say fscope "9|"
+
+# a nested block may shadow an enclosing name, and the enclosing binding is
+# untouched when the block ends
+cat > "$TMP/fshadow.lang" <<'EOF'
+fn f() {
+  let x = 1;
+  let r = 0;
+  if x == 1 {
+    let x = 50;
+    r = x;
+  }
+  return r + x;
+}
+print f();
+EOF
+build_both fshadow && ok "the shadowing fixture assembles for both targets" \
+    || no "the shadowing fixture assembles for both targets"
+both_say fshadow "51|"
+
+# a block local may shadow a global too, and the global keeps its value
+cat > "$TMP/gshadow.lang" <<'EOF'
+let g = 5;
+fn f() {
+  let r = 0;
+  if r == 0 {
+    let g = 9;
+    r = g;
+  }
+  return r + g;
+}
+print f();
+print g;
+EOF
+build_both gshadow && ok "the global-shadow fixture assembles for both targets" \
+    || no "the global-shadow fixture assembles for both targets"
+both_say gshadow "14|5|"
+
+# the slot rule: a block's locals keep their slots, a later local gets a fresh
+# one, so nothing that was already emitted has to move
+cat > "$TMP/slots.lang" <<'EOF'
+fn g(n) {
+  let a = 1;
+  if n > 0 {
+    let b = 2;
+    let c = 3;
+  }
+  let d = 4;
+  return a + d;
+}
+print g(1);
+EOF
+build_both slots && ok "the frame-slot fixture assembles for both targets" \
+    || no "the frame-slot fixture assembles for both targets"
+both_say slots "5|"
+eq "a block's locals still reserve their slots" \
+   "$(asm_text slots | grep -c '^  sub esp, 16$')" "1"
+eq "and the local declared after the block takes the next one" \
+   "$(asm_text slots | grep -c '^  mov \[ebp-16\], eax$')" "1"
+
+refuse "a let declared twice in one block" E_DUPLICATE_NAME 'fn f() {
+  let x = 1;
+  let x = 2;
+  return x;
+}
+print f();
+' "a fresh name" "x"
+refuse "a let that shadows a parameter in the body" E_DUPLICATE_NAME 'fn f(a) {
+  let a = 2;
+  return a;
+}
+print f(1);
+' "a fresh name" "a"
+refuse "a block local used after its block" E_UNDEFINED_NAME 'fn f() {
+  let s = 0;
+  while s < 2 {
+    let t = 7;
+    s = s + 1;
+  }
+  return t;
+}
+print f();
+' "a declared name" "t"
+
+# break leaves the innermost loop, continue skips to the next iteration
+cat > "$TMP/brk.lang" <<'EOF'
+let i = 0;
+while i < 10 {
+  if i == 4 { break; }
+  print i;
+  i = i + 1;
+}
+print 99;
+EOF
+build_both brk && ok "the break fixture assembles for both targets" \
+    || no "the break fixture assembles for both targets"
+both_say brk "0|1|2|3|99|"
+
+cat > "$TMP/cont.lang" <<'EOF'
+let i = 0;
+let s = 0;
+while i < 6 {
+  i = i + 1;
+  if i == 3 { continue; }
+  if i == 5 { continue; }
+  s = s + i;
+}
+print s;
+EOF
+build_both cont && ok "the continue fixture assembles for both targets" \
+    || no "the continue fixture assembles for both targets"
+both_say cont "13|"
+
+# in a nest, both statements belong to the loop they are written in
+cat > "$TMP/nestbrk.lang" <<'EOF'
+let i = 0;
+let s = 0;
+while i < 3 {
+  let j = 0;
+  while j < 5 {
+    if j == 2 { break; }
+    s = s + 1;
+    j = j + 1;
+  }
+  i = i + 1;
+}
+print s;
+EOF
+build_both nestbrk && ok "the nested-break fixture assembles for both targets" \
+    || no "the nested-break fixture assembles for both targets"
+both_say nestbrk "6|"
+
+cat > "$TMP/nestcont.lang" <<'EOF'
+let i = 0;
+let s = 0;
+while i < 4 {
+  i = i + 1;
+  let j = 0;
+  while j < 4 {
+    j = j + 1;
+    if j == 2 { continue; }
+    s = s + 1;
+  }
+}
+print s;
+EOF
+build_both nestcont && ok "the nested-continue fixture assembles for both targets" \
+    || no "the nested-continue fixture assembles for both targets"
+both_say nestcont "12|"
+
+# a promoted loop that breaks: the cached registers are written back before
+# the jump, so the values the loop left behind are the ones the program reads
+cat > "$TMP/pbrk.lang" <<'EOF'
+fn scan(n) {
+  let i = 0;
+  let hits = 0;
+  while i < n {
+    if i * i > 50 { break; }
+    hits = hits + 1;
+    i = i + 1;
+  }
+  return hits;
+}
+print scan(20);
+print scan(3);
+EOF
+build_both pbrk && ok "the promoted-break fixture assembles for both targets" \
+    || no "the promoted-break fixture assembles for both targets"
+both_say pbrk "8|3|"
+eq "a break stores the cache back before it jumps" \
+   "$(asm_text pbrk | awk 'p ~ /^  mov \[/ && $0 ~ /^  jmp L/ {n++} {p=$0} END{print n+0}')" "1"
+
+# a promoted loop that continues: the cache is still live at the loop top, so
+# continue jumps straight back to the reload point without a store
+cat > "$TMP/pcont.lang" <<'EOF'
+fn evens(n) {
+  let i = 0;
+  let s = 0;
+  while i < n {
+    i = i + 1;
+    if i % 2 == 1 { continue; }
+    s = s + i;
+  }
+  return s;
+}
+print evens(7);
+EOF
+build_both pcont && ok "the promoted-continue fixture assembles for both targets" \
+    || no "the promoted-continue fixture assembles for both targets"
+both_say pcont "12|"
+eq "and a continue needs no store before the jump" \
+   "$(asm_text pcont | awk 'p ~ /^  mov \[/ && $0 ~ /^  jmp L/ {n++} {p=$0} END{print n+0}')" "0"
+
+# the documented asymmetry: at the top level a let is a global, and a global
+# lives for the whole program, so a block does not take it away
+cat > "$TMP/gscope.lang" <<'EOF'
+let n = 0;
+while n < 1 {
+  let w = 4;
+  n = n + 1;
+}
+print w;
+EOF
+build_both gscope && ok "the top-level scope fixture assembles for both targets" \
+    || no "the top-level scope fixture assembles for both targets"
+both_say gscope "4|"
+
+refuse "a break outside any loop" E_OUTSIDE_LOOP 'print 1;
+break;
+' "a loop" "break"
+refuse "a continue outside any loop" E_OUTSIDE_LOOP 'fn f() {
+  continue;
+  return 0;
+}
+print f();
+' "a loop" "continue"
+
+# else if is a nested if: no new statement, no new keyword, one skip per test
+cat > "$TMP/elseif.lang" <<'EOF'
+fn cls(n) {
+  if n < 10 { return 1; }
+  else if n < 100 { return 2; }
+  else if n < 1000 { return 3; }
+  else { return 4; }
+}
+print cls(5);
+print cls(50);
+print cls(500);
+print cls(5000);
+EOF
+build_both elseif && ok "the else-if fixture assembles for both targets" \
+    || no "the else-if fixture assembles for both targets"
+both_say elseif "1|2|3|4|"
+eq "else if compiles to one test per condition" \
+   "$(asm_text elseif | grep -c '^  jge L')" "3"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

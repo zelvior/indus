@@ -78,7 +78,10 @@ Statements:
 | `exit <expr>;` | terminate with that status |
 | `if <expr> { ... }` | run the block when the value is not zero |
 | `if <expr> { ... } else { ... }` | with an optional else block |
+| `if <expr> { ... } else if <expr> { ... }` | an else may be followed by an `if` instead of a block (phase 8.4) |
 | `while <expr> { ... }` | loop while the value is not zero |
+| `break;` | leave the innermost `while` (phase 8.4) |
+| `continue;` | skip to the next turn of the innermost `while` (phase 8.4) |
 | `{ ... }` | a bare block is a statement |
 | `fn <name>(<a>, <b>) { ... }` | declare a function, top level only, up to 16 parameters |
 | `fn <name>(<a>[], <b>) { ... }` | declare a function that takes an array as `a` (phase 8.3) |
@@ -104,6 +107,20 @@ two calls to the same function cannot see each other's values, and a recursive
 call gets its own copy of `n`. `let` at the top level still declares a global,
 which every function can read and write. Falling off the end of a function
 returns 0.
+
+A block is a scope (phase 8.4). A local declared between braces is visible from
+its `let` to the closing brace and no further, a nested block may shadow a name
+from an enclosing one (including a parameter), and a second `let` for a name
+that is already live in the *same* block is `E_DUPLICATE_NAME`. The frame slots
+a block used are not handed out again, so the offsets of everything declared
+before or after it are the same as they would have been without the block. At
+the top level there is no frame, so a `let` there is a global and a block does
+not end its life — a global lives for the whole program.
+
+`break;` and `continue;` belong to the innermost `while` whether or not it is
+inside an `if`, and a `break` or `continue` with no loop around it is
+`E_OUTSIDE_LOOP`. `else if` is not a separate statement: `else` may be followed
+by an `if` statement instead of a block, and the chain nests the same way.
 
 An `a[]` parameter is an *array* parameter (phase 8.3). The caller passes two
 words — the array's length first, then a pointer to its first element — and the
@@ -335,6 +352,7 @@ front end now owns the symbol table it was already keeping.
 | `E_DUPLICATE_FUNCTION` | two `fn`s share a name | `a fresh name` | the name |
 | `E_ARITY` | a call passes a different number of arguments than the `fn` declares | `the declared arity` | the name |
 | `E_RETURN_OUTSIDE_FUNCTION` | `return` at the top level | `inside a function` | `return` |
+| `E_OUTSIDE_LOOP` | `break` or `continue` with no `while` around it | `a loop` | `break` or `continue` |
 | `E_FRAME_FULL` | a function's parameters and locals exceed 240 bytes | `a frame under 240 bytes` | the function |
 | `E_LOCALS_FULL` | more locals than the slot table holds | `a frame under 240 bytes` | the function |
 | `E_NAME_LONG` | a function name longer than 12 characters | `a name of at most 12 chars` | the name |
@@ -390,11 +408,12 @@ Stated plainly, because the gap list is the roadmap:
 | --- | --- | --- |
 | dynamic arrays | a size is a compile-time constant; `let a[n];` does not take a variable | array descriptors, or a heap |
 | string variables (only literals exist) | you cannot build a string | a heap, or a fixed buffer type and a length |
-| arrays as parameters | a function reaches an array through a global | a calling convention for pointers; the subset has the instructions |
+| ~~arrays as parameters~~ | **closed in phase 8 gate 8.3**: `fn swap(a[], i, j)` takes a pointer and a length, and the callee bounds checks against the length | — |
 | ~~short-circuit `&&` `||`~~ | **closed in phase 7 gate 4c**: `&&`/`||` jump over the right operand, and a comparison used as a condition jumps directly | — |
 | ~~fixed 256-byte frames~~ | **closed in phase 7 gate 4b**: the frame is computed from the locals in use, aligned to 4, and omitted when it is 0 | — |
-| block scoping | a `let` inside a block lives until the end of the *function*, so a name used after its block is still visible | a symbol table with depth; today a `let` in the same scope is a duplicate, and one in a nested block is not |
-| `for`, `else if`, `break`, `continue` | sugar only; all expressible today | — |
+| ~~block scoping~~ | **closed in phase 8 gate 8.4**: a `let` dies at its block's closing brace, a nested block may shadow, and the frame slots stay monotonic so no offset moves | — |
+| ~~`else if`, `break`, `continue`~~ | **closed in phase 8 gate 8.4**: `else` may be followed by an `if`, and the two loop statements belong to the innermost `while` | — |
+| `for` | a counting loop is written as `let i = 0; while i < n { ... i = i + 1; }` | a parser arm; the code generator already has the shape |
 | 8/16-bit types, unsigned, floats | everything is a 32-bit int | independently large |
 | no register allocation | every value goes through `eax`/`ecx`; a value that must survive another evaluation still goes on the machine stack, and nothing survives a statement boundary | a codegen rewrite, and the biggest single win left (see `BENCHMARKS.md`); gates 4a–4e took the cheap wins below it, and the leaf-operand change (`docs/PHASE7.md` §4.2) took the stack out of the leaf cases |
 | ~~`imul reg,reg`~~ | **closed in phase 7 gate 4a**: multiplication is one `imul eax, ecx` | — |
@@ -406,7 +425,7 @@ a conventional code generator reaches for, frames included.
 
 ## 7. What the suite proves
 
-`sh tests/phase6.sh` — **216 checks**, all passing:
+`sh tests/phase6.sh` — **321 checks**, all passing:
 
 | claim | how |
 | --- | --- |
@@ -415,6 +434,9 @@ a conventional code generator reaches for, frames included.
 | arithmetic is right | precedence, associativity, unary minus, `/` and `%` on negative operands, and `-2147483648` |
 | comparisons are values | all six operators, printed |
 | control flow is right | `while` (taken and skipped), `if`/`else`, `if` without `else`, two-level nesting, 0 as false, non-zero as true |
+| a block is a scope | a block's `let` is gone after the brace (`E_UNDEFINED_NAME`), a nested block shadows an enclosing name and a parameter without touching either, a same-block redeclare is `E_DUPLICATE_NAME`, a later local takes a fresh slot (offsets unchanged) |
+| the loop statements land where they should | `break` and `continue` in the innermost of two nested loops, in a promoted loop (store-back before a `break`, none before a `continue`), and `E_OUTSIDE_LOOP` for both outside any loop |
+| `else if` chains | four-way classification, and one test per condition in the emitted assembly |
 | functions are right | a call and its return value, two arguments in the right order, arguments evaluated into the callee's parameters, three and sixteen parameters, twelve locals in one frame, a call nested in a call, a function with no `return` yielding 0, `return` from inside a loop, a call before the definition, two functions calling each other |
 | recursion is right | `fib(10)`/`fib(15)`, `fact(6)`, and 200 nested frames — each recursive call getting its own copy of the parameters |
 | logical operators are right | `&&`, `||`, `!`, and a combination of a comparison with a comparison |

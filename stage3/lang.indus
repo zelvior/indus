@@ -547,6 +547,11 @@ jn_loop:
 
 # e_undefvar / e_dupvar / e_kind / e_undeffn / e_dupfn / e_arity / e_return /
 # e_frame / e_locals / e_strs / e_syntax / e_expr / e_namlong are the codes.
+err_noloop:
+  lea ecx, [ebx+e_noloop]
+  lea edx, [ebx+x_loop]
+  lea esi, [ebx+namebuf]
+  call fail_json
 err_arrayval:
   lea ecx, [ebx+e_arrayval]
   lea edx, [ebx+x_scalval]
@@ -640,11 +645,14 @@ lkvar:
   mov eax, [ebx+infn]
   cmp eax, 0
   je lk_g_loop_init
-  mov [ebx+lki], 0
+  mov eax, [ebx+loccnt]
+  mov [ebx+lki], eax
 lk_l_loop:
   mov ecx, [ebx+lki]
-  cmp ecx, [ebx+loccnt]
-  jae lk_g_loop_init
+  cmp ecx, 0
+  jle lk_g_loop_init
+  dec ecx
+  mov [ebx+lki], ecx
   imul eax, ecx, 32
   lea edi, [ebx+loctab]
   add edi, eax
@@ -652,9 +660,6 @@ lk_l_loop:
   call scmp
   cmp eax, 0
   jne lk_l_hit
-  mov ecx, [ebx+lki]
-  inc ecx
-  mov [ebx+lki], ecx
   jmp lk_l_loop
 lk_l_hit:
   mov ecx, [ebx+lki]
@@ -726,14 +731,28 @@ lkc_g_loop:
   lea esi, [ebx+namebuf]
   call scmp
   cmp eax, 0
-  jne lkc_hit
+  jne lkc_ghit
   mov ecx, [ebx+lki]
   inc ecx
   mov [ebx+lki], ecx
   jmp lkc_g_loop
+lkc_ghit:
+  mov eax, 1
+  ret
 lkc_hit:
-  mov eax, 0
+  # a name in an enclosing block may be shadowed; only the same block collides
   mov ecx, [ebx+lki]
+  imul ecx, ecx, 4
+  lea edi, [ebx+locdepth]
+  add edi, ecx
+  mov eax, [edi]
+  cmp eax, [ebx+blkdepth]
+  je lkc_dup
+  mov ecx, [ebx+lki]
+  inc ecx
+  mov [ebx+lki], ecx
+  jmp lkc_l_loop
+lkc_dup:
   mov eax, 1
   ret
 
@@ -1474,11 +1493,14 @@ findpar:
   mov eax, [ebx+infn]
   cmp eax, 0
   je fp_none
-  mov [ebx+tmp5], 0
+  mov eax, [ebx+loccnt]
+  mov [ebx+tmp5], eax
 fp_loop:
   mov ecx, [ebx+tmp5]
-  cmp ecx, [ebx+loccnt]
-  jae fp_none
+  cmp ecx, 0
+  jle fp_none
+  dec ecx
+  mov [ebx+tmp5], ecx
   mov eax, ecx
   imul eax, eax, 32
   lea edi, [ebx+loctab]
@@ -1495,9 +1517,6 @@ fp_loop:
   cmp eax, 0
   jne fp_yes
 fp_next:
-  mov ecx, [ebx+tmp5]
-  inc ecx
-  mov [ebx+tmp5], ecx
   jmp fp_loop
 fp_yes:
   mov eax, [edi+16]
@@ -1514,11 +1533,14 @@ findlocal:
   mov eax, [ebx+infn]
   cmp eax, 0
   je fl_no
-  mov [ebx+tmp5], 0
+  mov eax, [ebx+loccnt]
+  mov [ebx+tmp5], eax
 fl_loop:
   mov ecx, [ebx+tmp5]
-  cmp ecx, [ebx+loccnt]
-  jae fl_no
+  cmp ecx, 0
+  jle fl_no
+  dec ecx
+  mov [ebx+tmp5], ecx
   mov eax, ecx
   imul eax, eax, 32
   lea edi, [ebx+loctab]
@@ -1529,8 +1551,6 @@ fl_loop:
   pop ecx
   cmp eax, 0
   jne fl_yes
-  inc ecx
-  mov [ebx+tmp5], ecx
   jmp fl_loop
 fl_yes:
   mov eax, ecx
@@ -2891,7 +2911,36 @@ parse_stmt:
   call name_is
   cmp eax, 0
   jne ps_return
+  lea esi, [ebx+k_break]
+  call name_is
+  cmp eax, 0
+  jne ps_break
+  lea esi, [ebx+k_continue]
+  call name_is
+  cmp eax, 0
+  jne ps_cont
   jmp ps_assign
+ps_break:
+  # leave the innermost loop: the cached registers go back first, then the jump
+  mov eax, [ebx+loopdepth]
+  cmp eax, 0
+  je err_noloop
+  call expect_semi
+  call spill_re
+  mov eax, [ebx+lend]
+  call jmp_lab
+  mov eax, 0
+  ret
+ps_cont:
+  # the loop top is the normal reload point, so the cache stays live
+  mov eax, [ebx+loopdepth]
+  cmp eax, 0
+  je err_noloop
+  call expect_semi
+  mov eax, [ebx+lstart]
+  call jmp_lab
+  mov eax, 0
+  ret
 ps_stop:
   mov eax, 2
   ret
@@ -3814,6 +3863,8 @@ pf_offone:
   lea edi, [ebx+addrname]
   call scopy
   mov edx, [ebx+tmp4]
+  mov eax, 1
+  mov [ebx+decl_d], eax
   call add_local
   jmp pf_off
 pf_offdone:
@@ -3861,11 +3912,13 @@ ps_while:
   call promo_scan
   call promo_begin
   call newlabel
+  mov [ebx+conloop], eax      # the loop top: continue jumps back here
   push eax                    # the loop top
   call putlab
   call newlabel
   mov [ebx+condlbl], eax
   mov [ebx+condpol], 0
+  mov [ebx+condexit], eax     # break jumps here
   push eax                    # the exit label, safe across the body
   call cond_has_logic
   cmp eax, 0
@@ -3880,7 +3933,28 @@ ps_while:
 gcw_simple:
   call gencond
 gcw_done:
+  # break/continue belong to the innermost loop: save the enclosing targets,
+  # point them at this loop for the body, and restore them afterwards
+  mov eax, [ebx+lstart]
+  push eax
+  mov eax, [ebx+lend]
+  push eax
+  mov eax, [ebx+loopdepth]
+  push eax
+  mov eax, [ebx+conloop]
+  mov [ebx+lstart], eax
+  mov eax, [ebx+condexit]
+  mov [ebx+lend], eax
+  mov eax, [ebx+loopdepth]
+  inc eax
+  mov [ebx+loopdepth], eax
   call parse_block
+  pop eax
+  mov [ebx+loopdepth], eax
+  pop eax
+  mov [ebx+lend], eax
+  pop eax
+  mov [ebx+lstart], eax
   pop eax                     # the exit label
   mov [ebx+tmp2], eax
   pop eax                     # the loop top
@@ -3925,10 +3999,31 @@ ps_if_else:
   call jmp_lab
   mov eax, [ebx+tmp2]
   call putlab
+  call peek_if
+  cmp eax, 0
+  je pie_block
+  call parse_stmt             # else if: the nested if owns its own labels
+  jmp pie_done
+pie_block:
   call parse_block
+pie_done:
   pop eax
   call putlab
   mov eax, 0
+  ret
+
+# peek_if: 1 when the next word is "if", without consuming anything.
+peek_if:
+  mov eax, [ebx+pos]
+  mov [ebx+savpos], eax
+  call skipws
+  call readname
+  lea esi, [ebx+k_if]
+  call name_is
+  push eax
+  mov eax, [ebx+savpos]
+  mov [ebx+pos], eax
+  pop eax
   ret
 
 # try_else consumes "else" when it is the next word; 1 when it did.
@@ -3950,19 +4045,35 @@ te_yes:
   ret
 
 # parse_block compiles '{' stmt* '}'.
+# parse_block compiles '{' stmt* '}'.  A block is a scope: the locals it
+# declares stop being visible at the closing brace (the frame slots they used
+# are not reclaimed, so every later local keeps the offset it had before this
+# change), and a nested block may shadow a name from an enclosing one.
 parse_block:
   mov edx, 123
   call expect
+  mov eax, [ebx+loccnt]
+  mov [ebx+blksave], eax
+  mov eax, [ebx+blkdepth]
+  inc eax
+  mov [ebx+blkdepth], eax
 pb_loop:
   call parse_stmt
   cmp eax, 0
   je pb_loop
   cmp eax, 2
   je pb_eof
-  ret
+  jmp pb_scope
 pb_eof:
   mov edx, 125
   call expect
+pb_scope:
+  mov eax, [ebx+blksave]
+  mov [ebx+loccnt], eax
+  mov eax, [ebx+blkdepth]
+  dec eax
+  mov [ebx+blkdepth], eax
+  ret
 
 # declare records namebuf in the variable table when it is new.
 declare:
@@ -3987,6 +4098,8 @@ declare:
   pop edx
   mov eax, 0
   mov [ebx+declsub], eax     # a let is never an array parameter
+  mov eax, [ebx+blkdepth]
+  mov [ebx+decl_d], eax
   call add_local
   mov ecx, [ebx+loccnt]
   dec ecx
@@ -4091,11 +4204,14 @@ put_addr:
   mov eax, [ebx+infn]
   cmp eax, 0
   je pa_glob
-  mov [ebx+tmp4], 0
+  mov eax, [ebx+loccnt]
+  mov [ebx+tmp4], eax
 pa_scan:
   mov ecx, [ebx+tmp4]
-  cmp ecx, [ebx+loccnt]
-  jae pa_glob
+  cmp ecx, 0
+  jle pa_glob
+  dec ecx
+  mov [ebx+tmp4], ecx
   mov eax, ecx
   imul eax, eax, 32
   lea edi, [ebx+loctab]
@@ -4106,8 +4222,6 @@ pa_scan:
   pop ecx
   cmp eax, 0
   jne pa_found
-  inc ecx
-  mov [ebx+tmp4], ecx
   jmp pa_scan
 pa_found:
   mov eax, ecx
@@ -4157,6 +4271,12 @@ add_local:
   mov [edi+20], eax
   mov eax, [ebx+declsub]
   mov [edi+28], eax
+  mov ecx, [ebx+loccnt]
+  imul ecx, ecx, 4
+  lea edi, [ebx+locdepth]
+  add edi, ecx
+  mov eax, [ebx+decl_d]
+  mov [edi], eax
   mov eax, [ebx+loccnt]
   inc eax
   mov [ebx+loccnt], eax
@@ -4223,10 +4343,11 @@ ar_static:
   mov eax, [ebx+infn]
   cmp eax, 0
   je al_glob
-  mov ecx, 0
+  mov ecx, [ebx+loccnt]
 al_lloop:
-  cmp ecx, [ebx+loccnt]
-  jae al_glob
+  cmp ecx, 0
+  jle al_glob
+  dec ecx
   mov eax, ecx
   imul eax, eax, 32
   lea edi, [ebx+loctab]
@@ -4237,7 +4358,6 @@ al_lloop:
   pop ecx
   cmp eax, 0
   jne al_lhit
-  inc ecx
   jmp al_lloop
 al_lhit:
   imul ecx, ecx, 32
@@ -4421,6 +4541,15 @@ nuse: dword 0
 usekind: dword 0
 declkind: dword 0
 declsub: dword 0
+decl_d: dword 0
+blkdepth: dword 0
+blksave: dword 0
+lstart: dword 0
+lend: dword 0
+conloop: dword 0
+condexit: dword 0
+loopdepth: dword 0
+locdepth: zero 128
 parkind: zero 64
 argw: dword 0
 argws: dword 0
@@ -4512,6 +4641,7 @@ e_target: bytes "E_TARGET_UNKNOWN\0"
 e_undefvar: bytes "E_UNDEFINED_NAME\0"
 e_dupvar: bytes "E_DUPLICATE_NAME\0"
 e_kind: bytes "E_KIND\0"
+e_noloop: bytes "E_OUTSIDE_LOOP\0"
 e_arrayval: bytes "E_ARRAY_VALUE\0"
 e_arrayarg: bytes "E_ARRAY_ARG\0"
 e_scalararg: bytes "E_SCALAR_ARG\0"
@@ -4529,6 +4659,7 @@ e_table: bytes "E_TABLE_FULL\0"
 x_declared: bytes "a declared name\0"
 x_fresh: bytes "a fresh name\0"
 x_scalval: bytes "a scalar value\0"
+x_loop: bytes "a loop\0"
 x_scalarg: bytes "a scalar argument\0"
 x_arrarg: bytes "an array argument\0"
 x_matching: bytes "scalar or array, as declared\0"
@@ -4577,6 +4708,8 @@ r_callps: bytes "  call p_str0\0"
 m_strs: bytes "lang: too many string literals\r\n\0"
 k_fn: bytes "fn\0"
 k_return: bytes "return\0"
+k_break: bytes "break\0"
+k_continue: bytes "continue\0"
 m_fnname: bytes "lang: function name is longer than 12\r\n\0"
 m_frame: bytes "lang: function frame is full (240 bytes)\r\n\0"
 m_locals: bytes "lang: too many locals in one function\r\n\0"
