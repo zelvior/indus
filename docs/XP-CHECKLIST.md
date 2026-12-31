@@ -173,3 +173,126 @@ that the emitted header is accepted by the Windows loader.
 
 Report those two exit codes alongside the `seed.exe` transcript; together they cover
 the container, the compiler, and the emitted image.
+
+---
+
+## 10. The complete phase-9 package: the language compiler on XP
+
+Sections 1–9 close the *seed*. This section is the full package for the Indus
+language chain, and it is what a phase-9 reviewer should run end to end. It needs
+no internet and no toolchain on the XP box: every program here is a PE32 image
+that was built on the host.
+
+### 10.1 What to copy
+
+```
+seed.exe               1536 bytes   the seed (section 3)
+bootstrap\indus.exe   14848 bytes   the assembler, PE32 — stage 2
+bootstrap\indus       24576 bytes   the same assembler as ELF32, for cross-checking
+compiler\indus        21896 bytes   the stage-1 assembler, ELF32 (host side only)
+stage3\lang.indus                    the language compiler's source (Indus)
+examples\lang\*.lang                 nine programs, below
+SHA256SUMS                           the host-side checks
+```
+
+Verify the copy on the host (`sha256sum -c SHA256SUMS`) and, on XP, check sizes
+with `dir` — XP SP3 has no SHA-256 tool (§5).
+
+### 10.2 Build the language compiler on the machine
+
+`stage3/lang.indus` is an ordinary Indus program: it is *assembled*, not compiled.
+Two commands, both of which are the same two commands the repository's own suites
+run:
+
+```bat
+C:\indus> bootstrap\indus.exe < stage3\lang.indus > lang.exe
+C:\indus> dir lang.exe
+... 53,760 lang.exe
+```
+
+That `lang.exe` **is** the Indus-0 compiler: PE32, no imports beyond
+`GetStdHandle`/`WriteFile`/`ExitProcess`, and it runs on the same machine that
+assembled it. `bootstrap\indus < stage3\lang.indus > lang-elf` produces the
+identical compiler for ELF32 from the same source — the two containers differ
+only in the header and the three import thunks (`docs/PHASE7.md`).
+
+### 10.3 Compile and run every example
+
+The pipeline for one program is three commands — *compile* to Indus assembly,
+*assemble* to PE32, *run*:
+
+```bat
+C:\indus> lang.exe   < examples\lang\hello.lang > hello.indus
+C:\indus> indus.exe  < hello.indus               > hello.exe
+C:\indus> hello.exe
+```
+
+Expected stdout and exit status for all nine, byte for byte (CRLF line ends; the
+spaces in `fibrec`/`sort`/`squares` are the example's own separators, not a
+typo). `bytes` is the length of stdout and `sha256` its first 16 hex digits, so a
+transcript can be checked without transcribing it:
+
+| program | exit | bytes | sha256 (16) | what it shows |
+|---|---|---|---|---|
+| `collatz.lang` | 0 | 5 | `fb502fe687665f48` | `111` + CRLF — a `while` with a parity test and integer division |
+| `fib.lang` | 0 | 41 | `58410b8fe3f141cb` | `0 1 1 2 … 89`, one per line — a loop and two variables |
+| `fibrec.lang` | 0 | 146 | `1b96864574bf55f5` | recursive `fib` twice, with `" "` separators and a `"\r\n"` |
+| `hello.lang` | 0 | 105 | `8d8a48d61b73e4e6` | three lines of text: three `print "<literal>";` |
+| `primes.lang` | 0 | 56 | `cf8792b832033b7a` | the primes below 50, `while` inside `while` inside `while` |
+| `sort.lang` | 0 | 48 | `e460ceb657974045` | an array parameter: the caller's array is sorted by the callee |
+| `squares.lang` | 0 | 103 | `33f5e610c8bd7f78` | `for i in 9 to 0` counting down, `print` of an expression |
+| `strings.lang` | 0 | 52 | `78926ff2a030ba08` | **new in phase 9** — see 10.4 |
+| `sum.lang` | 0 | 22 | `3e395884e39e561b` | `5050`, `338350`, `50`, `50` — arithmetic and comparisons |
+
+### 10.4 `strings.lang`, the phase-9 example
+
+```
+# strings.lang -- a string is a pointer and a length (phase 9).
+let greeting = "hello";
+let target = " world";
+let line = greeting + target;
+print line;
+print "\r\n";
+print len(line);
+print 10;
+...
+```
+
+Its output, in full (the `\0` in the last block is a real NUL byte — the point of
+the example is that printing is by length, so a NUL inside a string is printed
+and not treated as the end):
+
+```
+hello world\r\n11\r\n10\r\n2\r\n101\r\n10\r\n0\r\n10\r\na<NUL>b\r\n3\r\n10\r\n
+```
+
+Read it as: concatenation and `print` of a variable (`hello world`), `len` of a
+concatenation (11), a comparison that is false (`2`), `line[1]` (`101` = `e`),
+`len("")` (0), and `"a\0b"` printed as **three** bytes followed by `len` = 3.
+Exit 0. If a build of the compiler that still scanned for NULs were used here,
+the last line would read `a\r\n1` — which is why this example is in the package.
+
+Add a `.lang` of your own to the list by running the three commands of 10.3 and
+recording the same three facts: exit status, stdout byte count, and its hash.
+
+### 10.5 The 1 GB VM profile
+
+Any of VirtualBox / VMware / QEMU with XP SP3 at **1024 MB** RAM (§6). The whole
+package is under 130 KB, so the floppy-sized folder still fits and nothing needs a
+network. Run 10.2 and 10.3 in one session and paste the transcripts.
+
+### 10.6 The negative controls
+
+Two, both on the machine:
+
+1. section 4's `seed-fail.exe` — one patched banner byte must turn
+   `selftest: pass` into `selftest: FAIL` and exit 1;
+2. an out-of-range array or string index must trap, not corrupt: add
+   `let s = "ab"; let b = s[5]; print b;` to a copy of `strings.lang`, rebuild,
+   and the program must print `indus: array index out of bounds` and exit **3**.
+
+### 10.7 What to record
+
+`ver`, the `systeminfo` memory line, hardware or VM with version, and for each of
+the nine programs its exit status and the first line of output. `docs/XP-RESULTS.md`
+is the file that holds the result; it currently says the run is **pending**.

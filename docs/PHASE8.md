@@ -378,7 +378,10 @@ nearest `if`.
 
 **Deferred, and this is the list people will look for:** `for`, string
 variables, dynamic arrays, and explicit type annotations. Each needs parser
-work this phase does not do.
+work this phase does not do. `for` and string variables closed in this gate 8.5;
+the parts of strings this phase could not carry — concatenation, comparison,
+`len`, indexing, which all need a length rather than a NUL scan — closed in
+phase 9 gate 1 (`docs/PHASE9.md` §1).
 
 ## 5. Gate 8.5 — `for`, runtime-sized arrays and string variables (done)
 
@@ -514,6 +517,14 @@ already existed for `print "text"`, and the runtime already writes a
 NUL-terminated string from an address (`p_str0`), so a string variable costs one
 frame word and no new runtime. `print s` adds no trailing newline, exactly like
 `print "text"`, so the two forms are interchangeable in output.
+
+> **Superseded by phase 9 gate 1.** A string is now a *pointer and a length*: a
+> second hidden slot holds the length, `print` goes through `p_strv` and never
+> scans for a NUL, and `p_str0` survives only for the compiler's own trap
+> messages. Because a string now has a length, `s + t`, the six comparisons,
+> `len(s)` and `s[i]` exist as well. `docs/PHASE9.md` §1 and `docs/PHASE6.md` §2
+> are the current description; what follows in this section is the phase-8.5
+> shape, kept because the phase-8 suite still tests it.
 
 A string is not a number: using one where a value is expected, or assigning a
 number to one, is `E_TYPE` with the value's shape in the message, and the

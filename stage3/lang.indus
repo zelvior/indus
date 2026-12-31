@@ -90,47 +90,34 @@ top_loop:
   call check_uses
   lea esi, [ebx+r_push0]
   call eline
-  lea esi, [ebx+r_callx]
-  call eline
+  call x_callx_e
   call emit_rt
   lea esi, [ebx+r_data]
   call eline
-  lea esi, [ebx+r_rtd1]
-  call eline
-  lea esi, [ebx+r_rtd2]
-  call eline
-  lea esi, [ebx+r_rtd3]
-  call eline
-  lea esi, [ebx+r_rtd4]
-  call eline
-  lea esi, [ebx+r_rtd5]
-  call eline
-  lea esi, [ebx+r_rtd6]
-  call eline
-  lea esi, [ebx+r_rtd7]
-  call eline
-  lea esi, [ebx+r_rtd8]
-  call eline
-  lea esi, [ebx+r_rtd9]
-  call eline
-  lea esi, [ebx+r_rtd10]
-  call eline
+  lea esi, [ebx+r_rtq1]
+  call eblob
   mov eax, [ebx+usedyn]
   cmp eax, 0
-  je ed_nodyn
-  lea esi, [ebx+r_rtd11]
-  call eline
-  lea esi, [ebx+r_rtd12]
-  call eline
-  lea esi, [ebx+r_rtd13]
-  call eline
-ed_nodyn:
+  je ed_q3
+  lea esi, [ebx+r_rtq2]
+  call eblob
+ed_q3:
+  mov eax, [ebx+usedyn]
+  add eax, [ebx+usedstr]
+  cmp eax, 0
+  je ed_nostr
+  lea esi, [ebx+r_rtq3]
+  call eblob
+  mov eax, [ebx+usedstr]
+  cmp eax, 0
+  je ed_nostr
+  lea esi, [ebx+r_rtq4]
+  call eblob
+ed_nostr:
   call emit_vars
   call flush_data
-  lea esi, [ebx+r_end]
-  call eline
-  lea esi, [ebx+r_end]
-  call eline
+  call x_end_e
+  call x_end_e
   call flush
   ret
 
@@ -141,8 +128,7 @@ parse_target:
   mov [ebx+savpos], 0
   mov eax, [ebx+pos]
   mov [ebx+savpos], eax
-  call skipws
-  call peek
+  call skpk
   cmp eax, 0
   je pt_ret
   call readname
@@ -154,8 +140,7 @@ parse_target:
   je pt_ret
   mov eax, 1
   mov [ebx+tgtset], eax
-  call skipws
-  call readname
+  call skrn
   cmp eax, 0
   je pt_bad
   lea esi, [ebx+k_windows]
@@ -267,6 +252,30 @@ pu_loop:
   inc esi
   jmp pu_loop
 pu_done:
+  pop esi
+  ret
+
+# eblob writes the blob at esi: its lines are joined by '\n' in the blob, and
+# each one is written followed by the CR LF that ends a line.  This is how the
+# runtime is emitted now that it is one string per group of routines.
+eblob:
+  push esi
+eb_loop:
+  movzx eax, [esi]
+  cmp eax, 0
+  je eb_done
+  inc esi
+  cmp eax, 9
+  jne eb_ch
+  push esi
+  call nl
+  pop esi
+  jmp eb_loop
+eb_ch:
+  mov edx, eax
+  call putc
+  jmp eb_loop
+eb_done:
   pop esi
   ret
 
@@ -397,8 +406,7 @@ elinen:
   call puts
   pop esi
   pop eax
-  call putnum
-  call nl
+  call pnuml
   ret
 
 # putlab writes "L<n>:" for the label number in eax.
@@ -419,8 +427,7 @@ jmp_lab:
   lea esi, [ebx+r_jmp]
   call puts
   pop eax
-  call putnum
-  call nl
+  call pnuml
   ret
 
 # emit_cc writes "  j<cc> L<n>"; ecx selects the condition (1..6), eax is n.
@@ -455,8 +462,7 @@ ec6:
 ec_go:
   call puts
   pop eax
-  call putnum
-  call nl
+  call pnuml
   ret
 
 # fail writes the C string at esi to stderr and exits with status 2.
@@ -1233,6 +1239,8 @@ rd_done:
 # lines, then consumes the closing quote.  Escapes are copied verbatim -- the
 # assembler decodes them -- so nothing has to be counted or kept in a buffer.
 strlit_copy:
+  xor eax, eax
+  mov [ebx+slen], eax
   call adv
 sl_loop:
   call peek
@@ -1248,11 +1256,21 @@ sl_loop:
   call peek
   cmp eax, 0
   je sl_done
+  mov edx, eax
+  call dputc
+  call adv
+  mov eax, [ebx+slen]
+  inc eax
+  mov [ebx+slen], eax
+  jmp sl_loop
 sl_one:
   call peek
   mov edx, eax
   call dputc
   call adv
+  mov eax, [ebx+slen]
+  inc eax
+  mov [ebx+slen], eax
   jmp sl_loop
 sl_done:
   call peek
@@ -1288,8 +1306,7 @@ ni_no:
 # expect requires the character in edx (after skipping blanks).
 expect:
   push edx
-  call skipws
-  call peek
+  call skpk
   pop edx
   cmp eax, edx
   jne ex_err
@@ -1316,8 +1333,7 @@ newlabel:
 # after the expression, with the generated code appended to the output.
 
 genprim:
-  call skipws
-  call peek
+  call skpk
   cmp eax, 40
   jne gp_neg
   call adv
@@ -1332,15 +1348,12 @@ gp_neg:
   call genprim
   call newlabel
   mov [ebx+ltmp2], eax
-  lea esi, [ebx+r_cmp0]
-  call eline
-  lea esi, [ebx+r_zero]
-  call eline
+  call x_cmp0_e
+  call x_zero_e
   mov eax, [ebx+ltmp2]
   lea esi, [ebx+r_jne]
   call elinen
-  lea esi, [ebx+r_one]
-  call eline
+  call x_one_e
   mov eax, [ebx+ltmp2]
   call putlab
   ret
@@ -1365,12 +1378,17 @@ gp_name:
   call readname
   cmp eax, 0
   je gp_err
-  call skipws
-  call peek
+  call skpk
   cmp eax, 91
   je gp_load
   cmp eax, 40
-  je gp_call
+  jne gp_nocall
+  lea esi, [ebx+r_lenkw]
+  call name_is
+  cmp eax, 0
+  jne gp_len
+  jmp gp_call
+gp_nocall:
   call lkvar
   cmp eax, -1
   je us_s_late
@@ -1400,19 +1418,52 @@ gp_plain:
   call peep_hit
   cmp eax, 0
   jne gp_name_kept
-  lea esi, [ebx+r_ldv]
-  call puts
-  call put_addr
-  lea esi, [ebx+r_rb]
-  call eline
+  call ldpa
+  call x_rb_e
 gp_name_kept:
   lea esi, [ebx+namebuf]
   call peep_set
   ret
+# len(s) and len("text"): the length is a word of the descriptor -- read from
+# the string's companion slot, or known at compile time for a literal.
+gp_len:
+  call adv
+  call skpk
+  cmp eax, 34
+  je gl_lit
+  call readname
+  cmp eax, 0
+  je err_strtype
+  call lkvar
+  cmp eax, 2
+  jne err_strtype
+  lea esi, [ebx+namebuf]
+  call set_addr
+  call comp_of
+  cmp eax, 0
+  je err_strtype
+  call ldpa
+  call x_rb_e
+  jmp gl_close
+gl_lit:
+  call strlit_register
+  mov eax, [ebx+slen]
+  push eax
+  call x_mov_eax_p
+  pop eax
+  call pnuml
+gl_close:
+  call skipws
+  mov edx, 41
+  call expect
+  ret
+
 # a[i]: evaluate the index into eax, then load through [esi+eax*4].  An array is
 # a block of zeroed data, so ebx+v_<name> is its first element.
 gp_load:
   call lkvar
+  cmp eax, 2
+  je gl_str
   cmp eax, -1
   je ul_a_late
   cmp eax, 1
@@ -1458,6 +1509,27 @@ gl_addr:
   call eline
 gpn_loaded:
   ret
+# s[i]: one byte of the string, bounds checked against the runtime length.
+gl_str:
+  call save_idx
+  call adv
+  call genor
+  mov edx, 93
+  call expect
+  lea esi, [ebx+idxbuf]
+  call set_addr
+  call bchs
+  mov eax, 1
+  mov [ebx+usedstr], eax
+  lea esi, [ebx+r_mesi]
+  call puts
+  call parb
+  lea esi, [ebx+r_addeaxesi]
+  call eline
+  lea esi, [ebx+r_movzxesi]
+  call eline
+  ret
+
 # abase emits the address half of an array access on the array named in
 # addrname, and returns 1 when it emitted the whole access and 0 when the caller
 # still has to do the indexed step through esi.
@@ -1475,15 +1547,11 @@ abase:
   cmp eax, 0
   je ab_local
   # an array parameter: its frame slot holds the pointer the caller passed
-  lea esi, [ebx+r_lesi]
-  call puts
-  lea esi, [ebx+r_ebpp]
-  call puts
+  call x_lesi_p
+  call x_ebpp_p
   mov eax, [ebx+tmp4]
   call putnum
-  lea esi, [ebx+r_rb]
-  call puts
-  call nl
+  call rbnl
   mov eax, 0
   ret
 ab_local:
@@ -1505,8 +1573,7 @@ ab_local:
   call puts
   mov eax, [ebx+tmp4]
   neg eax
-  call putnum
-  call nl
+  call pnuml
   mov eax, 0
   ret
 ab_dyn:
@@ -1518,31 +1585,24 @@ ab_dyn:
   mov eax, [edi+16]
   neg eax
   push eax
-  lea esi, [ebx+r_lesi]
-  call puts
-  lea esi, [ebx+r_ebpm]
-  call puts
+  call x_lesi_p
+  call x_ebpm_p
   pop eax
   call putnum
-  lea esi, [ebx+r_rb]
-  call eline
+  call x_rb_e
   mov eax, 0
   ret
 ab_glob:
   mov eax, [ebx+abkind]
   cmp eax, 0
   jne ab_glob_store
-  lea esi, [ebx+r_ldv]
-  call puts
-  call put_addr
+  call ldpa
   lea esi, [ebx+r_sib]
   call eline
   mov eax, 1
   ret
 ab_glob_store:
-  lea esi, [ebx+r_stv]
-  call puts
-  call put_addr
+  call svpa
   lea esi, [ebx+r_sibst]
   call eline
   mov eax, 1
@@ -1638,8 +1698,7 @@ gp_call:
   mov [ebx+argn], 0
   mov [ebx+argw], 0
 gc_loop:
-  call skipws
-  call peek
+  call skpk
   cmp eax, 41
   je gc_args_done
   mov eax, [ebx+argn]
@@ -1679,8 +1738,7 @@ gc_plain:
   mov [ebx+argn], eax
   mov eax, [ebx+argws]
   mov [ebx+argw], eax
-  lea esi, [ebx+r_push]
-  call eline
+  call x_push_e
   mov eax, [ebx+argw]
   inc eax
   mov [ebx+argw], eax
@@ -1689,8 +1747,7 @@ gc_count:
   mov eax, [ebx+argn]
   inc eax
   mov [ebx+argn], eax
-  call skipws
-  call peek
+  call skpk
   cmp eax, 44
   jne gc_no_comma
   call adv
@@ -1745,13 +1802,10 @@ cva_no:
 # pushnum: eax -> `mov eax, <n>` then `push eax`
 pushnum:
   push eax
-  lea esi, [ebx+r_mov_eax]
-  call puts
+  call x_mov_eax_p
   pop eax
-  call putnum
-  call nl
-  lea esi, [ebx+r_push]
-  call eline
+  call pnuml
+  call x_push_e
   ret
 
 # try_array_arg: eax = 1 when the argument at the cursor is a bare name that
@@ -1759,8 +1813,7 @@ pushnum:
 # take this branch, so the two parses agree; only the emitting pass then asks
 # what the callee wants.  Anything else puts the cursor back and returns 0.
 try_array_arg:
-  call skipws
-  call peek
+  call skpk
   mov ecx, eax
   cmp ecx, 95
   je taa_try
@@ -1780,8 +1833,7 @@ taa_try:
   mov eax, [ebx+pos]
   mov [ebx+tapos], eax
   call readname
-  call skipws
-  call peek
+  call skpk
   cmp eax, 44
   je taa_name
   cmp eax, 41
@@ -1828,20 +1880,13 @@ arg_pushes:
   call puts
   mov eax, [ebx+tmp4]
   neg eax
-  call putnum
-  call nl
-  lea esi, [ebx+r_push]
-  call eline
+  call pnuml
+  call x_push_e
   ret
 ap_dyn:
-  lea esi, [ebx+r_ldv]
-  call puts
-  call put_addr
-  lea esi, [ebx+r_rb]
-  call puts
-  call nl
-  lea esi, [ebx+r_push]
-  call eline
+  call ldpa
+  call rbnl
+  call x_push_e
   mov ecx, [ebx+tmp5]
   imul ecx, ecx, 32
   lea edi, [ebx+loctab]
@@ -1849,55 +1894,35 @@ ap_dyn:
   sub edi, 32
   mov esi, edi
   call set_addr
-  lea esi, [ebx+r_ldv]
-  call puts
-  call put_addr
-  lea esi, [ebx+r_rb]
-  call puts
-  call nl
-  lea esi, [ebx+r_push]
-  call eline
+  call ldpa
+  call rbnl
+  call x_push_e
   ret
 ap_glob:
   call arrlen
   call pushnum
-  lea esi, [ebx+r_leaeax]
-  call puts
-  lea esi, [ebx+r_ebx]
-  call puts
+  call x_leaeax_p
+  call x_ebx_p
   lea esi, [ebx+addrname]
   call puts
-  lea esi, [ebx+r_rb]
-  call puts
-  call nl
-  lea esi, [ebx+r_push]
-  call eline
+  call rbnl
+  call x_push_e
   ret
 ap_par:
   # an array parameter passing its own descriptor on: length, then pointer
-  lea esi, [ebx+r_ldv]
-  call puts
-  lea esi, [ebx+r_ebpp]
-  call puts
+  call x_ldv_p
+  call x_ebpp_p
   mov eax, [ebx+tmp4]
   add eax, 4
   call putnum
-  lea esi, [ebx+r_rb]
-  call puts
-  call nl
-  lea esi, [ebx+r_push]
-  call eline
-  lea esi, [ebx+r_ldv]
-  call puts
-  lea esi, [ebx+r_ebpp]
-  call puts
+  call rbnl
+  call x_push_e
+  call x_ldv_p
+  call x_ebpp_p
   mov eax, [ebx+tmp4]
   call putnum
-  lea esi, [ebx+r_rb]
-  call puts
-  call nl
-  lea esi, [ebx+r_push]
-  call eline
+  call rbnl
+  call x_push_e
   ret
 
 # --------------------------------------------------- right operand in ecx ---
@@ -1956,15 +1981,13 @@ rhs_parse:
   mov [ebx+lline], eax
   mov eax, 0
   mov [ebx+lneg], eax
-  call skipws
-  call peek
+  call skpk
   cmp eax, 45
   jne le_sign
   mov eax, 1
   mov [ebx+lneg], eax
   call adv
-  call skipws
-  call peek
+  call skpk
 le_sign:
   cmp eax, 48
   jb le_name
@@ -1979,8 +2002,7 @@ le_name:
   call readname
   cmp eax, 0
   je le_fail
-  call skipws
-  call peek
+  call skpk
   cmp eax, 40
   je le_fail
   cmp eax, 91
@@ -2005,8 +2027,7 @@ le_mem:
   mov [ebx+lkind], eax
 le_after_shape:
 le_check:
-  call skipws
-  call peek
+  call skpk
   cmp eax, 42
   je le_fail
   cmp eax, 47
@@ -2039,8 +2060,7 @@ le_tail_op:
   mov ecx, eax
   mov [ebx+ltailop], ecx
   call adv
-  call skipws
-  call peek
+  call skpk
   cmp eax, 48
   jb le_fail
   cmp eax, 57
@@ -2049,8 +2069,7 @@ le_tail_op:
   mov [ebx+ltailn], eax
   mov eax, 1
   mov [ebx+ltail], eax
-  call skipws
-  call peek
+  call skpk
   cmp eax, 42
   je le_fail
   cmp eax, 47
@@ -2096,11 +2115,8 @@ leo_name:
   jmp leo_reg
 leo_mem:
   mov eax, [ebx+lkind]
-  lea esi, [ebx+r_mecl]
-  call puts
-  call put_addr
-  lea esi, [ebx+r_rb]
-  call eline
+  call x_mecl_p
+  call parb
 leo_tail:
   mov eax, [ebx+lneg]
   cmp eax, 0
@@ -2154,9 +2170,7 @@ er_dgo:
   lea esi, [ebx+r_fob]
   call puts
   call put_addr
-  lea esi, [ebx+r_rb]
-  call puts
-  call nl
+  call rbnl
   ret
 er_reg:
   mov eax, [ebx+lreg]
@@ -2172,8 +2186,7 @@ er_reggo:
   ret
 er_imm:
   mov eax, [ebx+lnum]
-  call putnum
-  call nl
+  call pnuml
   ret
 
 # selfop compiles the hot shape `v = v <op> <leaf>` in place when `v` is in a
@@ -2190,8 +2203,7 @@ selfop:
   mov [ebx+lreg2], eax
   mov eax, [ebx+pos]
   mov [ebx+psave], eax
-  call skipws
-  call readname
+  call skrn
   cmp eax, 0
   je so_undo
   lea esi, [ebx+namebuf]
@@ -2199,8 +2211,7 @@ selfop:
   call scmp
   cmp eax, 0
   je so_undo
-  call skipws
-  call peek
+  call skpk
   cmp eax, 43
   je so_op
   cmp eax, 45
@@ -2213,8 +2224,7 @@ so_op:
   call rhs_parse
   cmp eax, 0
   je so_undo
-  call skipws
-  call peek
+  call skpk
   cmp eax, 59
   jne so_undo
   mov eax, 1
@@ -2294,9 +2304,7 @@ ra_subm:
   lea esi, [ebx+r_subm]
 ra_mem:
   call puts
-  call put_addr
-  lea esi, [ebx+r_rb]
-  call eline
+  call parb
   mov eax, 1
   ret
 ra_addreg:
@@ -2372,11 +2380,8 @@ rc_t_load2:
   call eline
   jmp rc_t_op
 rc_t_load:
-  lea esi, [ebx+r_mecl]
-  call puts
-  call put_addr
-  lea esi, [ebx+r_rb]
-  call eline
+  call x_mecl_p
+  call parb
 rc_t_op:
   lea esi, [ebx+r_subecx]
   mov eax, [ebx+ltailop]
@@ -2386,8 +2391,7 @@ rc_t_op:
 rc_t_go:
   mov eax, [ebx+ltailn]
   call elinen
-  lea esi, [ebx+r_cmp]
-  call eline
+  call x_cmp_e
   mov eax, 1
   ret
 rc_reg:
@@ -2403,9 +2407,7 @@ rc_reggo:
 rc_mem:
   lea esi, [ebx+r_cmpm]
   call puts
-  call put_addr
-  lea esi, [ebx+r_rb]
-  call eline
+  call parb
   mov eax, 1
   ret
 rc_undo:
@@ -2449,8 +2451,7 @@ rm_no:
 genterm:
   call genprim
 gt_loop:
-  call skipws
-  call peek
+  call skpk
   cmp eax, 42
   je gt_op
   cmp eax, 47
@@ -2474,13 +2475,10 @@ gt_no_mul:
   call leaf_ecx
   cmp eax, 0
   jne gt_have
-  lea esi, [ebx+r_push]
-  call eline
+  call x_push_e
   call genprim
-  lea esi, [ebx+r_mov_ecx]
-  call eline
-  lea esi, [ebx+r_pop]
-  call eline
+  call x_mov_ecx_e
+  call x_pop_e
 gt_have:
   pop eax
   cmp eax, 42
@@ -2504,8 +2502,7 @@ gt_div:
 genexpr:
   call genterm
 ge_loop:
-  call skipws
-  call peek
+  call skpk
   cmp eax, 43
   je ge_op
   cmp eax, 45
@@ -2524,13 +2521,10 @@ ge_no_alu:
   call leaf_ecx
   cmp eax, 0
   jne ge_have
-  lea esi, [ebx+r_push]
-  call eline
+  call x_push_e
   call genterm
-  lea esi, [ebx+r_mov_ecx]
-  call eline
-  lea esi, [ebx+r_pop]
-  call eline
+  call x_mov_ecx_e
+  call x_pop_e
 ge_have:
   pop eax
   cmp eax, 43
@@ -2546,8 +2540,7 @@ ge_sub:
 # parse_rel consumes a relational operator and returns its code in ecx,
 # or 0 when the next token is not one.
 parse_rel:
-  call skipws
-  call peek
+  call skpk
   cmp eax, 60
   je pr_lt
   cmp eax, 62
@@ -2595,8 +2588,7 @@ pr_ret:
 genor:
   call genand
 gor_loop:
-  call skipws
-  call peek
+  call skpk
   cmp eax, 124
   jne gor_done
   call adv
@@ -2606,28 +2598,24 @@ gor_loop:
   call adv
   # a || b: jump to the true label as soon as a is true, so b is never
   # evaluated when it cannot matter.  The result is still exactly 0 or 1.
-  lea esi, [ebx+r_cmp0]
-  call eline
+  call x_cmp0_e
   call newlabel
   push eax
   lea esi, [ebx+r_jne]
   call elinen
   call genand
-  lea esi, [ebx+r_cmp0]
-  call eline
+  call x_cmp0_e
   pop eax
   push eax
   lea esi, [ebx+r_jne]
   call elinen
-  lea esi, [ebx+r_zero]
-  call eline
+  call x_zero_e
   call newlabel
   mov [ebx+tmp3], eax
   call jmp_lab
   pop eax
   call putlab
-  lea esi, [ebx+r_one]
-  call eline
+  call x_one_e
   mov eax, [ebx+tmp3]
   call putlab
   jmp gor_loop
@@ -2637,8 +2625,7 @@ gor_done:
 genand:
   call gencmp
 gan_loop:
-  call skipws
-  call peek
+  call skpk
   cmp eax, 38
   jne gan_done
   call adv
@@ -2647,28 +2634,24 @@ gan_loop:
   jne gan_done
   call adv
   # a && b: jump to the false label as soon as a is false.
-  lea esi, [ebx+r_cmp0]
-  call eline
+  call x_cmp0_e
   call newlabel
   push eax
   lea esi, [ebx+r_je]
   call elinen
   call gencmp
-  lea esi, [ebx+r_cmp0]
-  call eline
+  call x_cmp0_e
   pop eax
   push eax
   lea esi, [ebx+r_je]
   call elinen
-  lea esi, [ebx+r_one]
-  call eline
+  call x_one_e
   call newlabel
   mov [ebx+tmp3], eax
   call jmp_lab
   pop eax
   call putlab
-  lea esi, [ebx+r_zero]
-  call eline
+  call x_zero_e
   mov eax, [ebx+tmp3]
   call putlab
   jmp gan_loop
@@ -2783,8 +2766,7 @@ condreg:
   je cr_no
   mov eax, [ebx+pos]
   mov [ebx+psave], eax
-  call skipws
-  call readname
+  call skrn
   cmp eax, 0
   je cr_undo
   lea esi, [ebx+namebuf]
@@ -2804,8 +2786,7 @@ condreg:
   mov eax, [ebx+lneg]
   cmp eax, 0
   jne cr_popundo
-  call skipws
-  call peek
+  call skpk
   cmp eax, 123
   jne cr_popundo
   mov eax, 3
@@ -2831,6 +2812,9 @@ cr_no:
   ret
 
 gencond_leaf:
+  call str_start
+  cmp eax, 0
+  jne gcls
   call condreg
   cmp eax, 0
   jne gcl_done
@@ -2847,16 +2831,12 @@ gcl_leaf:
   call leaf_ecc
   cmp eax, 0
   jne gcl_cmp
-  lea esi, [ebx+r_push]
-  call eline
+  call x_push_e
   call genexpr
-  lea esi, [ebx+r_mov_ecx]
-  call eline
-  lea esi, [ebx+r_pop]
-  call eline
+  call x_mov_ecx_e
+  call x_pop_e
 gcl_cmp:
-  lea esi, [ebx+r_cmp]
-  call eline
+  call x_cmp_e
 gcl_flags:
   pop ecx
   mov eax, [ebx+condpol]
@@ -2869,9 +2849,24 @@ gcl_keep:
   ret
 gcl_done:
   ret
+
+# A string comparison as a condition: the value path builds the 0 or 1 (gcs),
+# and the branch tests it.  Materialising the flag costs three instructions and
+# keeps one comparison path in the compiler instead of two.
+gcls:
+  call gencmp
+  call x_cmp0_e
+  mov eax, [ebx+condpol]
+  cmp eax, 0
+  jne gcls_keep
+  call cond_neg_cc
+gcls_keep:
+  mov eax, [ebx+condlbl]
+  call emit_cc
+  ret
+
 gcl_value:
-  lea esi, [ebx+r_cmp0]
-  call eline
+  call x_cmp0_e
   mov eax, [ebx+condpol]
   cmp eax, 0
   jne gcl_v_true
@@ -2882,8 +2877,7 @@ gcl_v_true:
 gcl_v_go:
   call puts
   mov eax, [ebx+condlbl]
-  call putnum
-  call nl
+  call pnuml
   ret
 
 # cond_neg_cc complements the comparison code in ecx: jumping on "a < b" being
@@ -2919,6 +2913,10 @@ cn6:
 
 # gencmp parses a comparison; the result is 0 or 1 in eax.
 gencmp:
+  call str_start
+  cmp eax, 0
+  jne gcs
+gc_int:
   call genexpr
   call parse_rel
   cmp ecx, 0
@@ -2932,19 +2930,14 @@ gc_leaf:
   call leaf_ecc
   cmp eax, 0
   jne gc_cmp
-  lea esi, [ebx+r_push]
-  call eline
+  call x_push_e
   call genexpr
-  lea esi, [ebx+r_mov_ecx]
-  call eline
-  lea esi, [ebx+r_pop]
-  call eline
+  call x_mov_ecx_e
+  call x_pop_e
 gc_cmp:
-  lea esi, [ebx+r_cmp]
-  call eline
+  call x_cmp_e
 gc_flags:
-  lea esi, [ebx+r_zero]
-  call eline
+  call x_zero_e
   call newlabel
   mov [ebx+ltmp], eax
   pop ecx
@@ -2954,19 +2947,51 @@ gc_flags:
   call jmp_lab
   mov eax, [ebx+ltmp]
   call putlab
-  lea esi, [ebx+r_one]
-  call eline
+  call x_one_e
   mov eax, [ebx+ltmp2]
   call putlab
 gc_done:
   ret
 
+# A string comparison: both sides are descriptors, p_scmp answers -1, 0 or 1,
+# and the operator turns that into the same 0/1 the integer path builds.
+gcs:
+  mov eax, [ebx+pos]
+  mov [ebx+svpos], eax
+  call genstr
+  lea esi, [ebx+r_pushecx]
+  call eline
+  lea esi, [ebx+r_push]
+  call eline
+  call parse_rel
+  cmp ecx, 0
+  je gcs_back
+  push ecx
+  call genstr
+  lea esi, [ebx+r_pushecx]
+  call eline
+  lea esi, [ebx+r_push]
+  call eline
+  mov eax, 1
+  mov [ebx+usedstr], eax
+  lea esi, [ebx+r_strcmp]
+  call eline
+  call x_addesp16_e
+  lea esi, [ebx+r_cmpz0]
+  call eline
+  pop ecx
+  push ecx
+  jmp gc_flags
+gcs_back:
+  mov ecx, [ebx+svpos]
+  mov [ebx+pos], ecx
+  jmp gc_int
+
 # ---------------------------------------------------------- statements -----
 # parse_stmt compiles one statement.  It returns 1 after '}' or at end of
 # input (so a block loop can stop), 0 otherwise.
 parse_stmt:
-  call skipws
-  call peek
+  call skpk
   cmp eax, 0
   je ps_stop
   cmp eax, 125
@@ -3061,15 +3086,13 @@ hn_num:
 # The bound is inclusive, the limit is evaluated once, and continue jumps to
 # Linc rather than Ltop, so the increment cannot be skipped.
 ps_for:
-  call skipws
-  call readname
+  call skrn
   cmp eax, 0
   je ps_err
   lea esi, [ebx+namebuf]
   lea edi, [ebx+forname]
   call scopy
-  call skipws
-  call readname
+  call skrn
   lea esi, [ebx+k_in]
   call name_is
   cmp eax, 0
@@ -3099,15 +3122,10 @@ ps_for:
   # i <- lo
   call genor
   lea esi, [ebx+forname]
-  call set_addr
-  lea esi, [ebx+r_stv]
-  call puts
-  call put_addr
-  lea esi, [ebx+r_stv2]
-  call eline
+  call savp
+  call pase
   # "to"
-  call skipws
-  call readname
+  call skrn
   lea esi, [ebx+k_to]
   call name_is
   cmp eax, 0
@@ -3115,12 +3133,8 @@ ps_for:
   # lim <- hi
   call genor
   lea esi, [ebx+forlim]
-  call set_addr
-  lea esi, [ebx+r_stv]
-  call puts
-  call put_addr
-  lea esi, [ebx+r_stv2]
-  call eline
+  call savp
+  call pase
   # skip the increment on the way in
   call newlabel
   mov [ebx+forinc], eax
@@ -3135,40 +3149,26 @@ ps_for:
   call putlab
   lea esi, [ebx+forname]
   call set_addr
-  lea esi, [ebx+r_ldv]
-  call puts
-  call put_addr
-  lea esi, [ebx+r_rb]
-  call eline
+  call ldpa
+  call x_rb_e
   lea esi, [ebx+r_addi]
   call puts
   mov eax, 1
-  call putnum
-  call nl
+  call pnuml
   lea esi, [ebx+forname]
-  call set_addr
-  lea esi, [ebx+r_stv]
-  call puts
-  call put_addr
-  lea esi, [ebx+r_stv2]
-  call eline
+  call savp
+  call pase
   # Ltop: the test, then the body
   mov eax, [ebx+fortop]
   call putlab
   lea esi, [ebx+forname]
   call set_addr
-  lea esi, [ebx+r_ldv]
-  call puts
-  call put_addr
-  lea esi, [ebx+r_rb]
-  call eline
+  call ldpa
+  call x_rb_e
   lea esi, [ebx+forlim]
   call set_addr
-  lea esi, [ebx+r_cmpb]
-  call puts
-  call put_addr
-  lea esi, [ebx+r_rb]
-  call eline
+  call x_cmpb_p
+  call parb
   call newlabel
   mov [ebx+forbody], eax
   lea esi, [ebx+r_jle]
@@ -3260,13 +3260,11 @@ ps_err:
   jmp err_syntax
 
 ps_let:
-  call skipws
-  call readname
+  call skrn
   cmp eax, 0
   je ps_err
   call save_dest
-  call skipws
-  call peek
+  call skpk
   cmp eax, 91
   je ps_let_arr
   call peek_str_init
@@ -3283,34 +3281,85 @@ ps_let:
   mov eax, 0
   ret
 ps_let_str:
+  lea esi, [ebx+destbuf]
+  lea edi, [ebx+svbuf]
+  call scopy
+  lea eax, [ebx+r_lenid]
+  mov [ebx+hidpre], eax
+  call hidden_name
+  mov eax, 4
+  mov [ebx+declsz], eax
+  mov eax, 0
+  mov [ebx+declkind], eax
+  call declare
+  lea esi, [ebx+svbuf]
+  lea edi, [ebx+namebuf]
+  call scopy
   mov eax, 4
   mov [ebx+declsz], eax
   mov eax, 2
   mov [ebx+declkind], eax
   call declare
-  call ps_s_store
+  call sdecl_rest
+  call expect_semi
   mov eax, 0
   ret
 
-# peek_str_init: 1 when the next token is a string literal, consuming nothing.
-peek_str_init:
-  mov eax, [ebx+pos]
-  mov [ebx+savpos], eax
-  call skipws
-  call peek
-  cmp eax, 61
-  jne psi_no
-  call adv
-  call skipws
-  call peek
-  cmp eax, 34
-  jne psi_no
+# sdecl_rest: the part of a string declaration and a string assignment that the
+# two forms share -- expect '=', evaluate the string, store the pointer in the
+# variable and the length in its companion.
+sdecl_rest:
+  mov edx, 61
+  call expect
+  call spill_re
+  call genstr
+  push ecx
+  lea esi, [ebx+svbuf]
+  lea edi, [ebx+destbuf]
+  call scopy
+  call store
+  lea esi, [ebx+svbuf]
+  lea edi, [ebx+addrname]
+  call scopy
+  call comp_of
+  cmp eax, 0
+  je sdr_no
+  lea esi, [ebx+addrname]
+  lea edi, [ebx+destbuf]
+  call scopy
+  pop ecx
+  lea esi, [ebx+r_eaxecx]
+  call eline
+  call store
+  call reload_re
   mov eax, 1
   ret
+sdr_no:
+  jmp err_strtype
+
+# peek_str_init: 1 when the next token is '=' followed by a string expression.
+peek_str_init:
+  mov eax, [ebx+pos]
+  mov [ebx+svpos], eax
+  call skpk
+  cmp eax, 61
+  jne psi_no
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+svbuf]
+  call scopy
+  call adv
+  call str_start
+  push eax
+  lea esi, [ebx+svbuf]
+  lea edi, [ebx+namebuf]
+  call scopy
+  pop eax
+  cmp eax, 0
+  je psi_no
+  mov eax, 1
 psi_no:
-  mov ecx, [ebx+savpos]
+  mov ecx, [ebx+svpos]
   mov [ebx+pos], ecx
-  mov eax, 0
   ret
 
 # let a[10]; -- a block of dwords, zeroed.  The size is in bytes and is what the
@@ -3321,8 +3370,7 @@ psi_no:
 #                a hidden variable holds a pointer into the program's pool.
 ps_let_arr:
   call adv
-  call skipws
-  call peek
+  call skpk
   cmp eax, 48
   jl pla_dyn
   cmp eax, 57
@@ -3382,28 +3430,19 @@ pla_dyn:
   pop eax
   push eax
   lea esi, [ebx+arrbuf]
-  call set_addr
-  lea esi, [ebx+r_stv]
-  call puts
-  call put_addr
-  lea esi, [ebx+r_stv2]
-  call eline
+  call savp
+  call pase
   # p <- alloc(size * 4)
   pop eax
   lea esi, [ebx+r_muli]
   call puts
   mov eax, 4
-  call putnum
-  call nl
+  call pnuml
   lea esi, [ebx+r_callpa]
   call eline
   lea esi, [ebx+ptrbuf]
-  call set_addr
-  lea esi, [ebx+r_stv]
-  call puts
-  call put_addr
-  lea esi, [ebx+r_stv2]
-  call eline
+  call savp
+  call pase
   mov eax, 1
   mov [ebx+usedyn], eax
   call expect_semi
@@ -3412,8 +3451,7 @@ pla_dyn:
 
 ps_assign:
   call save_dest
-  call skipws
-  call peek
+  call skpk
   cmp eax, 91
   je ps_a_store
   call lkvar
@@ -3425,12 +3463,6 @@ ps_assign:
   jne err_kind
   jmp ua_s_done
 ua_s_str:
-  mov edx, 61
-  call expect
-  call skipws
-  call peek
-  cmp eax, 34
-  jne err_strtype
   call ps_s_store
   mov eax, 0
   ret
@@ -3455,6 +3487,8 @@ ps_a_store:
   call lkvar
   cmp eax, -1
   je ua_a_late
+  cmp eax, 2
+  je err_strtype
   cmp eax, 1
   jne err_kind
   jmp ua_a_done
@@ -3473,15 +3507,12 @@ ua_a_done:
   call genor
   mov edx, 93
   call expect
-  lea esi, [ebx+r_push]
-  call eline
+  call x_push_e
   mov edx, 61
   call expect
   call genor
-  lea esi, [ebx+r_mov_ecx]
-  call eline
-  lea esi, [ebx+r_pop]
-  call eline
+  call x_mov_ecx_e
+  call x_pop_e
   pop eax
   cmp eax, -1
   je as_par
@@ -3869,22 +3900,16 @@ spill_re:
   cmp eax, 0
   je spr_ret
   lea esi, [ebx+pr0n]
-  call set_addr
-  lea esi, [ebx+r_stv]
-  call puts
+  call savp
   call put_addr
-  lea esi, [ebx+r_stve]
-  call eline
+  call x_stve_e
   mov eax, [ebx+prn]
   cmp eax, 1
   jbe spr_ret
   lea esi, [ebx+pr1n]
-  call set_addr
-  lea esi, [ebx+r_stv]
-  call puts
+  call savp
   call put_addr
-  lea esi, [ebx+r_stvd]
-  call eline
+  call x_stvd_e
 spr_ret:
   ret
 
@@ -3895,21 +3920,15 @@ reload_re:
   je rlr_ret
   lea esi, [ebx+pr0n]
   call set_addr
-  lea esi, [ebx+r_lesi]
-  call puts
-  call put_addr
-  lea esi, [ebx+r_rb]
-  call eline
+  call x_lesi_p
+  call parb
   mov eax, [ebx+prn]
   cmp eax, 1
   jbe rlr_ret
   lea esi, [ebx+pr1n]
   call set_addr
-  lea esi, [ebx+r_ledi]
-  call puts
-  call put_addr
-  lea esi, [ebx+r_rb]
-  call eline
+  call x_ledi_p
+  call parb
 rlr_ret:
   ret
 
@@ -3922,21 +3941,15 @@ promo_begin:
   je pb_none
   lea esi, [ebx+pr0n]
   call set_addr
-  lea esi, [ebx+r_lesi]
-  call puts
-  call put_addr
-  lea esi, [ebx+r_rb]
-  call eline
+  call x_lesi_p
+  call parb
   mov eax, [ebx+prn]
   cmp eax, 1
   jbe pb_done
   lea esi, [ebx+pr1n]
   call set_addr
-  lea esi, [ebx+r_ledi]
-  call puts
-  call put_addr
-  lea esi, [ebx+r_rb]
-  call eline
+  call x_ledi_p
+  call parb
 pb_done:
   ret
 pb_none:
@@ -4001,22 +4014,16 @@ promo_end:
   cmp eax, 0
   je pe_done
   lea esi, [ebx+pr0n]
-  call set_addr
-  lea esi, [ebx+r_stv]
-  call puts
+  call savp
   call put_addr
-  lea esi, [ebx+r_stve]
-  call eline
+  call x_stve_e
   mov eax, [ebx+prn]
   cmp eax, 1
   jbe pe_clear
   lea esi, [ebx+pr1n]
-  call set_addr
-  lea esi, [ebx+r_stv]
-  call puts
+  call savp
   call put_addr
-  lea esi, [ebx+r_stvd]
-  call eline
+  call x_stvd_e
 pe_clear:
   mov eax, 0
   mov [ebx+prn], eax
@@ -4038,19 +4045,14 @@ st_reg:
   ret
 st_plain:
   lea esi, [ebx+destbuf]
-  call set_addr
-  lea esi, [ebx+r_stv]
-  call puts
-  call put_addr
-  lea esi, [ebx+r_stv2]
-  call eline
+  call savp
+  call pase
   lea esi, [ebx+destbuf]
   call peep_set
   ret
 
 ps_print:
-  call skipws
-  call peek
+  call skpk
   cmp eax, 34
   je ps_print_str
   call peek_strvar
@@ -4071,7 +4073,15 @@ ps_print_str:
   call spill_re
   call strlit_register
   call strlit_addr_edi
-  lea esi, [ebx+r_callps]
+  mov eax, [ebx+slen]
+  push eax
+  lea esi, [ebx+r_meci]
+  call puts
+  pop eax
+  call pnuml
+  mov eax, 1
+  mov [ebx+usedstr], eax
+  lea esi, [ebx+r_strv]
   call eline
   call reload_re
   call expect_semi
@@ -4086,10 +4096,13 @@ ps_print_var:
   call set_addr
   lea esi, [ebx+r_ldedib]
   call puts
-  call put_addr
-  lea esi, [ebx+r_rb]
-  call eline
-  lea esi, [ebx+r_callps]
+  call parb
+  call comp_of
+  call x_mecxb_p
+  call parb
+  mov eax, 1
+  mov [ebx+usedstr], eax
+  lea esi, [ebx+r_strv]
   call eline
   call reload_re
   call expect_semi
@@ -4100,19 +4113,21 @@ ps_print_var:
 # is rewound either way; namebuf keeps the name, which is what the caller wants.
 peek_strvar:
   mov eax, [ebx+pos]
-  mov [ebx+savpos], eax
-  call skipws
-  call readname
+  mov [ebx+ssave], eax
+  call skrn
   cmp eax, 0
   je psv_no
   call lkvar
   cmp eax, 2
   jne psv_no
+  call skpk
+  cmp eax, 91
+  je psv_no
   mov eax, 1
   ret
 psv_no:
   mov eax, 0
-  mov ecx, [ebx+savpos]
+  mov ecx, [ebx+ssave]
   mov [ebx+pos], ecx
   ret
 
@@ -4151,29 +4166,25 @@ strlit_addr_edi:
   call puts
   mov eax, [ebx+tmp3]
   call putnum
-  lea esi, [ebx+r_rb]
-  call eline
+  call x_rb_e
   ret
 
 # strlit_addr_eax: lea eax, [ebx+s<tmp3>]
 strlit_addr_eax:
-  lea esi, [ebx+r_leaeax]
-  call puts
+  call x_leaeax_p
   lea esi, [ebx+r_ebxs]
   call puts
   mov eax, [ebx+tmp3]
   call putnum
-  lea esi, [ebx+r_rb]
-  call eline
+  call x_rb_e
   ret
 
 # s = "text";  a string variable holds the address of an interned literal.
 ps_s_store:
-  call spill_re
-  call strlit_register
-  call strlit_addr_eax
-  call store
-  call reload_re
+  lea esi, [ebx+destbuf]
+  lea edi, [ebx+svbuf]
+  call scopy
+  call sdecl_rest
   call expect_semi
   mov eax, 0
   ret
@@ -4181,10 +4192,8 @@ ps_s_store:
 ps_exit:
   call genor
   call spill_re
-  lea esi, [ebx+r_push]
-  call eline
-  lea esi, [ebx+r_callx]
-  call eline
+  call x_push_e
+  call x_callx_e
   call expect_semi
   mov eax, 0
   ret
@@ -4249,8 +4258,7 @@ framesub:
   lea esi, [ebx+r_framesub]
   call puts
   pop eax
-  call putnum
-  call nl
+  call pnuml
 fs_ret:
   ret
 
@@ -4276,8 +4284,7 @@ ps_fn:
   je pf_ok
   jmp ps_err
 pf_ok:
-  call skipws
-  call readname
+  call skrn
   cmp eax, 0
   je ps_err
   cmp eax, 12
@@ -4292,8 +4299,7 @@ pf_ok:
   mov edx, 40
   call expect
 pf_ploop:
-  call skipws
-  call peek
+  call skpk
   cmp eax, 41
   je pf_pdone
   call readname
@@ -4304,8 +4310,7 @@ pf_ploop:
   jae ps_err
   # a[] declares an array parameter: a hidden pointer plus the declared length,
   # passed as two words (docs/PHASE8.md 3)
-  call skipws
-  call peek
+  call skpk
   cmp eax, 91
   je pf_parr
   mov eax, 0
@@ -4334,8 +4339,7 @@ pf_pset:
   inc eax
   mov [ebx+nparams], eax
   mov [ebx+declkind], 0
-  call skipws
-  call peek
+  call skpk
   cmp eax, 44
   jne pf_nocomma
   call adv
@@ -4406,8 +4410,7 @@ pf_offdone:
   call newlabel
   mov [ebx+fnret], eax
   call parse_block
-  lea esi, [ebx+r_zero]
-  call eline
+  call x_zero_e
   call framerec
   mov eax, [ebx+fnret]
   call putlab
@@ -4443,8 +4446,7 @@ ps_while:
   cmp eax, 0
   je gcw_simple
   call genor
-  lea esi, [ebx+r_cmp0]
-  call eline
+  call x_cmp0_e
   mov eax, [ebx+condlbl]
   lea esi, [ebx+r_je]
   call elinen
@@ -4493,8 +4495,7 @@ ps_if:
   cmp eax, 0
   je gci_simple
   call genor
-  lea esi, [ebx+r_cmp0]
-  call eline
+  call x_cmp0_e
   mov eax, [ebx+condlbl]
   lea esi, [ebx+r_je]
   call elinen
@@ -4535,8 +4536,7 @@ pie_done:
 peek_if:
   mov eax, [ebx+pos]
   mov [ebx+savpos], eax
-  call skipws
-  call readname
+  call skrn
   lea esi, [ebx+k_if]
   call name_is
   push eax
@@ -4549,8 +4549,7 @@ peek_if:
 try_else:
   mov eax, [ebx+pos]
   mov [ebx+savpos], eax
-  call skipws
-  call readname
+  call skrn
   lea esi, [ebx+k_else]
   call name_is
   cmp eax, 0
@@ -4751,22 +4750,19 @@ pa_found:
   cmp eax, 0
   jl pa_neg
   push eax
-  lea esi, [ebx+r_ebpp]
-  call puts
+  call x_ebpp_p
   pop eax
   call putnum
   ret
 pa_neg:
   neg eax
   push eax
-  lea esi, [ebx+r_ebpm]
-  call puts
+  call x_ebpm_p
   pop eax
   call putnum
   ret
 pa_glob:
-  lea esi, [ebx+r_ebx]
-  call puts
+  call x_ebx_p
   lea esi, [ebx+addrname]
   call puts
   ret
@@ -4936,10 +4932,8 @@ bche:
   lea esi, [ebx+r_cmpeax]
   call puts
   pop eax
-  call putnum
-  call nl
-  lea esi, [ebx+r_jaebad]
-  call eline
+  call pnuml
+  call x_jaebad_e
 bche_done:
   ret
 
@@ -4948,18 +4942,13 @@ bche_done:
 # unsigned compare reads it from the frame: cmp eax, [ebp+<off>+4].
 bchp:
   call findpar
-  lea esi, [ebx+r_cmpb]
-  call puts
-  lea esi, [ebx+r_ebpp]
-  call puts
+  call x_cmpb_p
+  call x_ebpp_p
   mov eax, [ebx+tmp4]
   add eax, 4
   call putnum
-  lea esi, [ebx+r_rb]
-  call puts
-  call nl
-  lea esi, [ebx+r_jaebad]
-  call eline
+  call rbnl
+  call x_jaebad_e
   ret
 
 # bchr: the bounds check for an array declared with a runtime length.  The
@@ -4967,13 +4956,191 @@ bchp:
 # put_addr makes of the array's name: [ebp-<off>] in a frame, [ebx+v_<name>]
 # at the top level.
 bchr:
-  lea esi, [ebx+r_cmpb]
+  call x_cmpb_p
+  call parb
+  call x_jaebad_e
+  ret
+
+# comp_of: addrname <- the hidden companion slot of the string named in
+# addrname -- the word that holds its length.  A local string is declared
+# immediately after its length, and a global string immediately after its
+# length too, so the companion is the table entry one below.  Returns 1 when it
+# found one.
+comp_of:
+  lea esi, [ebx+addrname]
+  lea edi, [ebx+cvbuf]
+  call scopy
+  call findlocal
+  cmp eax, 0
+  je co_glob
+  mov ecx, [ebx+tmp5]
+  cmp ecx, 0
+  je co_no
+  dec ecx
+  imul ecx, ecx, 32
+  lea esi, [ebx+loctab]
+  add esi, ecx
+  call set_addr
+  mov eax, 1
+  ret
+co_glob:
+  mov [ebx+tmp5], 0
+co_loop:
+  mov ecx, [ebx+tmp5]
+  cmp ecx, [ebx+vcnt]
+  jae co_no
+  mov eax, ecx
+  imul eax, eax, 16
+  lea edi, [ebx+vartab]
+  add edi, eax
+  push ecx
+  lea esi, [ebx+cvbuf]
+  call scmp
+  pop ecx
+  cmp eax, 0
+  jne co_found
+  inc ecx
+  mov [ebx+tmp5], ecx
+  jmp co_loop
+co_found:
+  cmp ecx, 0
+  je co_no
+  dec ecx
+  imul ecx, ecx, 16
+  lea esi, [ebx+vartab]
+  add esi, ecx
+  call set_addr
+  mov eax, 1
+  ret
+co_no:
+  mov eax, 0
+  ret
+
+# bchs: the bounds check for s[i].  The length is the companion word, so the
+# compare reads it the way put_addr builds any other operand.
+bchs:
+  lea esi, [ebx+addrname]
+  lea edi, [ebx+cvbuf]
+  call scopy
+  call comp_of
+  cmp eax, 0
+  je bchs_done
+  call x_cmpb_p
+  call parb
+  call x_jaebad_e
+  lea esi, [ebx+cvbuf]
+  lea edi, [ebx+addrname]
+  call scopy
+bchs_done:
+  ret
+
+# str_start: 1 when the cursor is on the start of a string expression -- a
+# literal, or a name already declared as a string.  The cursor is rewound
+# either way.
+str_start:
+  mov eax, [ebx+pos]
+  mov [ebx+ssave], eax
+  call skpk
+  cmp eax, 34
+  je ss_yes
+  call readname
+  cmp eax, 0
+  je ss_no
+  call skpk
+  cmp eax, 40
+  je ss_no
+  call lkvar
+  cmp eax, 2
+  jne ss_no
+  call skpk
+  cmp eax, 91
+  je ss_no
+  jmp ss_yes
+ss_no:
+  mov eax, 0
+  mov ecx, [ebx+ssave]
+  mov [ebx+pos], ecx
+  ret
+ss_yes:
+  mov eax, 1
+  mov ecx, [ebx+ssave]
+  mov [ebx+pos], ecx
+  ret
+
+# genstr: evaluate a string expression, leaving the descriptor in eax (pointer)
+# and ecx (length).  `+` concatenates: the two descriptors are pushed and p_cat
+# copies them into the string pool, which is what makes a chain work.
+genstr:
+  call genstr_atom
+gs_lp:
+  call skpk
+  cmp eax, 43
+  jne gs_out
+  call adv
+  lea esi, [ebx+r_pushecx]
+  call eline
+  lea esi, [ebx+r_push]
+  call eline
+  call genstr_atom
+  lea esi, [ebx+r_pushecx]
+  call eline
+  lea esi, [ebx+r_push]
+  call eline
+  mov eax, 1
+  mov [ebx+usedstr], eax
+  lea esi, [ebx+r_strcat]
+  call eline
+  call x_addesp16_e
+  jmp gs_lp
+gs_out:
+  ret
+
+genstr_atom:
+  call skpk
+  cmp eax, 34
+  je gsa_lit
+  call readname
+  cmp eax, 0
+  je gsa_err
+  call skpk
+  cmp eax, 40
+  je gsa_call
+  call lkvar
+  cmp eax, 2
+  jne gsa_err
+  call x_ldv_p
+  call put_addr_dest
+  call x_rb_e
+  call comp_of
+  cmp eax, 0
+  je gsa_err
+  call x_mecxb_p
+  call parb
+  ret
+gsa_lit:
+  call strlit_register
+  call strlit_addr_eax
+  mov eax, [ebx+slen]
+  push eax
+  lea esi, [ebx+r_mecxi]
   call puts
+  pop eax
+  call pnuml
+  ret
+gsa_call:
+  jmp gsa_err
+gsa_err:
+  jmp err_strtype
+
+# put_addr_dest: the memory operand for the name in destbuf, which is where
+# genstr_atom's name was just copied.
+put_addr_dest:
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+destbuf]
+  call scopy
+  lea esi, [ebx+destbuf]
+  call set_addr
   call put_addr
-  lea esi, [ebx+r_rb]
-  call eline
-  lea esi, [ebx+r_jaebad]
-  call eline
   ret
 
 # emit_vars writes one "v_<name>: dword 0" line per declared variable.
@@ -4999,8 +5166,7 @@ ev_loop:
   lea edi, [ebx+varsz]
   add edi, eax
   mov eax, [edi]
-  call putnum
-  call nl
+  call pnuml
   mov eax, [ebx+vi]
   inc eax
   mov [ebx+vi], eax
@@ -5024,38 +5190,157 @@ emit_rt:
   mov eax, [ebx+usedyn]
   cmp eax, 0
   je er_nodyn
-  lea esi, [ebx+r_rt_dyn]
-  call eline
-  lea esi, [ebx+r_rt_aout]
-  call eline
+  lea esi, [ebx+r_rtbd]
+  call eblob
 er_nodyn:
-  lea esi, [ebx+r_rt_a]
+  mov eax, [ebx+usedyn]
+  add eax, [ebx+usedstr]
+  cmp eax, 0
+  je er_nostr
+  lea esi, [ebx+r_rtbp]
+  call eblob
+er_nostr:
+  mov eax, [ebx+usedstr]
+  cmp eax, 0
+  je er_nostr2
+  lea esi, [ebx+r_rt_strv]
   call eline
-  lea esi, [ebx+r_rt_e]
+  lea esi, [ebx+r_rt_salloc]
   call eline
-  lea esi, [ebx+r_rt_f]
+  lea esi, [ebx+r_rt_copy]
   call eline
-  lea esi, [ebx+r_rt_g]
+  lea esi, [ebx+r_rt_cat]
   call eline
-  lea esi, [ebx+r_rt_h]
+  lea esi, [ebx+r_rt_scmp]
   call eline
-  lea esi, [ebx+r_rt_i]
+  lea esi, [ebx+r_rt_sfall]
   call eline
-  lea esi, [ebx+r_rt_j]
-  call eline
-  lea esi, [ebx+r_rt_k]
-  call eline
-  lea esi, [ebx+r_rt_l]
-  call eline
-  lea esi, [ebx+r_rt_m]
-  call eline
-  lea esi, [ebx+r_rt_n]
-  call eline
-  lea esi, [ebx+r_rt_o]
-  call eline
+er_nostr2:
+  lea esi, [ebx+r_rtb1]
+  call eblob
   ret
 
 # ------------------------------------------------------------ literals -----
+x_addesp16_e:
+  lea esi, [ebx+r_addesp16]
+  jmp eline
+x_callx_e:
+  lea esi, [ebx+r_callx]
+  jmp eline
+x_cmp_e:
+  lea esi, [ebx+r_cmp]
+  jmp eline
+x_cmp0_e:
+  lea esi, [ebx+r_cmp0]
+  jmp eline
+x_cmpb_p:
+  lea esi, [ebx+r_cmpb]
+  jmp puts
+x_ebpm_p:
+  lea esi, [ebx+r_ebpm]
+  jmp puts
+x_ebpp_p:
+  lea esi, [ebx+r_ebpp]
+  jmp puts
+x_ebx_p:
+  lea esi, [ebx+r_ebx]
+  jmp puts
+x_end_e:
+  lea esi, [ebx+r_end]
+  jmp eline
+x_jaebad_e:
+  lea esi, [ebx+r_jaebad]
+  jmp eline
+x_ldv_p:
+  lea esi, [ebx+r_ldv]
+  jmp puts
+x_leaeax_p:
+  lea esi, [ebx+r_leaeax]
+  jmp puts
+x_ledi_p:
+  lea esi, [ebx+r_ledi]
+  jmp puts
+x_lesi_p:
+  lea esi, [ebx+r_lesi]
+  jmp puts
+x_mecl_p:
+  lea esi, [ebx+r_mecl]
+  jmp puts
+x_mecxb_p:
+  lea esi, [ebx+r_mecxb]
+  jmp puts
+x_mov_eax_p:
+  lea esi, [ebx+r_mov_eax]
+  jmp puts
+x_mov_ecx_e:
+  lea esi, [ebx+r_mov_ecx]
+  jmp eline
+x_one_e:
+  lea esi, [ebx+r_one]
+  jmp eline
+x_pop_e:
+  lea esi, [ebx+r_pop]
+  jmp eline
+x_push_e:
+  lea esi, [ebx+r_push]
+  jmp eline
+x_rb_e:
+  lea esi, [ebx+r_rb]
+  jmp eline
+x_rb_p:
+  lea esi, [ebx+r_rb]
+  jmp puts
+x_stv_p:
+  lea esi, [ebx+r_stv]
+  jmp puts
+x_stv2_e:
+  lea esi, [ebx+r_stv2]
+  jmp eline
+x_stvd_e:
+  lea esi, [ebx+r_stvd]
+  jmp eline
+x_stve_e:
+  lea esi, [ebx+r_stve]
+  jmp eline
+x_zero_e:
+  lea esi, [ebx+r_zero]
+  jmp eline
+skpk:
+  call skipws
+  call peek
+  ret
+skrn:
+  call skipws
+  call readname
+  ret
+pnuml:
+  call putnum
+  call nl
+  ret
+parb:
+  call put_addr
+  call x_rb_e
+  ret
+pase:
+  call put_addr
+  call x_stv2_e
+  ret
+savp:
+  call set_addr
+  call x_stv_p
+  ret
+rbnl:
+  call x_rb_p
+  call nl
+  ret
+svpa:
+  call x_stv_p
+  call put_addr
+  ret
+ldpa:
+  call x_ldv_p
+  call put_addr
+  ret
 data
 h_in: dword 0
 h_out: dword 0
@@ -5104,8 +5389,14 @@ forend: dword 0
 forlim: dword 0
 forbody: dword 0
 arrbuf: zero 16
+svbuf: zero 16
+cvbuf: zero 16
+svpos: dword 0
+ssave: dword 0
 ptrbuf: zero 16
 usedyn: dword 0
+usedstr: dword 0
+slen: dword 0
 condexit: dword 0
 loopdepth: dword 0
 locdepth: zero 128
@@ -5262,6 +5553,10 @@ r_end: bytes "end\0"
 r_v: bytes "v_\0"
 r_hid: bytes "_for\0"
 r_arrid: bytes "_arr\0"
+r_lenid: bytes "_len\0"
+r_lenkw: bytes "len\0"
+r_mesi: bytes "  mov esi, [\0"
+r_cmpz0: bytes "  cmp eax, 0\0"
 r_size: bytes ": zero \0"
 r_bcol: bytes ": bytes \0"
 
@@ -5273,7 +5568,6 @@ r_subesi: bytes "  sub esi, \0"
 r_ldx: bytes "  mov eax, [esi+eax*4]\0"
 r_stx: bytes "  mov [esi+eax*4], ecx\0"
 r_lds: bytes "  lea edi, [ebx+s\0"
-r_callps: bytes "  call p_str0\0"
 m_strs: bytes "lang: too many string literals\r\n\0"
 k_fn: bytes "fn\0"
 k_return: bytes "return\0"
@@ -5285,6 +5579,13 @@ m_locals: bytes "lang: too many locals in one function\r\n\0"
 r_ebx: bytes "ebx+v_\0"
 r_ebxs: bytes "ebx+s\0"
 r_ldedib: bytes "  mov edi, [\0"
+r_mecxb: bytes "  mov ecx, [\0"
+r_strv: bytes "  call p_strv\0"
+r_strcat: bytes "  call p_cat\0"
+r_strcmp: bytes "  call p_scmp\0"
+r_addesp16: bytes "  add esp, 16\0"
+r_addeaxesi: bytes "  add esi, eax\0"
+r_movzxesi: bytes "  movzx eax, [esi]\0"
 r_ebpp: bytes "ebp+\0"
 r_ebpm: bytes "ebp-\0"
 r_p: bytes "p_\0"
@@ -5297,6 +5598,9 @@ r_ret: bytes "  ret\0"
 r_callp: bytes "  call p_\0"
 r_addesp: bytes "  add esp, \0"
 r_push: bytes "  push eax\0"
+r_pushecx: bytes "  push ecx\0"
+r_mecxi: bytes "  mov ecx, \0"
+r_eaxecx: bytes "  mov eax, ecx\0"
 r_push0: bytes "  push 0\0"
 r_pop: bytes "  pop eax\0"
 r_mov_eax: bytes "  mov eax, \0"
@@ -5374,32 +5678,18 @@ r_jgebad: bytes "  jge Lbad\0"
 r_jaebad: bytes "  jae Lbad\0"
 r_cmpeax: bytes "  cmp eax, \0"
 
-r_rtd1: bytes "pbuf: zero 12\0"
-r_rtd2: bytes "pwritten: dword 0\0"
-r_rtd3: bytes "pone: dword 0\0"
-r_rtd4: bytes "pout: dword 0\0"
-r_rtd5: bytes "ptmp: dword 0\0"
-r_rtd6: bytes "pminus: bytes \"-\"\0"
-r_rtd7: bytes "pnl: bytes \"\\r\\n\"\0"
-r_rtd8: bytes "pstr: dword 0\0"
-r_rtd9: bytes "plen: dword 0\0"
-r_rtd10: bytes "m_oob: bytes \"indus: array index out of bounds\\r\\n\\0\"\0"
-r_rtd11: bytes "ppoolx: dword 0\0"
-r_rtd12: bytes "ppool: zero 16384\0"
-r_rtd13: bytes "m_pout: bytes \"indus: out of pool\\r\\n\\0\"\0"
-r_rt_aout: bytes "Lpool:\n  lea edi, [ebx+m_pout]\n  call p_str0\n  push 4\n  call import2\0"
-r_rt_dyn: bytes "p_alloc:\n  cmp eax, 0\n  jl Lpool\n  mov ecx, [ebx+ppoolx]\n  lea edx, [ebx+ppool]\n  add edx, ecx\n  add ecx, eax\n  cmp ecx, 16384\n  jle ppool_ok\n  jmp Lpool\nppool_ok:\n  mov [ebx+ppoolx], ecx\n  mov eax, edx\n  ret\0"
-r_rt_a: bytes "p_mul:\n  imul eax, ecx\n  ret\0"
-r_rt_e: bytes "p_print:\n  mov [ebx+ptmp], eax\n  push -11\n  call import0\n  mov [ebx+pout], eax\n  mov eax, [ebx+ptmp]\n  cmp eax, 0\n  jge pr_pos\n  push eax\n  mov edx, 45\n  call p_chr\n  pop eax\n  neg eax\0"
-r_rt_f: bytes "pr_pos:\n  lea edi, [ebx+pbuf]\n  add edi, 12\n  mov ecx, 10\npr_dig:\n  xor edx, edx\n  div ecx\n  add edx, 48\n  dec edi\n  mov [edi], dl\n  cmp eax, 0\n  jne pr_dig\0"
-r_rt_g: bytes "  lea ecx, [ebx+pbuf]\n  add ecx, 12\n  sub ecx, edi\n  mov esi, [ebx+pout]\n  push 0\n  lea eax, [ebx+pwritten]\n  push eax\n  push ecx\n  push edi\n  push esi\n  call import1\0"
-r_rt_h: bytes "  mov esi, [ebx+pout]\n  push 0\n  lea eax, [ebx+pwritten]\n  push eax\n  push 2\n  lea edi, [ebx+pnl]\n  push edi\n  push esi\n  call import1\n  ret\0"
-r_rt_i: bytes "p_chr:\n  mov [ebx+pone], dl\n  mov esi, [ebx+pout]\n  push 0\n  lea eax, [ebx+pwritten]\n  push eax\n  push 1\n  lea edi, [ebx+pone]\n  push edi\n  push esi\n  call import1\n  ret\0"
-r_rt_j: bytes "p_str0:\n  mov [ebx+pstr], edi\n  mov ecx, 0\n  mov esi, edi\0"
-r_rt_k: bytes "ps0_len:\n  movzx eax, [esi]\n  cmp eax, 0\n  je ps0_w\n  inc esi\n  inc ecx\n  jmp ps0_len\0"
-r_rt_l: bytes "ps0_w:\n  mov [ebx+plen], ecx\n  push -11\n  call import0\n  mov [ebx+pout], eax\n  push 0\n  lea eax, [ebx+pwritten]\n  push eax\0"
-r_rt_m: bytes "  mov eax, [ebx+plen]\n  push eax\n  mov eax, [ebx+pstr]\n  push eax\n  mov eax, [ebx+pout]\n  push eax\n  call import1\n  ret\0"
-r_rt_n: bytes "\0"
-r_rt_o: bytes "Lbad:\n  lea edi, [ebx+m_oob]\n  call p_str0\n  push 3\n  call import2\0"
+r_rtq1: bytes "pbuf: zero 12\tpwritten: dword 0\tpone: dword 0\tpout: dword 0\tptmp: dword 0\tpminus: bytes \"-\"\tpnl: bytes \"\\r\\n\"\tpstr: dword 0\tplen: dword 0\tm_oob: bytes \"indus: array index out of bounds\\r\\n\\0\"\t\0"
+r_rtq2: bytes "ppoolx: dword 0\tppool: zero 16384\t\0"
+r_rtq3: bytes "m_pout: bytes \"indus: out of pool\\r\\n\\0\"\t\0"
+r_rtq4: bytes "sph: zero 16384\tsphx: dword 0\tpcatp: dword 0\tpcatl: dword 0\tpsc_al: dword 0\tpsc_bl: dword 0\tm_sfall: bytes \"indus: no string returned\\r\\n\\0\"\t\0"
+r_rtb1: bytes "p_mul:\n  imul eax, ecx\n  ret\tp_print:\n  mov [ebx+ptmp], eax\n  push -11\n  call import0\n  mov [ebx+pout], eax\n  mov eax, [ebx+ptmp]\n  cmp eax, 0\n  jge pr_pos\n  push eax\n  mov edx, 45\n  call p_chr\n  pop eax\n  neg eax\tpr_pos:\n  lea edi, [ebx+pbuf]\n  add edi, 12\n  mov ecx, 10\npr_dig:\n  xor edx, edx\n  div ecx\n  add edx, 48\n  dec edi\n  mov [edi], dl\n  cmp eax, 0\n  jne pr_dig\t  lea ecx, [ebx+pbuf]\n  add ecx, 12\n  sub ecx, edi\n  mov esi, [ebx+pout]\n  push 0\n  lea eax, [ebx+pwritten]\n  push eax\n  push ecx\n  push edi\n  push esi\n  call import1\t  mov esi, [ebx+pout]\n  push 0\n  lea eax, [ebx+pwritten]\n  push eax\n  push 2\n  lea edi, [ebx+pnl]\n  push edi\n  push esi\n  call import1\n  ret\tp_chr:\n  mov [ebx+pone], dl\n  mov esi, [ebx+pout]\n  push 0\n  lea eax, [ebx+pwritten]\n  push eax\n  push 1\n  lea edi, [ebx+pone]\n  push edi\n  push esi\n  call import1\n  ret\tp_str0:\n  mov [ebx+pstr], edi\n  mov ecx, 0\n  mov esi, edi\tps0_len:\n  movzx eax, [esi]\n  cmp eax, 0\n  je ps0_w\n  inc esi\n  inc ecx\n  jmp ps0_len\tps0_w:\n  mov [ebx+plen], ecx\n  push -11\n  call import0\n  mov [ebx+pout], eax\n  push 0\n  lea eax, [ebx+pwritten]\n  push eax\t  mov eax, [ebx+plen]\n  push eax\n  mov eax, [ebx+pstr]\n  push eax\n  mov eax, [ebx+pout]\n  push eax\n  call import1\n  ret\t\tLbad:\n  lea edi, [ebx+m_oob]\n  call p_str0\n  push 3\n  call import2\t\0"
+r_rtbd: bytes "p_alloc:\n  cmp eax, 0\n  jl Lpool\n  mov ecx, [ebx+ppoolx]\n  lea edx, [ebx+ppool]\n  add edx, ecx\n  add ecx, eax\n  cmp ecx, 16384\n  jle ppool_ok\n  jmp Lpool\nppool_ok:\n  mov [ebx+ppoolx], ecx\n  mov eax, edx\n  ret\t\0"
+r_rtbp: bytes "Lpool:\n  lea edi, [ebx+m_pout]\n  call p_str0\n  push 4\n  call import2\t\0"
+r_rt_strv: bytes "p_strv:\n  mov [ebx+pstr], edi\n  jmp ps0_w\0"
+r_rt_salloc: bytes "p_salloc:\n  mov ecx, [ebx+sphx]\n  lea edx, [ebx+sph]\n  add edx, ecx\n  add ecx, eax\n  cmp ecx, 16384\n  ja Lpool\n  mov [ebx+sphx], ecx\n  mov eax, edx\n  ret\0"
+r_rt_copy: bytes "p_cp:\n  cmp ecx, 0\n  jle pcp_x\npcp_l:\n  movzx eax, [esi]\n  mov [edi], al\n  inc esi\n  inc edi\n  dec ecx\n  jne pcp_l\npcp_x:\n  ret\0"
+r_rt_cat: bytes "p_cat:\n  push ebp\n  mov ebp, esp\n  mov eax, [ebp+20]\n  add eax, [ebp+12]\n  mov [ebx+pcatl], eax\n  call p_salloc\n  mov [ebx+pcatp], eax\n  mov esi, [ebp+16]\n  mov edi, eax\n  mov ecx, [ebp+20]\n  call p_cp\n  mov esi, [ebp+8]\n  mov ecx, [ebp+12]\n  call p_cp\n  mov eax, [ebx+pcatp]\n  mov ecx, [ebx+pcatl]\n  pop ebp\n  ret\0"
+r_rt_scmp: bytes "p_scmp:\n  push ebp\n  mov ebp, esp\n  mov eax, [ebp+20]\n  mov [ebx+psc_al], eax\n  mov eax, [ebp+12]\n  mov [ebx+psc_bl], eax\n  mov esi, [ebp+16]\n  mov edi, [ebp+8]\n  mov ecx, [ebx+psc_al]\n  cmp ecx, [ebx+psc_bl]\n  jle psc_m\n  mov ecx, [ebx+psc_bl]\npsc_m:\n  cmp ecx, 0\n  jle psc_l\npsc_1:\n  movzx eax, [esi]\n  movzx edx, [edi]\n  cmp eax, edx\n  jne psc_b\n  inc esi\n  inc edi\n  dec ecx\n  jne psc_1\npsc_l:\n  mov eax, [ebx+psc_al]\n  mov edx, [ebx+psc_bl]\n  cmp eax, edx\n  je psc_0\n  mov eax, 1\n  jae psc_r\n  neg eax\npsc_r:\n  pop ebp\n  ret\npsc_b:\n  mov eax, 1\n  ja psc_r\n  neg eax\n  pop ebp\n  ret\npsc_0:\n  mov eax, 0\n  pop ebp\n  ret\0"
+r_rt_sfall: bytes "Lsfall:\n  lea edi, [ebx+m_sfall]\n  call p_str0\n  push 5\n  call import2\0"
 end
 end
