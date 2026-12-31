@@ -147,3 +147,88 @@ language needs and would have to be paid for in the emitter.
 
 Suites: thirteen, 1 680 checks, 0 failed.  The compiler image is 56 320 B with
 4 406 emitted instructions (was 55 808 / 4 316); `.text` is inside its ceiling.
+
+## Gate 3 — kinds, and the two ceilings that got in the way
+
+### 3.1 What was built
+
+`byte`, `word`, `uint` and `sint` are conversion primaries, and a variable takes
+its kind from the initialiser that holds one — the annotations stay out of the
+language, so `let b = byte(0);` is how a byte is written. The kind lives beside
+the name (`kvloc`, `kvglob`), a `byte` or `word` is masked on **every** store so
+the slot can never hold a value of another width, and `uint`/`sint` change no
+storage at all.
+
+What the operators do is then decided per site, from the operands' kinds read
+from the source (`peekkind`) rather than from a remembered "last kind", which
+would be stale after any compound expression:
+
+| | signed | unsigned |
+|---|---|---|
+| divide, remainder | `cdq` / `idiv` | `xor edx, edx` / `div` |
+| compare | `jl jle jg jge` | `jb jbe ja jae` |
+| equal, not equal | `je`, `jne` | the same |
+
+A literal is exact and adopts the other side's signedness, so `u < 5` compiles;
+two *variables* of mixed signedness with no conversion are `E_TYPE`; and
+`byte(300)` / `word(70000)` are `E_RANGE` at compile time while `byte(-1)` is
+255. Measured (PE32 and ELF32 identical):
+
+```
+let b = byte(200); b = 300;      print b;   ->   44
+let w = word(65530); w = w + 10; print w;   ->   4
+print byte(-1);  print word(-1);            ->   255, 65535
+let u = uint(-8);  print u / 16;            ->   268435455
+let n = -8;        print n / 16;            ->   0
+print byte(200) + 100;                      ->   300
+```
+
+Three mistakes were made and fixed while measuring, all of them the same shape:
+the first cut kept the last kind in a memory slot, which is stale as soon as an
+operand is an expression; the second read the kind in the *flag* emitter, which
+the string comparison path also uses (it materialises its own 0/1 and then
+branches on it), so a string `==` became an unsigned `jb`; and the third lost
+`eax` — which carries the label number — between `newlabel` and `emit_cc`,
+emitting `je L0` for a label that was never defined. The fix in each case was to
+compute the answer where the syntax is known and to guard the flag path with
+`krel`, set only by a real integer relational.
+
+### 3.2 Two ceilings the gate hit, and one memory-model bug it exposed
+
+Nothing about kinds could be tested until the compiler could hold its own
+source. It could not: `stage3/lang.indus` had grown to **132 137 bytes** and the
+assembler's source buffer was 131 072 (`E_SOURCE_FULL`, and before 3.1 landed,
+a corrupted parse when the buffer filled). The fixup table was the second wall:
+3 072 records of 28 bytes, and the language compiler needs more.
+
+| | before | after |
+|---|---|---|
+| source buffer (`E_SOURCE_FULL` past it) | 131 072 | 196 608 |
+| fixups (`E_TABLE_FULL` past it) | 3 072 | 6 144 |
+| arena reservation (`sub esp`) | 331 008 | 483 328 |
+
+Both rungs (`stage1/compiler.indus`, `stage2/compiler.indus`) carry the same
+numbers, the ladder was rebuilt and re-proved byte-identical, and the shipped
+`bootstrap/indus.exe` (14 848 B) and `bootstrap/indus` (24 576 B) are what
+`seed2` makes of the new source.
+
+A third thing surfaced here and is worth naming, because it is what a real
+Windows XP run will exercise: the compiler's arenas used to be addressed *above*
+`ebp`, that is above the entry `esp`, and they only fitted because Linux hands
+out a large stack. The reservation is now what the program reserves with
+`sub esp` and the arenas live below it, so the 472 KiB the compiler needs is
+inside the 1 MiB `SizeOfStackReserve` the pe32 header asks for — the same
+reservation Windows honours. Gate 7 still owns the XP evidence; what changed
+here is that the layout no longer depends on the host being generous.
+
+One test changed for an honest reason: `tests/phase6.sh` compared the language
+compiler's output against `compiler/indus` — the *frozen floor*, built from
+`compiler/indus.s` — as "the ELF build of the same compiler". The floor's
+`MAXSRC` is 131 072 bytes and it refuses anything larger, so it can no longer
+assemble a 132 KiB compiler; the comparison now uses `bootstrap/indus`, which is
+the ELF rung the ladder ships. The floor stays frozen and pinned: phase 1 and
+phase 4 still prove it rebuilds bit-identically from `compiler/indus.s`.
+
+Measured after gate 3: the language compiler image is 59 392 bytes with 4 822
+emitted instructions (was 56 320 / 4 406); thirteen suites, 1 695 checks, 0
+failed.

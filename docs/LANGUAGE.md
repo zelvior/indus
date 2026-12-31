@@ -158,7 +158,7 @@ Every error is one line of JSON on stderr, nothing on stdout, exit 2:
 | `E_UNDEFINED_NAME` | a name is used before it is declared |
 | `E_DUPLICATE_NAME` | a second `let` of the same name in one scope |
 | `E_KIND` | an operator or an assignment mixes kinds it cannot mix |
-| `E_TYPE` | a value of the wrong kind for the context |
+| `E_TYPE` | a value of the wrong kind for the context, or a signed and an unsigned variable mixed with no conversion |
 | `E_ARRAY_VALUE` | an array where a scalar is required (assign, return) |
 | `E_ARRAY_ARG` / `E_SCALAR_ARG` | an argument of the wrong kind |
 | `E_ARITY` | a call with the wrong number of arguments |
@@ -197,29 +197,70 @@ a local in — it exists for the pool checkpoint. That is a decision, not an
 accident: it is pinned in `tests/phase11.sh` §6 and stated here so no program has
 to discover it.
 
-## 6. Capacity limits
+## 6. Kinds
 
-A program's data segment holds 32 768 bytes of *written* data (a `dword` or a
+Four conversions name a kind, and one is never written without one:
+
+| call | what it is | the value |
+|---|---|---|
+| `byte(x)` | the low 8 bits | 0 .. 255 |
+| `word(x)` | the low 16 bits | 0 .. 65 535 |
+| `uint(x)` | the same 32 bits, read unsigned | 0 .. 4 294 967 295 |
+| `sint(x)` | the same 32 bits, read signed | −2 147 483 648 .. 2 147 483 647 |
+
+A variable's kind comes from its initialiser — `let b = byte(0);` — and there is
+no other way to give it one: annotations stayed out of the language, so
+`let b: byte` is not accepted and `let b = 300;` is an `int`. The kind is a
+property of the *slot*: every store into a `byte` or `word` masks, so
+`b = 300` leaves 44 in it and no later read can see a value outside 0 .. 255.
+`uint` and `sint` change no storage at all — the 32 bits are the same — they
+change what the operators do with them.
+
+* `byte` and `word` values promote to `int` in arithmetic and comparison; being
+  masked they are never negative, so no sign question arises.
+* `uint` divides and takes remainders with `div` and compares with `ja`, `jae`,
+  `jb`, `jbe`; `int` and `sint` use `idiv` and `jg`, `jge`, `jl`, `jle`. This is
+  the whole of the difference, and it is visible: `uint(-1) / 16` is 268 435 455
+  where `-1 / 16` is 0.
+* Arithmetic on a `uint` is modulo 2^32: `uint(-1) + 1` is 0.
+* Mixing signed and unsigned **variables** in a division, a remainder or a
+  comparison, with no conversion, is `E_TYPE` — `u / i` where `u` is `uint` and
+  `i` is `int` does not guess what you meant. A **literal** is exact and takes
+  the other side's signedness, so `u < 5` is fine; an operation on a conversion
+  is that conversion's kind, so `u + 1 > 5` is an unsigned comparison.
+* Only the literal *argument* of a conversion is range-checked at compile time:
+  `byte(300)` and `word(70000)` are `E_RANGE`, `byte(-1)` is 255 and
+  `word(-1)` is 65 535, and the sign is applied before the mask.
+* A conversion is an expression, so `print byte(200) + 100;` prints 300.
+
+Kinds are compile-time only: nothing is added to the image, and a program that
+never mentions a conversion emits exactly the code it emitted before kinds
+existed.
+
+## 7. Capacity limits
+
+A program's data segment holds 49 152 bytes of *written* data (a `dword` or a
 `bytes` string); `zero` reservations are recorded and paid for in the image but
-are not written, so the boundary falls exactly where a written word would cross
-32 768 (measured: a word at 32 760 assembles, a word at 33 000 is
-`E_DATA_FULL`). The program preamble — the print helpers, the trap stubs — is
-a few hundred bytes, and each pool is 16 KiB, so **a program may use the runtime
-array pool or the string pool, but not both in one program**. That is a real
-limit of 1.0.0-rc1, not a guess; `tests/phase10.sh` pins the boundary and
-`RELEASE-1.0.md` names the consequence.
+are not written, so the boundary falls where a written word would cross 49 152
+(measured: a word at 49 144 assembles, at 49 148 it is `E_DATA_FULL`; a two-byte
+string at 49 150 assembles, at 49 152 it is refused). The program preamble is a
+few hundred bytes and each pool is 16 KiB, so a program may hold the array pool
+*and* the string pool at once — `tests/phase11.sh` §1 runs one.
 
 Other ceilings, all compile-time refusals with a code: 16 locals per function,
-240 bytes of frame, 60 globals, 1 536 labels, 3 072 fixups, 14 bytes per name.
+240 bytes of frame, 60 globals, 1 536 labels, 6 144 fixups, 14 bytes per name.
+The compiler itself reads at most 196 608 bytes of source and refuses more with
+`E_SOURCE_FULL`.
 
-## 7. What is not in the language (1.0.0-rc1)
+## 8. What is not in the language (1.0.0-rc1)
 
 Named here so nobody has to discover it by accident; `RELEASE-1.0.md` explains
 each one with its measurement.
 
 * floating point — `1.5`, `float`, any decimal literal; the design and its cost
   are in `docs/PHASE9.md` §6;
-* `byte`/`word`/`uint`/`sint` and mixed signedness;
+* kinds in *annotations* (`let b: byte`) or kinds of arrays, parameters and
+  return values: a conversion names a kind for a scalar slot only;
 * string parameters and string returns (a string is a local descriptor today);
 * `s + t` where both sides are string *variables* (a literal on one side works),
   and `print s + t;`

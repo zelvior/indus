@@ -470,7 +470,27 @@ ec5:
   lea esi, [ebx+r_je]
   jmp ec_go
 ec6:
+  cmp ecx, 6
+  jne ec7
   lea esi, [ebx+r_jne]
+  jmp ec_go
+ec7:
+  cmp ecx, 7
+  jne ec8
+  lea esi, [ebx+r_jb]
+  jmp ec_go
+ec8:
+  cmp ecx, 8
+  jne ec9
+  lea esi, [ebx+r_jbe]
+  jmp ec_go
+ec9:
+  cmp ecx, 10
+  jne ec10
+  lea esi, [ebx+r_ja]
+  jmp ec_go
+ec10:
+  lea esi, [ebx+r_jae]
 ec_go:
   call puts
   pop eax
@@ -578,6 +598,18 @@ jn_loop:
 err_strval:
   lea ecx, [ebx+e_type]
   lea edx, [ebx+x_int]
+  lea esi, [ebx+namebuf]
+  call fail_json
+err_mix_c:
+  pop ecx
+  jmp err_mix
+err_mix_u:
+  pop ecx
+  jmp err_mix
+
+err_mix:
+  lea ecx, [ebx+e_type]
+  lea edx, [ebx+x_mix]
   lea esi, [ebx+namebuf]
   call fail_json
 err_reserved:
@@ -1438,7 +1470,90 @@ gp_name:
   call name_is
   cmp eax, 0
   jne gp_len
+  lea esi, [ebx+k_byte]
+  call name_is
+  cmp eax, 0
+  jne gp_cv1
+  lea esi, [ebx+k_word]
+  call name_is
+  cmp eax, 0
+  jne gp_cv2
+  lea esi, [ebx+k_uint]
+  call name_is
+  cmp eax, 0
+  jne gp_cv3
+  lea esi, [ebx+k_sint]
+  call name_is
+  cmp eax, 0
+  jne gp_cv4
   jmp gp_call
+gp_cv1:
+  mov eax, 1
+  jmp gp_cv
+gp_cv2:
+  mov eax, 2
+  jmp gp_cv
+gp_cv3:
+  mov eax, 3
+  jmp gp_cv
+gp_cv4:
+  mov eax, 4
+gp_cv:
+  mov [ebx+kctmp], eax
+  mov [ebx+klast], eax
+  call adv
+  call skpk
+  cmp eax, 48
+  jb gp_cvgen
+  cmp eax, 57
+  ja gp_cvgen
+  mov eax, [ebx+pos]
+  mov [ebx+lpos], eax
+  mov eax, [ebx+lineno]
+  mov [ebx+lline], eax
+  call readnum
+  mov [ebx+knbuf], eax
+  mov eax, [ebx+lpos]
+  mov [ebx+pos], eax
+  mov eax, [ebx+lline]
+  mov [ebx+lineno], eax
+  mov eax, [ebx+knbuf]
+  mov ecx, [ebx+kctmp]
+  cmp ecx, 1
+  je gp_cvlim1
+  cmp ecx, 2
+  je gp_cvlim2
+  jmp gp_cvgen
+gp_cvlim1:
+  cmp eax, 255
+  ja gp_cvrange
+  jmp gp_cvgen
+gp_cvlim2:
+  cmp eax, 65535
+  ja gp_cvrange
+gp_cvgen:
+  call genor
+  mov edx, 41
+  call expect
+  mov eax, 0
+  mov [ebx+klast], eax
+  mov eax, [ebx+kctmp]
+  mov [ebx+klast], eax
+  cmp eax, 1
+  je gp_cvb
+  cmp eax, 2
+  je gp_cvw
+  ret
+gp_cvb:
+  lea esi, [ebx+r_and255]
+  call eline
+  ret
+gp_cvw:
+  lea esi, [ebx+r_and65535]
+  call eline
+  ret
+gp_cvrange:
+  jmp err_range
 gp_nocall:
   call lkvar
   cmp eax, -1
@@ -2084,7 +2199,7 @@ le_sign:
   call readnum
   mov [ebx+lnum], eax
   mov eax, 0
-  mov [ebx+lkind], eax
+  mov [ebx+kloc], eax
   jmp le_check
 le_name:
   call readname
@@ -2108,11 +2223,11 @@ le_name:
   je le_mem
   mov [ebx+lreg], eax
   mov eax, 2
-  mov [ebx+lkind], eax
+  mov [ebx+kloc], eax
   jmp le_after_shape
 le_mem:
   mov eax, 1
-  mov [ebx+lkind], eax
+  mov [ebx+kloc], eax
 le_after_shape:
 le_check:
   call skpk
@@ -2180,7 +2295,7 @@ le_fail:
 # le_emit builds the leaf in ecx, which is what a right operand that cannot be
 # folded into the operator itself still needs.
 le_emit:
-  mov eax, [ebx+lkind]
+  mov eax, [ebx+kloc]
   cmp eax, 0
   jne leo_name
   mov eax, [ebx+lnum]
@@ -2196,13 +2311,13 @@ leo_regl:
   call eline
   jmp leo_tail
 leo_name:
-  mov eax, [ebx+lkind]
+  mov eax, [ebx+kloc]
   cmp eax, 2
   jne leo_mem
   mov eax, [ebx+lreg]
   jmp leo_reg
 leo_mem:
-  mov eax, [ebx+lkind]
+  mov eax, [ebx+kloc]
   call x_mecl_p
   call parb
 leo_tail:
@@ -2221,7 +2336,7 @@ le_no:
 # emit_regop writes `<add|sub|cmp> <reg>, <operand>` for an operation done
 # in place.  rop3 is 1 for add, 2 for sub, 3 for cmp; lreg2 is the destination
 # register (1 = esi, 2 = edi) and the operand comes from the leaf already
-# parsed into lkind/lnum/addrname/lreg.  The pieces are emitted as fragments
+# parsed into kloc/lnum/addrname/lreg.  The pieces are emitted as fragments
 # because there are only a handful of them, and a table of every combination
 # would be sixteen strings that all say the same thing.
 emit_regop:
@@ -2250,7 +2365,7 @@ er_dgo:
   call puts
   lea esi, [ebx+r_comma]
   call puts
-  mov eax, [ebx+lkind]
+  mov eax, [ebx+kloc]
   cmp eax, 0
   je er_imm
   cmp eax, 2
@@ -2370,7 +2485,7 @@ ra_is_sub:
   cmp eax, 0
   je ra_as_sub
 ra_as_add:
-  mov eax, [ebx+lkind]
+  mov eax, [ebx+kloc]
   cmp eax, 2
   je ra_addreg
   cmp eax, 0
@@ -2381,7 +2496,7 @@ ra_addm:
   lea esi, [ebx+r_addm]
   jmp ra_mem
 ra_as_sub:
-  mov eax, [ebx+lkind]
+  mov eax, [ebx+kloc]
   cmp eax, 2
   je ra_subreg
   cmp eax, 0
@@ -2436,7 +2551,7 @@ rhs_cmp:
   mov eax, [ebx+ltail]
   cmp eax, 0
   jne rc_tail
-  mov eax, [ebx+lkind]
+  mov eax, [ebx+kloc]
   cmp eax, 2
   je rc_reg
   cmp eax, 0
@@ -2449,7 +2564,7 @@ rhs_cmp:
 # `x < n - 1`: build `n - 1` in ecx and compare registers.  Three instructions
 # instead of the six the machine-stack path spends on the same operand.
 rc_tail:
-  mov eax, [ebx+lkind]
+  mov eax, [ebx+kloc]
   cmp eax, 0
   jne rc_t_mem
   mov eax, [ebx+lnum]
@@ -2516,7 +2631,7 @@ rhs_mul:
   call rhs_parse
   cmp eax, 0
   je rm_no
-  mov eax, [ebx+lkind]
+  mov eax, [ebx+kloc]
   cmp eax, 0
   jne rm_undo
   mov eax, [ebx+lneg]
@@ -2537,6 +2652,8 @@ rm_no:
   ret
 
 genterm:
+  call peekkind
+  mov [ebx+klast1], eax
   call genprim
 gt_loop:
   call skpk
@@ -2551,6 +2668,8 @@ gt_op:
   push eax
   mov [ebx+rop], eax
   call adv
+  call peekkind
+  mov [ebx+klast], eax
   mov eax, [ebx+rop]
   cmp eax, 42
   jne gt_no_mul
@@ -2576,10 +2695,34 @@ gt_have:
   jmp gt_loop
 gt_div:
   push eax
+  mov eax, [ebx+klast1]
+  mov ecx, [ebx+klast]
+  call signedness
+  mov [ebx+kctmp], eax
+  cmp eax, -1
+  je err_mix
+  cmp eax, 0
+  je gd_signed
+  lea esi, [ebx+r_xoredx]
+  call eline
+  lea esi, [ebx+r_div]
+  call eline
+  jmp gd_done
+gd_signed:
   lea esi, [ebx+r_cdq]
   call eline
   lea esi, [ebx+r_idiv]
   call eline
+gd_done:
+  mov eax, [ebx+kctmp]
+  cmp eax, 1
+  jne gd_notu
+  mov eax, 3
+  jmp gd_set
+gd_notu:
+  mov eax, 0
+gd_set:
+  mov [ebx+klast], eax
   pop eax
   cmp eax, 37
   jne gt_loop
@@ -2906,11 +3049,17 @@ gencond_leaf:
   call condreg
   cmp eax, 0
   jne gcl_done
+  call peekkind
+  mov [ebx+klast1], eax
   call genexpr
   call parse_rel
   cmp ecx, 0
   je gcl_value
   push ecx
+  call peekkind
+  mov [ebx+klast], eax
+  mov eax, 1
+  mov [ebx+krel], eax
   call rhs_cmp
   cmp eax, 0
   je gcl_leaf
@@ -2927,6 +3076,24 @@ gcl_cmp:
   call x_cmp_e
 gcl_flags:
   pop ecx
+  mov eax, [ebx+krel]
+  cmp eax, 0
+  jne gcl_adj
+  jmp gcl_signed
+gcl_adj:
+  push ecx
+  mov eax, [ebx+klast1]
+  mov ecx, [ebx+klast]
+  call signedness
+  cmp eax, -1
+  je err_mix_c
+  pop ecx
+  cmp eax, 0
+  je gcl_signed
+  cmp ecx, 4
+  ja gcl_signed
+  add ecx, 6
+gcl_signed:
   mov eax, [ebx+condpol]
   cmp eax, 0
   jne gcl_keep
@@ -2944,6 +3111,7 @@ gcl_done:
 gcls:
   call gencmp
   call x_cmp0_e
+  mov ecx, 6
   mov eax, [ebx+condpol]
   cmp eax, 0
   jne gcls_keep
@@ -2996,7 +3164,27 @@ cn5:
   mov ecx, 6
   ret
 cn6:
+  cmp ecx, 6
+  jne cn7
   mov ecx, 5
+  ret
+cn7:
+  cmp ecx, 7
+  jne cn8
+  mov ecx, 10
+  ret
+cn8:
+  cmp ecx, 8
+  jne cn9
+  mov ecx, 9
+  ret
+cn9:
+  cmp ecx, 9
+  jne cn10
+  mov ecx, 8
+  ret
+cn10:
+  mov ecx, 7
   ret
 
 # gencmp parses a comparison; the result is 0 or 1 in eax.
@@ -3005,14 +3193,22 @@ gencmp:
   cmp eax, 0
   jne gcs
 gc_int:
+  call peekkind
+  mov [ebx+klast1], eax
   call genexpr
   call parse_rel
   cmp ecx, 0
   je gc_done
   push ecx
+  call peekkind
+  mov [ebx+klast], eax
+  mov eax, 1
+  mov [ebx+krel], eax
   call rhs_cmp
   cmp eax, 0
   je gc_leaf
+  mov eax, 1
+  mov [ebx+krel], eax
   jmp gc_flags
 gc_leaf:
   call leaf_ecc
@@ -3029,6 +3225,25 @@ gc_flags:
   call newlabel
   mov [ebx+ltmp], eax
   pop ecx
+  mov eax, [ebx+krel]
+  cmp eax, 0
+  jne gc_adj
+  jmp gc_signed
+gc_adj:
+  push ecx
+  mov eax, [ebx+klast1]
+  mov ecx, [ebx+klast]
+  call signedness
+  cmp eax, -1
+  je err_mix_u
+  pop ecx
+  cmp eax, 0
+  je gc_signed
+  cmp ecx, 4
+  ja gc_signed
+  add ecx, 6
+gc_signed:
+  mov eax, [ebx+ltmp]
   call emit_cc
   call newlabel
   mov [ebx+ltmp2], eax
@@ -3069,6 +3284,8 @@ gcs:
   call eline
   pop ecx
   push ecx
+  mov eax, 0
+  mov [ebx+krel], eax
   jmp gc_flags
 gcs_back:
   mov ecx, [ebx+svpos]
@@ -3363,6 +3580,7 @@ ps_let:
   jne ps_let_str
   mov [ebx+declsz], 4
   mov [ebx+declkind], 0
+  call letkonv
   call declare
   mov edx, 61
   call expect
@@ -3621,6 +3839,276 @@ pck_rest:
   call eline
   lea esi, [ebx+r_stppx]
   call eline
+  ret
+
+# --------------------------------------------------------------- kinds -----
+# A variable's kind is its storage width and signedness: 0 int, 1 byte, 2 word,
+# 3 uint, 4 sint.  It comes from the initialiser's conversion and nowhere else
+# -- the language still has no type annotations -- and it is stored beside the
+# name in `kvloc` (locals) and `kvglob` (globals).  A byte or word is masked on
+# every store, so the slot always holds a value of that kind; a uint is the
+# same 32 bits as an int and needs no store work at all.
+#
+# kindsave stores dkind2 for the variable just declared.
+kindsave:
+  mov eax, [ebx+infn]
+  cmp eax, 0
+  je ks_glob
+  mov ecx, [ebx+loccnt]
+  dec ecx
+  mov eax, [ebx+dkind2]
+  lea edi, [ebx+kvloc]
+  mov [edi+ecx*4], eax
+  ret
+ks_glob:
+  mov ecx, [ebx+vcnt]
+  dec ecx
+  mov eax, [ebx+dkind2]
+  lea edi, [ebx+kvglob]
+  mov [edi+ecx*4], eax
+  ret
+
+# kindof: esi points at a name; eax is that variable's kind, or 0 when the name
+# is not a declared scalar (a function, an array, a string, nothing).
+kindof:
+  lea edi, [ebx+knbuf]
+  call scopy
+  mov eax, [ebx+infn]
+  cmp eax, 0
+  je ko_glob
+  mov ecx, 0
+ko_lloop:
+  cmp ecx, [ebx+loccnt]
+  jae ko_glob
+  mov eax, ecx
+  imul eax, eax, 32
+  lea edi, [ebx+loctab]
+  add edi, eax
+  push ecx
+  lea esi, [ebx+knbuf]
+  call scmp
+  pop ecx
+  cmp eax, 0
+  jne ko_lhit
+  inc ecx
+  jmp ko_lloop
+ko_lhit:
+  mov eax, ecx
+  imul eax, eax, 4
+  lea edi, [ebx+kvloc]
+  add edi, eax
+  mov eax, [edi]
+  ret
+ko_glob:
+  mov ecx, 0
+ko_gloop:
+  cmp ecx, [ebx+vcnt]
+  jae ko_none
+  mov eax, ecx
+  imul eax, eax, 16
+  lea edi, [ebx+vartab]
+  add edi, eax
+  push ecx
+  lea esi, [ebx+knbuf]
+  call scmp
+  pop ecx
+  cmp eax, 0
+  jne ko_ghit
+  inc ecx
+  jmp ko_gloop
+ko_ghit:
+  mov eax, ecx
+  imul eax, eax, 4
+  lea edi, [ebx+kvglob]
+  add edi, eax
+  mov eax, [edi]
+  ret
+ko_none:
+  mov eax, 0
+  ret
+
+# letkonv: a `let name = byte(...)` carries a kind.  The declaration has to be
+# registered before the initialiser is parsed, so this peeks past the `=`, reads
+# the conversion's name and puts the cursor back where it was.
+letkonv:
+  mov eax, 0
+  mov [ebx+dkind2], eax
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+knbuf]
+  call scopy
+  mov eax, [ebx+pos]
+  mov [ebx+lpos], eax
+  mov eax, [ebx+lineno]
+  mov [ebx+lline], eax
+  call skpk
+  cmp eax, 61
+  jne lk_done
+  call adv
+  call skpk
+  call readname
+  cmp eax, 0
+  je lk_done
+  call skpk
+  cmp eax, 40
+  jne lk_done
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_byte]
+  call scmp
+  cmp eax, 0
+  jne lk_b
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_word]
+  call scmp
+  cmp eax, 0
+  jne lk_w
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_uint]
+  call scmp
+  cmp eax, 0
+  jne lk_u
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_sint]
+  call scmp
+  cmp eax, 0
+  jne lk_s
+  jmp lk_done
+lk_b:
+  mov eax, 1
+  jmp lk_set
+lk_w:
+  mov eax, 2
+  jmp lk_set
+lk_u:
+  mov eax, 3
+  jmp lk_set
+lk_s:
+  mov eax, 4
+lk_set:
+  mov [ebx+dkind2], eax
+lk_done:
+  mov eax, [ebx+lpos]
+  mov [ebx+pos], eax
+  mov eax, [ebx+lline]
+  mov [ebx+lineno], eax
+  lea esi, [ebx+knbuf]
+  lea edi, [ebx+namebuf]
+  call scopy
+  ret
+
+# peekkind: the kind of the operand the cursor is on, without consuming it.
+# 0 an int variable or anything compound, 1 byte, 2 word, 3 uint, 4 sint,
+# 5 a numeric constant.  Anything it cannot name is 0, which is the safe answer:
+# signed arithmetic and signed branches.
+peekkind:
+  mov eax, [ebx+pos]
+  mov [ebx+lpos], eax
+  mov eax, [ebx+lineno]
+  mov [ebx+lline], eax
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+knbuf]
+  call scopy
+  call skpk
+  cmp eax, 48
+  jb pk_name
+  cmp eax, 57
+  ja pk_name
+  mov eax, 5
+  jmp pk_ret
+pk_name:
+  call readname
+  cmp eax, 0
+  je pk_zero
+  call skpk
+  cmp eax, 40
+  jne pk_var
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_byte]
+  call scmp
+  cmp eax, 0
+  jne pk_one
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_word]
+  call scmp
+  cmp eax, 0
+  jne pk_two
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_uint]
+  call scmp
+  cmp eax, 0
+  jne pk_three
+  lea esi, [ebx+namebuf]
+  lea edi, [ebx+k_sint]
+  call scmp
+  cmp eax, 0
+  jne pk_four
+  jmp pk_zero
+pk_var:
+  lea esi, [ebx+namebuf]
+  call kindof
+  jmp pk_ret
+pk_one:
+  mov eax, 1
+  jmp pk_ret
+pk_two:
+  mov eax, 2
+  jmp pk_ret
+pk_three:
+  mov eax, 3
+  jmp pk_ret
+pk_four:
+  mov eax, 4
+  jmp pk_ret
+pk_zero:
+  mov eax, 0
+pk_ret:
+  push eax
+  mov eax, [ebx+lpos]
+  mov [ebx+pos], eax
+  mov eax, [ebx+lline]
+  mov [ebx+lineno], eax
+  lea esi, [ebx+knbuf]
+  lea edi, [ebx+namebuf]
+  call scopy
+  pop eax
+  ret
+
+# signedness: eax = kind of the left operand, ecx = kind of the right.
+#   eax = 1 both unsigned (div, ja/jb), 0 both signed (idiv, jg/jl),
+#        -1 mixed, which is E_TYPE.  A literal (kind 5) takes the other side's
+#   signedness: a constant is exact, and `u < 5` must not be an error.
+signedness:
+  cmp eax, 5
+  je sg_ar
+  cmp ecx, 5
+  je sg_al
+  cmp eax, 3
+  je sg_lu
+  cmp ecx, 3
+  je sg_ru
+  mov eax, 0
+  ret
+sg_lu:
+  cmp ecx, 3
+  je sg_u
+  mov eax, -1
+  ret
+sg_ru:
+  cmp eax, 3
+  je sg_u
+  mov eax, -1
+  ret
+sg_ar:
+  cmp ecx, 3
+  je sg_u
+  mov eax, 0
+  ret
+sg_al:
+  cmp eax, 3
+  je sg_u
+  mov eax, 0
+  ret
+sg_u:
+  mov eax, 1
   ret
 
 # kwq: 1 when namebuf is one of the language's reserved words.  A name is
@@ -4355,6 +4843,21 @@ pe_done:
 # store emits the assignment of eax into the variable named in namebuf.
 store:
   lea esi, [ebx+destbuf]
+  call kindof
+  cmp eax, 1
+  je st_maskb
+  cmp eax, 2
+  je st_maskw
+  jmp st_go
+st_maskb:
+  lea esi, [ebx+r_and255]
+  call eline
+  jmp st_go
+st_maskw:
+  lea esi, [ebx+r_and65535]
+  call eline
+st_go:
+  lea esi, [ebx+destbuf]
   call promo_look
   cmp eax, 0
   je st_plain
@@ -4964,6 +5467,7 @@ declare:
   mov eax, [ebx+declsz]
   shr eax, 2
   mov [edi+24], eax
+  call kindsave
   ret
 dc_toobig:
   jmp err_frame
@@ -5008,6 +5512,7 @@ dc_add:
   mov eax, [ebx+vcnt]
   inc eax
   mov [ebx+vcnt], eax
+  call kindsave
 dc_ret:
   ret
 
@@ -5124,6 +5629,9 @@ add_local:
   mov eax, [ebx+declsub]
   mov [edi+28], eax
   mov ecx, [ebx+loccnt]
+  mov eax, 0
+  lea edi, [ebx+kvloc]
+  mov [edi+ecx*4], eax
   imul ecx, ecx, 4
   lea edi, [ebx+locdepth]
   add edi, ecx
@@ -5793,7 +6301,7 @@ savpos: dword 0
 lpos: dword 0
 lline: dword 0
 lneg: dword 0
-lkind: dword 0
+kloc: dword 0
 lnum: dword 0
 lmode: dword 0
 lguard: dword 0
@@ -5835,6 +6343,14 @@ src: zero 12000
 vartab: zero 1024
 varsz: zero 256
 gdyn: zero 240
+kvglob: zero 240
+kvloc: zero 64
+knbuf: zero 16
+dkind2: dword 0
+klast: dword 0
+klast1: dword 0
+kctmp: dword 0
+krel: dword 0
 pck: zero 128
 hasdyn: dword 0
 dyngl: zero 200
@@ -5875,6 +6391,7 @@ x_scalval: bytes "a scalar value\0"
 x_loop: bytes "a loop\0"
 x_str: bytes "a string value\0"
 x_range: bytes "a value in 0 .. 2147483648\0"
+x_mix: bytes "two operands of the same signedness\0"
 x_reserved: bytes "a name that is not a reserved word\0"
 x_esc: bytes "one of \\n \\r \\t \\0 \\\\ \\\"\0"
 x_int: bytes "an integer value\0"
@@ -5937,6 +6454,10 @@ k_return: bytes "return\0"
 k_break: bytes "break\0"
 k_continue: bytes "continue\0"
 k_len: bytes "len\0"
+k_byte: bytes "byte\0"
+k_word: bytes "word\0"
+k_uint: bytes "uint\0"
+k_sint: bytes "sint\0"
 m_fnname: bytes "lang: function name is longer than 12\r\n\0"
 m_frame: bytes "lang: function frame is full (240 bytes)\r\n\0"
 m_locals: bytes "lang: too many locals in one function\r\n\0"
@@ -6021,6 +6542,14 @@ r_cmpecx: bytes "  cmp ecx, 0\0"
 r_zero: bytes "  mov eax, 0\0"
 r_one: bytes "  mov eax, 1\0"
 r_cdq: bytes "  cdq\0"
+r_and255: bytes "  and eax, 255\0"
+r_and65535: bytes "  and eax, 65535\0"
+r_xoredx: bytes "  xor edx, edx\0"
+r_div: bytes "  div ecx\0"
+r_jb: bytes "  jb L\0"
+r_jbe: bytes "  jbe L\0"
+r_ja: bytes "  ja L\0"
+r_jae: bytes "  jae L\0"
 r_idiv: bytes "  idiv ecx\0"
 r_callmul: bytes "  call p_mul\0"
 r_callpa: bytes "  call p_alloc\0"

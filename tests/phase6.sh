@@ -41,7 +41,10 @@ TMP=$(mktemp -d) || exit 1
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
 CC=bootstrap/indus.exe        # the shipped compiler (a PE32 image)
-ELF=compiler/indus            # stage 1 (the ELF build of the same compiler)
+ELF=bootstrap/indus           # stage 1 (the ELF build of the same compiler)
+# The floor (compiler/indus, built from compiler/indus.s) is frozen legacy: its
+# source ceiling is 131064 bytes and the language compiler is now larger than
+# that, so this comparison uses the ELF rung the ladder actually ships.
 LD=tests/pe_loader            # runs PE32 images and captures stdout
 
 # asm <source> <output> -- assemble with the shipped PE32 compiler
@@ -56,8 +59,8 @@ section "1. the Indus-0 compiler is an ordinary Indus program"
 asm stage3/lang.indus "$TMP/lang.exe" 2> "$TMP/lang.err"
 eq "the shipped compiler assembles stage3/lang.indus (exit 0)" "$?" "0"
 eq "no diagnostics on stderr" "$(wc -c < "$TMP/lang.err" | tr -d ' ')" "0"
-eq "the compiler image is a PE32 of 56320 bytes" \
-   "$(stat -c %s "$TMP/lang.exe")" "56320"
+eq "the compiler image is a PE32 of 59392 bytes" \
+   "$(stat -c %s "$TMP/lang.exe")" "59392"
 eq "with the PE signature where the loader expects it" \
    "$(od -An -tx1 -j 64 -N 2 "$TMP/lang.exe" | tr -d ' \n')" "5045"
 "$LD" "$TMP/lang.exe" < /dev/null > "$TMP/empty.out" 2>/dev/null

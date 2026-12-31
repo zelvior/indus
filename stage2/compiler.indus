@@ -11,16 +11,16 @@ text
 # per program, so the compiler depends on no file, no seed image and no host
 # tool at run time.
 #
-# Memory: the source (131072), the .text image (32768), the .data image
+# Memory: the source (196608), the .text image (32768), the .data image
 # (49152) and the 512-byte PE header all live on the stack; ebp holds the
 # source base, ebx is ImageBase, esi is the parse cursor.
 # =============================================================================
 
 start:
-  sub esp, 331008
+  sub esp, 483328
   mov ebp, esp
   mov eax, ebp
-  add eax, 131072
+  add eax, 196608
   mov [ebx+txp], eax
   add eax, 32768
   mov [ebx+dtp], eax
@@ -30,7 +30,7 @@ start:
   mov [ebx+labp], eax
   add eax, 30720
   mov [ebx+fxp], eax
-  add eax, 86016
+  add eax, 172032
   mov [ebx+idbp], eax
   add eax, 160
   mov [ebx+zbp], eax
@@ -52,7 +52,7 @@ readloop:
   push 0
   lea ecx, [ebx+got]
   push ecx
-  mov eax, 131072
+  mov eax, 196608
   mov edx, [ebx+srclen]
   sub eax, edx
   push eax
@@ -68,7 +68,7 @@ readloop:
   mov edx, [ebx+srclen]
   add edx, eax
   mov [ebx+srclen], edx
-  cmp edx, 131072
+  cmp edx, 196608
   jb readloop
 
 readdone:
@@ -557,12 +557,14 @@ local_ref:
 9: ret
 
 # fix_add: eax = kind (0 rel32, 1 absolute); records namebuf at the current
-# text offset. Fixups live on the stack: field[4] kind[4] name[16] line[4].
+# text offset. Fixups live on the stack: field[4] kind[4] name[16] line[4],
+# 6144 of them: 168 KiB, because a stage-3 program (the language compiler)
+# needs more than the 3072 that used to fit.
 fix_add:
   mov [ebx+tmpb], eax
   call local_ref
   mov edx, [ebx+nfix]
-  cmp edx, 3072
+  cmp edx, 6144
   jae err_many
   imul edi, edx, 28
   mov ecx, [ebx+fxp]

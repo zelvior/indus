@@ -233,5 +233,86 @@ run_pe pr "$TMP/pr.lang"
 eq "a string prints its bytes, an integer prints its digits and a CRLF" \
    "$(od -An -c "$TMP/pr.out" | tr -d ' \n')" "ab1\\r\\ncd2\\r\\n\\r\\n"
 
+section "8. gate 3: kinds -- byte, word, uint, sint"
+
+# A kind comes from the initialiser's conversion and nowhere else: there are no
+# type annotations.  A byte or word is masked on every store, so the slot always
+# holds a value of that kind; uint is the same 32 bits as int and changes only
+# the instructions the operators pick.
+
+cat > "$TMP/kinds.lang" <<'EOF'
+let b = byte(200);
+b = 300;
+print b;
+let w = word(65530);
+w = w + 10;
+print w;
+print byte(-1);
+print word(-1);
+let u = uint(-8);
+print u / 16;
+print u % 4;
+let n = -8;
+print n / 16;
+print byte(200) + 100;
+let s = sint(u);
+print s;
+EOF
+run_pe kinds "$TMP/kinds.lang"
+eq "the kinds program compiles" "$?" "0"
+eq "byte and word wrap on store, uint divides unsigned, sint reinterprets" \
+   "$(out_cat "$TMP/kinds.out")" "44|4|255|65535|268435455|0|0|300|-8"
+run_elf kindself "$TMP/kinds.lang"
+eq "and the same program on ELF32" "$?" "0"
+cmp -s "$TMP/kinds.out" "$TMP/kindself.elf.out" \
+   && ok "byte for byte the same output on both containers" \
+   || no "byte for byte the same output on both containers"
+
+cat > "$TMP/cmpu.lang" <<'EOF'
+let u = uint(-1);
+let s = sint(-1);
+if u > 5 { print 1; } else { print 2; }
+if s > 5 { print 3; } else { print 4; }
+if u < 5 { print 5; } else { print 6; }
+if s < 5 { print 7; } else { print 8; }
+if u != u { print 9; } else { print 10; }
+EOF
+run_pe cmpu "$TMP/cmpu.lang"
+eq "comparisons follow the operands' signedness" "$?" "0"
+eq "unsigned branches for uint, signed branches for sint" \
+   "$(out_cat "$TMP/cmpu.out")" "1|4|6|7|10"
+
+refuse "byte(300) is E_RANGE"                 E_RANGE 'let b = byte(300);\n'
+refuse "word(70000) is E_RANGE"                E_RANGE 'let w = word(70000);\n'
+refuse "uint / int is E_TYPE"                  E_TYPE  'let u = uint(8);\nlet i = 2;\nprint u / i;\n'
+refuse "uint % sint is E_TYPE"                 E_TYPE  'let u = uint(8);\nlet s = sint(2);\nprint u % s;\n'
+refuse "uint > int is E_TYPE"                  E_TYPE  'let u = uint(8);\nlet i = 2;\nif u > i { print 1; }\n'
+
+# A literal is exact, so it takes the other side's signedness: `u < 5` and
+# `u + 1 > 5` are not errors, and a compound expression follows its leading
+# operand.
+cat > "$TMP/mixlang.lang" <<'EOF'
+let u = uint(-1);
+if u < 5 { print 1; } else { print 2; }
+if u + 1 > 5 { print 3; } else { print 4; }
+EOF
+run_pe mixlit "$TMP/mixlang.lang"
+eq "a literal adapts to the other operand's signedness" "$?" "0"
+eq "and the arithmetic is modulo 2^32: uint(-1) + 1 is 0, so 0 > 5 is false" \
+   "$(out_cat "$TMP/mixlit.out")" "2|4"
+
+# The kind belongs to the variable, not to the value: `let x = 300;` is an int.
+cat > "$TMP/kindvar.lang" <<'EOF'
+let x = 300;
+print x;
+let b = byte(x);
+print b;
+print b + 300;
+EOF
+run_pe kindvar "$TMP/kindvar.lang"
+eq "a kind travels with the conversion, not the value" "$?" "0"
+eq "300 stays 300, byte(300) is 44, and a byte promotes into the addition" \
+   "$(out_cat "$TMP/kindvar.out")" "300|44|344"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
