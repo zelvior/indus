@@ -11,9 +11,17 @@ A general-purpose programming language for AI agents, built to compile straight 
 native Windows executables — and to give i386 machines from the Windows XP era a
 reason to keep running.
 
-**Status: Phases 0–4 and 6 complete, phase 7's backend done — the compiler is
-written in Indus, the fixpoint holds, there is a language on top of it, and that
-language now compiles to a measurably faster binary on both containers.** Indus
+**Status: 1.0.0-rc1 — a release candidate, not 1.0.0.** `VERSION` says so and
+`docs/RELEASE-1.0.md` says why: integer kinds, floats, strings as parameters and
+returns, and a real Windows XP SP3 run are still missing, so nothing here claims
+to be 1.0.0. What *is* here: the language and its compiler, twelve test suites
+(1 645 checks), a bundle that builds and verifies itself with no host toolchain
+(`sh tools/make-release.sh`, then `sh dist/indus-1.0.0-rc1/verify.sh`), and a
+canonical language reference in `docs/LANGUAGE.md`.
+
+Phases 0–9 are complete: the compiler is written in Indus, the fixpoint holds,
+there is a language on top of it, and that language compiles to a measurably
+faster binary on both containers. Indus
 source compiles to a working i386 PE32 executable, the executable runs, and the
 compiler that does the compiling is itself Indus source (`stage2/compiler.indus`,
 2 743 lines) that reproduces stage 1's output — and its diagnostics — byte for
@@ -280,7 +288,15 @@ the compiler is assembled from `compiler/indus.s` by `as`/`ld`.
   written down in `docs/PHASE8.md` §5 rather than implied. What strings could
   not do in phase 8.5 — concatenation, comparison, `len`, indexing — needs a
   length rather than a NUL scan, and that is phase 9 gate 1.
-* **Phase 9 (started)** — the language and the backend again, one gate at a
+* **Phase 10 (current)** — the release phase. Gate 0 locked the baseline
+  (77/77 hashes, 1 616 checks). Gate 1 closed what phase 9 gate 2 had measured
+  and left open: a top-level `let a[n];` now takes its block from the pool with
+  the length in the visible slot and the base in the hidden one, every block is
+  zeroed, `len(a)` answers the element count for static and runtime arrays
+  alike, the pool cursor is saved at each block entry and put back at its end —
+  so a loop can allocate a runtime array per iteration, 100 000 times — and
+  `E_DYNAMIC_GLOBAL` is retired (`docs/PHASE10.md` §1).
+* **Phase 9** — the language and the backend again, one gate at a
   time. Gate 0 re-ran every suite and the benchmark set before a byte changed
   and made the low-level rebuild checks compare code bytes instead of whole
   object files, since binutils stamps an object name and a symbol table into

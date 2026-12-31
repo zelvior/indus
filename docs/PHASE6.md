@@ -417,7 +417,7 @@ front end now owns the symbol table it was already keeping.
 | `E_ARITY` | a call passes a different number of arguments than the `fn` declares | `the declared arity` | the name |
 | `E_RETURN_OUTSIDE_FUNCTION` | `return` at the top level | `inside a function` | `return` |
 | `E_OUTSIDE_LOOP` | `break` or `continue` with no `while` around it | `a loop` | `break` or `continue` |
-| `E_DYNAMIC_GLOBAL` | `let a[expr];` at the top level, where the array's size is its storage | `a compile-time size at the top level` | the name |
+| ~~`E_DYNAMIC_GLOBAL`~~ | retired in phase 10 gate 1: a top-level `let a[expr];` is supported | — | — |
 | `E_TYPE` | a string variable used as an integer, or assigned one | `an integer value` / `a string value` | the name |
 | `E_FRAME_FULL` | a function's parameters and locals exceed 240 bytes | `a frame under 240 bytes` | the function |
 | `E_LOCALS_FULL` | more locals than the slot table holds | `a frame under 240 bytes` | the function |
@@ -472,7 +472,7 @@ Stated plainly, because the gap list is the roadmap:
 
 | missing | consequence | what it needs |
 | --- | --- | --- |
-| ~~dynamic arrays~~ | **closed in phase 8 gate 8.5** for a function's locals: `let a[n]` takes a runtime length, the storage comes from a 16 KiB pool and an overflow traps; a top-level length is still refused (`E_DYNAMIC_GLOBAL`) | a heap that can free, if that is ever wanted |
+| ~~dynamic arrays~~ | **closed in phase 8 gate 8.5** for a function's locals: `let a[n]` takes a runtime length, the storage comes from a 16 KiB pool and an overflow traps; and phase 10 gate 1 gave the top level the same treatment | a heap that can free, if that is ever wanted |
 | ~~string variables~~ | **closed in phase 8 gate 8.5** for literals: `let s = "text"`, `s = "other"`, `print s` | — |
 | ~~string concatenation, comparison, `len`, indexing~~ | **closed in phase 9 gate 1**: a string is a pointer and a length, so `s + t`, all six comparisons, `len(s)`, `len("text")` and `s[i]` (bounds-checked, exit 3) work, and printing never scans for a NUL | — |
 | string parameters and returns | a string cannot be passed to a function or returned from one: the call's argument parse is an integer/array parse, so it is a structured refusal, not a crash | two-word argument passing for kind 2, and a return-value protocol for a descriptor (`docs/PHASE9.md` §1) |
@@ -486,7 +486,7 @@ Stated plainly, because the gap list is the roadmap:
 | ~~`for`~~ | **closed in phase 8 gate 8.5**: `for i in 0 to n { }`, inclusive, limit read once | — |
 | explicit type annotations | there is no syntax for one, and none is needed: the initialiser says what a variable is | a second spelling of a declaration, which this language does not want (`docs/PHASE8.md` §5) |
 | 8/16-bit types, unsigned, floats | everything is a 32-bit int; gate 4A/4B and the floats note are designed in `docs/PHASE9.md` §5–§6 and not implemented | independently large, and blocked by the compiler's own size ceiling (`docs/PHASE9.md` §2) |
-| top-level runtime-sized arrays | `let a[n];` at top level is still `E_DYNAMIC_GLOBAL` | startup allocation and pool discipline, designed in `docs/PHASE9.md` §3 |
+| ~~top-level runtime-sized arrays~~ | **closed in phase 10 gate 1**: `let a[n];` at the top level takes its block from the pool, its length in the visible slot and its zeroed elements, and the pool cursor is put back at the end of every block | a heap that can free, if that is ever wanted |
 | no register allocation | every value goes through `eax`/`ecx`; a value that must survive another evaluation still goes on the machine stack, and nothing survives a statement boundary | a codegen rewrite, and the biggest single win left (see `BENCHMARKS.md`); gates 4a–4e took the cheap wins below it, and the leaf-operand change (`docs/PHASE7.md` §4.2) took the stack out of the leaf cases |
 | ~~`imul reg,reg`~~ | **closed in phase 7 gate 4a**: multiplication is one `imul eax, ecx` | — |
 | ~~two instructions per array access~~ | **closed in phase 7 gate 4e**: `[ebx+label+reg*4]`, one `mov` | — |

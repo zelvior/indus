@@ -328,3 +328,39 @@ what was measured is claimed.
 * **No number here is a claim about real Windows.** The pe32 side is
   `tests/pe_loader` on Linux. That loader is not the Windows loader, and no
   part of this page was measured on Windows or on XP.
+
+## Phase 10: the release sessions
+
+Phase 10 gate 1 changed the compiler (top-level runtime arrays, zeroed blocks,
+the pool checkpoint) and no benchmark path: `fib`, `loop`, `array` and
+`callloop` use static arrays and scalars, so their emitted text is byte for
+byte what phase 9 emitted. The session below was taken to say that with a
+measurement rather than an argument, on the same machine and in the same way as
+every session above (interleaved, medians of five, `gcc -O2`/`-O0` controls in
+the same run):
+
+| benchmark | Indus-0 (pe32) | Indus-0 (elf32) | C -O2 | C -O0 | Python 3 | Node |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 71.83 | 71.66 | 20.18 | 84.77 | 1257.02 | 133.92 |
+| `loop` | 21.25 | 20.99 | 21.61 | 51.32 | 2388.73 | 53.54 |
+| `array` | 17.88 | 14.98 | 15.36 | 34.47 | 496.75 | 54.04 |
+| `callloop` | 8.54 | 8.01 | 2.15 | 11.91 | 353.82 | 33.80 |
+
+| toolchain step | ms |
+| --- | ---: |
+| `/bin/true` (process start, for reference) | 2.23 |
+| `pe_loader exit0.exe` (loader + an empty program) | 1.39 |
+| `exit0.elf` (an empty elf32 program, no loader) | 1.38 |
+| `indus.exe < stage2/compiler.indus > x.exe` (2743 lines, whole compiler) | 3.11 |
+| `indus.exe < stage3/lang.indus > lang.exe` (5938 lines, the language) | 7.40 |
+| `lang.exe < examples/lang/primes.lang > primes.indus` (compile) | 1.68 |
+| `indus.exe < primes.indus > primes.exe` (assemble the result) | 1.69 |
+
+`callloop` is 8.54 ms against `gcc -O2`'s 2.15, and the reason is unchanged
+from phase 8: `-O2` inlines `step`, so its column is a different program.
+
+Gate 2's four items are reported in `docs/PHASE10.md` §2 with their
+measurements: the temp-slot experiment was built and rejected (`fib`
+printed 18 instead of 9227465), and value numbering, bounds elision and direct
+`&&`/`||` jumps were each declined on a measured reason rather than a hunch —
+the census is in the table there.

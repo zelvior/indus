@@ -86,6 +86,11 @@ top_loop:
   call parse_stmt
   cmp eax, 0
   je top_loop
+  call skpk
+  cmp eax, 125
+  jne pp_closed
+  jmp err_syntax
+pp_closed:
   call check_calls
   call check_uses
   lea esi, [ebx+r_push0]
@@ -96,6 +101,12 @@ top_loop:
   call eline
   lea esi, [ebx+r_rtq1]
   call eblob
+  mov eax, [ebx+hasdyn]
+  cmp eax, 0
+  je ed_nopck
+  lea esi, [ebx+r_rtq5]
+  call eblob
+ed_nopck:
   mov eax, [ebx+usedyn]
   cmp eax, 0
   je ed_q3
@@ -184,6 +195,7 @@ reset_state:
   mov [ebx+loccnt], 0
   mov [ebx+fnidx], 0
   mov [ebx+peepok], 0
+  mov [ebx+dyngn], 0
   ret
 
 # ---------------------------------------------------------------- output ---
@@ -568,15 +580,20 @@ err_strval:
   lea edx, [ebx+x_int]
   lea esi, [ebx+namebuf]
   call fail_json
+err_escape:
+  lea ecx, [ebx+e_syntax]
+  lea edx, [ebx+x_esc]
+  lea esi, [ebx+namebuf]
+  call fail_json
+err_range:
+  lea ecx, [ebx+e_range]
+  lea edx, [ebx+x_range]
+  lea esi, [ebx+namebuf]
+  call fail_json
 err_strtype:
   lea ecx, [ebx+e_type]
   lea edx, [ebx+x_str]
   lea esi, [ebx+destbuf]
-  call fail_json
-err_dyntop:
-  lea ecx, [ebx+e_dyntop]
-  lea edx, [ebx+x_dyn]
-  lea esi, [ebx+namebuf]
   call fail_json
 err_noloop:
   lea ecx, [ebx+e_noloop]
@@ -1226,8 +1243,17 @@ rd_loop:
   ja rd_done
   sub eax, 48
   mov ecx, [ebx+num]
+  cmp ecx, 214748364
+  ja err_range
   imul ecx, ecx, 10
   add ecx, eax
+  cmp ecx, 0
+  jge rd_store
+  # a wrapped value is refused unless it is exactly the magnitude of INT_MIN,
+  # which is the one constant the language lets `-` carry
+  cmp ecx, -2147483648
+  jne err_range
+rd_store:
   mov [ebx+num], ecx
   call adv
   jmp rd_loop
@@ -1256,6 +1282,20 @@ sl_loop:
   call peek
   cmp eax, 0
   je sl_done
+  cmp eax, 110
+  je sl_esc
+  cmp eax, 114
+  je sl_esc
+  cmp eax, 116
+  je sl_esc
+  cmp eax, 48
+  je sl_esc
+  cmp eax, 92
+  je sl_esc
+  cmp eax, 34
+  je sl_esc
+  jmp err_escape
+sl_esc:
   mov edx, eax
   call dputc
   call adv
@@ -1435,6 +1475,8 @@ gp_len:
   cmp eax, 0
   je err_strtype
   call lkvar
+  cmp eax, 1
+  je gl_alen
   cmp eax, 2
   jne err_strtype
   lea esi, [ebx+namebuf]
@@ -1442,6 +1484,27 @@ gp_len:
   call comp_of
   cmp eax, 0
   je err_strtype
+  call ldpa
+  call x_rb_e
+  jmp gl_close
+# len(a): an array's element count.  A static array knows it at compile time;
+# a runtime array keeps it in its visible slot, which is the word arrlen's -2
+# names.  Array parameters carry no length yet, so they are refused.
+gl_alen:
+  lea esi, [ebx+namebuf]
+  call arrlen
+  cmp eax, -2
+  je gl_alen_slot
+  cmp eax, 0
+  jle err_strtype
+  push eax
+  call x_mov_eax_p
+  pop eax
+  call pnuml
+  jmp gl_close
+gl_alen_slot:
+  lea esi, [ebx+namebuf]
+  call set_addr
   call ldpa
   call x_rb_e
   jmp gl_close
@@ -1593,6 +1656,9 @@ ab_dyn:
   mov eax, 0
   ret
 ab_glob:
+  call gdynq
+  cmp eax, 0
+  jne ab_gdyn
   mov eax, [ebx+abkind]
   cmp eax, 0
   jne ab_glob_store
@@ -1600,6 +1666,17 @@ ab_glob:
   lea esi, [ebx+r_sib]
   call eline
   mov eax, 1
+  ret
+ab_gdyn:
+  # the block lives wherever the pool put it: the hidden variable holds the
+  # base, exactly as it does for a local.  Both the load and the store want
+  # esi, so the caller's usual tail does the rest.
+  call comp_of
+  lea esi, [ebx+r_mesi]
+  call puts
+  call put_addr
+  call x_rb_e
+  mov eax, 0
   ret
 ab_glob_store:
   call svpa
@@ -3245,6 +3322,9 @@ ps_stop:
   mov eax, 2
   ret
 ps_close:
+  mov eax, [ebx+blkdepth]
+  cmp eax, 0
+  je err_syntax
   call adv
   mov eax, 1
   ret
@@ -3371,6 +3451,8 @@ psi_no:
 ps_let_arr:
   call adv
   call skpk
+  cmp eax, 45
+  je err_range
   cmp eax, 48
   jl pla_dyn
   cmp eax, 57
@@ -3388,15 +3470,35 @@ pla_static:
   mov eax, 0
   ret
 pla_dyn:
-  mov eax, [ebx+infn]
-  cmp eax, 0
-  je err_dyntop
-  # the array's name first: parsing the size expression overwrites namebuf
+  mov eax, 1
+  mov [ebx+hasdyn], eax
+  # a runtime-sized array.  The size expression is evaluated once, when the
+  # declaration executes: eax <- n, then the hidden slot takes the block the
+  # pool hands out and the visible slot takes n.  A global is the same shape,
+  # declared in the data segment, and `gdyn` remembers which globals are
+  # runtime sized so that indexing reads the hidden slot as the base.
   lea esi, [ebx+namebuf]
   lea edi, [ebx+arrbuf]
   call scopy
+  mov eax, [ebx+infn]
+  cmp eax, 0
+  je pla_g_expr
   call genor
   push eax
+  jmp pla_d_decl
+pla_g_expr:
+  # top level: parse the size expression without emitting, the code that
+  # builds the block is inlined right here, after the two declarations
+  mov eax, [ebx+dry]
+  mov [ebx+dyntmp], eax
+  mov eax, 1
+  mov [ebx+dry], eax
+  call genor
+  mov eax, [ebx+dyntmp]
+  mov [ebx+dry], eax
+  mov eax, 0
+  push eax
+pla_d_decl:
   mov edx, 93
   call expect
   lea eax, [ebx+r_arrid]
@@ -3419,6 +3521,10 @@ pla_dyn:
   mov eax, 1
   mov [ebx+declkind], eax
   call declare
+  mov eax, [ebx+infn]
+  cmp eax, 0
+  je pla_g_fin
+  # a local: mark the slot dynamic, then store the length, the block and zeros
   mov ecx, [ebx+loccnt]
   dec ecx
   imul ecx, ecx, 32
@@ -3426,14 +3532,19 @@ pla_dyn:
   add edi, ecx
   mov eax, 2
   mov [edi+28], eax
-  # a <- size
+  jmp pla_st_len
+pla_g_fin:
+  call gdynset
+pla_st_len:
+  # the visible slot takes the length, in both cases
   pop eax
   push eax
   lea esi, [ebx+arrbuf]
   call savp
   call pase
-  # p <- alloc(size * 4)
   pop eax
+pla_alloc:
+  # p <- alloc(n * 4)
   lea esi, [ebx+r_muli]
   call puts
   mov eax, 4
@@ -3445,7 +3556,106 @@ pla_dyn:
   call pase
   mov eax, 1
   mov [ebx+usedyn], eax
+  # and zero it, so an uninitialised element is 0 and never stale bytes
+  lea esi, [ebx+ptrbuf]
+  call set_addr
+  call ldpa
+  call x_rb_e
+  lea esi, [ebx+r_movedieax]
+  call eline
+  lea esi, [ebx+arrbuf]
+  call set_addr
+  call ldpa
+  call x_rb_e
+  lea esi, [ebx+r_movecx]
+  call eline
+  lea esi, [ebx+r_shlecx2]
+  call eline
+  lea esi, [ebx+r_xoreax]
+  call eline
+  lea esi, [ebx+r_callpz]
+  call eline
   call expect_semi
+  mov eax, 0
+  ret
+
+# pck_save / pck_rest: the pool cursor at a block's entry, kept for the length
+# of the block and put back when it ends.  A runtime array lives for exactly
+# the block that declared it -- the language refuses to copy or return one --
+# so the memory it took can be handed out again at the closing brace, and a
+# loop that allocates an array per iteration runs as long as it likes.  The
+# checkpoints nest because they are indexed by depth.  At a block boundary
+# only eax, ecx and edi are touched, and no promoted loop keeps a variable in
+# any of those.
+pck_save:
+  lea esi, [ebx+r_ldppx]
+  call eline
+  lea esi, [ebx+r_movcecx]
+  call puts
+  mov eax, [ebx+blkdepth]
+  call pnuml
+  lea esi, [ebx+r_leapck]
+  call eline
+  lea esi, [ebx+r_stpck]
+  call eline
+  ret
+pck_rest:
+  lea esi, [ebx+r_movcecx]
+  call puts
+  mov eax, [ebx+blkdepth]
+  call pnuml
+  lea esi, [ebx+r_leapck]
+  call eline
+  lea esi, [ebx+r_ldpck]
+  call eline
+  lea esi, [ebx+r_stppx]
+  call eline
+  ret
+
+# gdynset: the newest global variable is a runtime sized array.
+gdynset:
+  mov ecx, [ebx+vcnt]
+  cmp ecx, 60
+  ja gs_done
+  dec ecx
+  mov eax, ecx
+  imul eax, eax, 4
+  lea edi, [ebx+gdyn]
+  add edi, eax
+  mov eax, 1
+  mov [edi], eax
+gs_done:
+  ret
+
+# gdynq: eax <- 1 when the global named in addrname is a runtime sized array.
+gdynq:
+  mov [ebx+tmp5], 0
+gq_loop:
+  mov ecx, [ebx+tmp5]
+  cmp ecx, [ebx+vcnt]
+  jae gq_no
+  mov eax, ecx
+  imul eax, eax, 16
+  lea edi, [ebx+vartab]
+  add edi, eax
+  push ecx
+  lea esi, [ebx+addrname]
+  call scmp
+  pop ecx
+  cmp eax, 0
+  jne gq_hit
+  mov eax, [ebx+tmp5]
+  inc eax
+  mov [ebx+tmp5], eax
+  jmp gq_loop
+gq_hit:
+  mov eax, [ebx+tmp5]
+  imul eax, eax, 4
+  lea edi, [ebx+gdyn]
+  add edi, eax
+  mov eax, [edi]
+  ret
+gq_no:
   mov eax, 0
   ret
 
@@ -3710,6 +3920,19 @@ pca_out:
 
 promo_cand:
   call promo_word
+  # a declaration inside the loop: `let a[...]`.  A runtime array allocates, so
+  # the body holds calls that no call site spills around, and the zero pass
+  # clobbers edi.  A static one is refused with it, which costs nothing but the
+  # promotion of that loop.
+  mov eax, [ebx+plet]
+  cmp eax, 0
+  je pcnd_let_chk
+  call promo_ch
+  cmp eax, 91
+  jne pcnd_let_chk
+  mov eax, 1
+  mov [ebx+prbad], eax
+pcnd_let_chk:
   lea esi, [ebx+nbuf]
   lea edi, [ebx+k_let]
   call scmp
@@ -3879,6 +4102,14 @@ psc_brack:
   cmp eax, 0
   jne psc_bad
 psc_brack_ok:
+  # a runtime sized global is indexed through esi, so a promoted variable in a
+  # register could be clobbered by its own access
+  lea esi, [ebx+nbuf]
+  lea edi, [ebx+addrname]
+  call scopy
+  call gdynq
+  cmp eax, 0
+  jne psc_bad
   call promo_adv
   jmp psc_loop
 psc_bad:
@@ -4575,6 +4806,10 @@ parse_block:
   mov eax, [ebx+blkdepth]
   inc eax
   mov [ebx+blkdepth], eax
+  mov eax, [ebx+hasdyn]
+  cmp eax, 0
+  je pb_loop
+  call pck_save
 pb_loop:
   call parse_stmt
   cmp eax, 0
@@ -4586,6 +4821,11 @@ pb_eof:
   mov edx, 125
   call expect
 pb_scope:
+  mov eax, [ebx+hasdyn]
+  cmp eax, 0
+  je pb_leave
+  call pck_rest
+pb_leave:
   mov eax, [ebx+blksave]
   mov [ebx+loccnt], eax
   mov eax, [ebx+blkdepth]
@@ -4904,7 +5144,18 @@ al_loop:
   inc ecx
   jmp al_loop
 al_hit:
+  mov [ebx+tmp5], ecx
   mov eax, ecx
+  imul eax, eax, 4
+  lea edi, [ebx+gdyn]
+  add edi, eax
+  mov eax, [edi]
+  cmp eax, 0
+  je al_gstat
+  mov eax, -2
+  ret
+al_gstat:
+  mov eax, [ebx+tmp5]
   imul eax, eax, 4
   lea edi, [ebx+varsz]
   add edi, eax
@@ -5194,6 +5445,12 @@ emit_rt:
   call eblob
 er_nodyn:
   mov eax, [ebx+usedyn]
+  cmp eax, 0
+  je er_nopz
+  lea esi, [ebx+r_rtbz]
+  call eblob
+er_nopz:
+  mov eax, [ebx+usedyn]
   add eax, [ebx+usedstr]
   cmp eax, 0
   je er_nostr
@@ -5480,6 +5737,12 @@ obuf: zero 5000
 src: zero 12000
 vartab: zero 1024
 varsz: zero 256
+gdyn: zero 240
+pck: zero 128
+hasdyn: dword 0
+dyngl: zero 200
+dyngn: dword 0
+dyntmp: dword 0
 dbuf: zero 2048
 
 m_expect: bytes "lang: syntax error\r\n\0"
@@ -5492,8 +5755,8 @@ e_undefvar: bytes "E_UNDEFINED_NAME\0"
 e_dupvar: bytes "E_DUPLICATE_NAME\0"
 e_kind: bytes "E_KIND\0"
 e_noloop: bytes "E_OUTSIDE_LOOP\0"
-e_dyntop: bytes "E_DYNAMIC_GLOBAL\0"
 e_type: bytes "E_TYPE\0"
+e_range: bytes "E_RANGE\0"
 e_arrayval: bytes "E_ARRAY_VALUE\0"
 e_arrayarg: bytes "E_ARRAY_ARG\0"
 e_scalararg: bytes "E_SCALAR_ARG\0"
@@ -5512,8 +5775,9 @@ x_declared: bytes "a declared name\0"
 x_fresh: bytes "a fresh name\0"
 x_scalval: bytes "a scalar value\0"
 x_loop: bytes "a loop\0"
-x_dyn: bytes "a compile-time size at the top level\0"
 x_str: bytes "a string value\0"
+x_range: bytes "a value in 0 .. 2147483648\0"
+x_esc: bytes "one of \\n \\r \\t \\0 \\\\ \\\"\0"
 x_int: bytes "an integer value\0"
 x_scalarg: bytes "a scalar argument\0"
 x_arrarg: bytes "an array argument\0"
@@ -5666,6 +5930,29 @@ r_ldv: bytes "  mov eax, [\0"
 r_stv: bytes "  mov [\0"
 r_stv2: bytes "], eax\0"
 r_rb: bytes "]\0"
+r_xoreax: bytes "  xor eax, eax\0"
+r_shlecx2: bytes "  shl ecx, 2\0"
+r_movcx: bytes "  mov ecx, [\0"
+r_movedib: bytes "  mov edi, [\0"
+r_move: bytes "  mov eax, [\0"
+r_mesi_p: bytes "  mov esi, [\0"
+r_movecx: bytes "  mov ecx, eax\0"
+r_sst: bytes "  mov [esi+eax*4], ecx\0"
+r_callpz: bytes "  call p_zero\0"
+r_ppxs: bytes "  mov [ebx+ppoolx], eax\0"
+r_ldppx: bytes "  mov eax, [ebx+ppoolx]\0"
+r_stppx: bytes "  mov [ebx+ppoolx], eax\0"
+r_ldpck: bytes "  mov eax, [edi+ecx*4]\0"
+r_stpck: bytes "  mov [edi+ecx*4], eax\0"
+r_leapck: bytes "  lea edi, [ebx+pck]\0"
+r_movcecx: bytes "  mov ecx, \0"
+r_ppxe: bytes "  mov eax, [ebx+ppoolx]\0"
+r_callinit: bytes "  call Ldyinit\0"
+r_initlab: bytes "Ldyinit:\0"
+r_leaedi: bytes "  lea edi, [\0"
+r_movedieax: bytes "  mov edi, eax\0"
+r_movmxeax: bytes "  mov [edi], eax\0"
+r_shleax2: bytes "  shl eax, 2\0"
 r_jmp: bytes "  jmp L\0"
 r_jl: bytes "  jl L\0"
 r_jle: bytes "  jle L\0"
@@ -5680,9 +5967,11 @@ r_cmpeax: bytes "  cmp eax, \0"
 
 r_rtq1: bytes "pbuf: zero 12\tpwritten: dword 0\tpone: dword 0\tpout: dword 0\tptmp: dword 0\tpminus: bytes \"-\"\tpnl: bytes \"\\r\\n\"\tpstr: dword 0\tplen: dword 0\tm_oob: bytes \"indus: array index out of bounds\\r\\n\\0\"\t\0"
 r_rtq2: bytes "ppoolx: dword 0\tppool: zero 16384\t\0"
+r_rtq5: bytes "pck: zero 128\t\0"
 r_rtq3: bytes "m_pout: bytes \"indus: out of pool\\r\\n\\0\"\t\0"
 r_rtq4: bytes "sph: zero 16384\tsphx: dword 0\tpcatp: dword 0\tpcatl: dword 0\tpsc_al: dword 0\tpsc_bl: dword 0\tm_sfall: bytes \"indus: no string returned\\r\\n\\0\"\t\0"
 r_rtb1: bytes "p_mul:\n  imul eax, ecx\n  ret\tp_print:\n  mov [ebx+ptmp], eax\n  push -11\n  call import0\n  mov [ebx+pout], eax\n  mov eax, [ebx+ptmp]\n  cmp eax, 0\n  jge pr_pos\n  push eax\n  mov edx, 45\n  call p_chr\n  pop eax\n  neg eax\tpr_pos:\n  lea edi, [ebx+pbuf]\n  add edi, 12\n  mov ecx, 10\npr_dig:\n  xor edx, edx\n  div ecx\n  add edx, 48\n  dec edi\n  mov [edi], dl\n  cmp eax, 0\n  jne pr_dig\t  lea ecx, [ebx+pbuf]\n  add ecx, 12\n  sub ecx, edi\n  mov esi, [ebx+pout]\n  push 0\n  lea eax, [ebx+pwritten]\n  push eax\n  push ecx\n  push edi\n  push esi\n  call import1\t  mov esi, [ebx+pout]\n  push 0\n  lea eax, [ebx+pwritten]\n  push eax\n  push 2\n  lea edi, [ebx+pnl]\n  push edi\n  push esi\n  call import1\n  ret\tp_chr:\n  mov [ebx+pone], dl\n  mov esi, [ebx+pout]\n  push 0\n  lea eax, [ebx+pwritten]\n  push eax\n  push 1\n  lea edi, [ebx+pone]\n  push edi\n  push esi\n  call import1\n  ret\tp_str0:\n  mov [ebx+pstr], edi\n  mov ecx, 0\n  mov esi, edi\tps0_len:\n  movzx eax, [esi]\n  cmp eax, 0\n  je ps0_w\n  inc esi\n  inc ecx\n  jmp ps0_len\tps0_w:\n  mov [ebx+plen], ecx\n  push -11\n  call import0\n  mov [ebx+pout], eax\n  push 0\n  lea eax, [ebx+pwritten]\n  push eax\t  mov eax, [ebx+plen]\n  push eax\n  mov eax, [ebx+pstr]\n  push eax\n  mov eax, [ebx+pout]\n  push eax\n  call import1\n  ret\t\tLbad:\n  lea edi, [ebx+m_oob]\n  call p_str0\n  push 3\n  call import2\t\0"
+r_rtbz: bytes "p_zero:\n  cmp ecx, 0\n  je pz_done\tpz_l:\n  mov [edi], al\n  inc edi\n  dec ecx\n  jne pz_l\tpz_done:\n  ret\t\0"
 r_rtbd: bytes "p_alloc:\n  cmp eax, 0\n  jl Lpool\n  mov ecx, [ebx+ppoolx]\n  lea edx, [ebx+ppool]\n  add edx, ecx\n  add ecx, eax\n  cmp ecx, 16384\n  jle ppool_ok\n  jmp Lpool\nppool_ok:\n  mov [ebx+ppoolx], ecx\n  mov eax, edx\n  ret\t\0"
 r_rtbp: bytes "Lpool:\n  lea edi, [ebx+m_pout]\n  call p_str0\n  push 4\n  call import2\t\0"
 r_rt_strv: bytes "p_strv:\n  mov [ebx+pstr], edi\n  jmp ps0_w\0"

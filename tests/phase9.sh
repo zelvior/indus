@@ -320,7 +320,136 @@ insn_mnem "$TMP/rt.indus" > "$TMP/used.txt"
 bad=$(comm -23 "$TMP/used.txt" "$TMP/subset.txt" | tr '\n' ' ' | sed 's/ $//')
 eq "the string runtime uses only subset mnemonics" "$bad" ""
 
-section "9. the phases that came before still hold"
+section "9. runtime sized arrays at the top level, and the pool's discipline"
+
+# Phase 10 gate 1.  `let a[n];` at the top level is a block from the pool with
+# its length in the visible slot and its base in the hidden one, so indexing
+# reads and writes the block and never the length itself.
+cat > "$TMP/gdyn.lang" <<'EOF'
+let n = 4;
+let a[n];
+a[0] = 7;
+print a[0];
+print len(a);
+print a[1];
+print a[3];
+a[3] = 9;
+print a[3];
+print len(a);
+EOF
+lang_run gdyn "$TMP/gdyn.lang"
+eq "a runtime sized top-level array runs" "$?" "0"
+out_is "a[0] is 7, len is 4, the rest start at 0 and the last element holds" \
+  "$TMP/gdyn.pe.out" "7|4|0|0|9|4"
+
+# the length of a static array, and of a runtime one inside a function
+cat > "$TMP/alen.lang" <<'EOF'
+let s[6];
+print len(s);
+fn f(n) {
+  let a[n];
+  a[0] = 1;
+  return len(a);
+}
+print f(5);
+EOF
+lang_run alen "$TMP/alen.lang"
+out_is "len of a static array and of a local runtime one" "$TMP/alen.pe.out" "6|5"
+
+# the trap: a `let a[n]` whose length is zero has no element 0 to write
+cat > "$TMP/gz.lang" <<'EOF'
+let n = 0;
+let a[n];
+a[0] = 7;
+print a[0];
+EOF
+lang_run gz "$TMP/gz.lang"
+eq "a zero-length runtime array traps instead of printing 7" "$?" "3"
+
+# and an index past the end, in both directions
+cat > "$TMP/goob.lang" <<'EOF'
+let n = 2;
+let a[n];
+print a[2];
+EOF
+lang_run goob "$TMP/goob.lang"
+eq "an index past a runtime array's end is exit 3" "$?" "3"
+
+# an array is not a value: it cannot be returned or assigned
+refuse "a runtime array cannot be returned" E_ARRAY_VALUE 'fn f(n) {
+  let a[n];
+  a[0] = 1;
+  return a;
+}
+print f(2);
+' "a scalar value" "a"
+
+# the pool's cursor is put back at the end of every block, so a loop that
+# allocates a runtime array per iteration runs until the loop ends -- 100 000
+# of them, 1.2 MB of blocks, through a 16 KiB pool
+cat > "$TMP/g100k.lang" <<'EOF'
+fn go(n) {
+  let i = 0;
+  while (i < 100000) {
+    let a[n];
+    a[0] = i;
+    i = i + 1;
+  }
+  return i;
+}
+print go(3);
+EOF
+lang_run g100k "$TMP/g100k.lang"
+eq "100 000 allocations in a loop" "$?" "0"
+out_is "and the loop counted them all" "$TMP/g100k.pe.out" "100000"
+
+# nested blocks each get their own checkpoint: the inner one hands its block
+# back, the outer array is still the same array
+cat > "$TMP/gnest.lang" <<'EOF'
+fn go(n) {
+  let i = 0;
+  while (i < 3) {
+    let a[n];
+    a[0] = i;
+    let j = 0;
+    while (j < 3) {
+      let b[n];
+      b[0] = j;
+      print a[0] + 10 * b[0];
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+  return i;
+}
+print go(2);
+EOF
+lang_run gnest "$TMP/gnest.lang"
+out_is "a nested block's array does not disturb the outer one" \
+  "$TMP/gnest.pe.out" "0|10|20|1|11|21|2|12|22|3"
+
+# deep recursion with a runtime array per frame
+cat > "$TMP/grec.lang" <<'EOF'
+fn r(n) {
+  let a[2];
+  a[0] = n;
+  let b[1];
+  b[0] = a[0];
+  if (n <= 0) { return 0; }
+  return 1 + r(b[0] - 1);
+}
+print r(2000);
+EOF
+lang_run grec "$TMP/grec.lang"
+eq "2 000 frames of recursion with runtime arrays" "$?" "0"
+out_is "and the depth is the answer" "$TMP/grec.pe.out" "2000"
+
+# the same program on ELF32
+lang_run_elf gdynelf "$TMP/gdyn.lang"
+eq "the runtime array fixture runs on ELF32" "$?" "0"
+out_is "with the same bytes as PE32" "$TMP/gdynelf.elf.out" "7|4|0|0|9|4"
+
+section "10. the phases that came before still hold"
 
 if sha256sum -c SHA256SUMS > /dev/null 2>&1; then
     ok "the shipped tree still matches SHA256SUMS"
